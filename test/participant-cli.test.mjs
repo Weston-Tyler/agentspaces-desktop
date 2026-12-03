@@ -289,3 +289,11 @@ test('Room read forwards bounded pagination without fetching extra pages automat
   assert(help.options.includes('cursor'));assert(help.options.includes('limit'));
   assert.match(help.notes.join(' '),/nextCursor/);
 });
+
+test('workstream brief uses the issued source, exact entry and a read-only route',async t=>{
+  const {args,requests}=await setup(t);
+  const help=await runParticipantCli(['workstream-brief','--help']);assert.deepEqual(help.options,['entry-id']);
+  await runParticipantCli(args('workstream-brief','--entry-id','fixture-item'));
+  assert.equal(requests.at(-1).path,'/api/coordinator/workstream');assert.deepEqual(requests.at(-1).body,{entryId:'fixture-item'});
+  assert.equal(requests.at(-1).auth,'Bearer '+TOKEN);
+});

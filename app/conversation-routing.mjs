@@ -1,3 +1,4 @@
+import {deliveryState} from './delivery-review.mjs';
 import { conversationDestination, messageReference } from './agent-message.mjs';
 import { implicitRoomWake } from "./room-subscriptions.mjs";
 import { createHash } from "node:crypto";
@@ -8,7 +9,7 @@ export function messageDelivery(message) {
   const inboxOnly = targets.length > 0 && targets.every(target => target.status === 'available-in-native-inbox');
   return { ...(blockedReason?{routingStatus:message.routing.status}:{}),messageId: message?.id, roomPosted: !!message, selectedRecipients: targets.length,
     notificationStatus: blockedReason ? 'routing-limited' : !targets.length ? 'no-recipients' : sidePending ? 'side-chat-pending' : 'see-recipient-receipts',
-    targets: targets.slice(0,32).map(t=>({sessionId:t.sessionId,status:t.status,deliveryMode:t.deliveryMode??null,reasonCode:t.reasonCode??null})),
+    targets: targets.slice(0,32).map(t=>({sessionId:t.sessionId,status:t.status,deliveryMode:t.deliveryMode??null,reasonCode:['accepted','replied'].includes(deliveryState(t))?null:t.reasonCode??null})),
     ...(inboxOnly ? {warning:'Available in the recipient’s AgentSpaces inbox; no native turn was started.'} : blockedReason ? {warning:'Posted to room. '+blockedReason} : targets.length ? {} : { warning: 'Posted to room; no agent notified. Mention a recipient to request another turn.' }),
     nativeAnswerConfirmed: targets.some(target => ['native-agent-replied', 'native-participant-contributed'].includes(target.status)) };
 }

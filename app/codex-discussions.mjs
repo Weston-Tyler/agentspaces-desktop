@@ -1,3 +1,4 @@
+import {deliveryState} from "./delivery-review.mjs";
 import {answerCodexSide} from './codex-side-chat.mjs';
 import {deliveryIntent,formatAgentMessage} from './agent-message.mjs';
 import { REMOTE_HOST } from "./remote-host.mjs";
@@ -109,6 +110,7 @@ export class CodexDiscussionHub {
         try { await adapter.bindLoadedThread({ threadId: source.nativeThreadId, cwd, grant: { execution: true, allowExistingNativePolicy: true } }); loaded = true; }
         catch (error) { if (effect?.continuation||error.code !== 'native_loaded_target_not_available') throw error; }
       }
+      if(effect?.retryCount>0&&!loaded)throw Object.assign(new Error('Recovery requires a loaded target; no resume attempted'),{code:'native_loaded_target_not_available'});
       if(effect?.continuation&&!loaded)throw new Error('Standing wake requires a loaded native target; no resume attempted');
       if (!loaded && source.host === "local") throw Object.assign(new Error("Local native delivery requires a loaded target on its existing control socket"), { code: "local_native_loaded_target_required" });
       if (!loaded) await adapter.bindExistingThread({ threadId: source.nativeThreadId, cwd, grant: nativeGrant });
@@ -234,7 +236,7 @@ export class CodexDiscussionHub {
       let answer;
       const group = this.engine.discussions.group(effect.discussionId),message=group.messages.find(m=>m.id===effect.messageId);
       const target=message.targets?.find(t=>t.sessionId===effect.sessionId);
-      effect.deliveryIntent=deliveryIntent(message,target);
+      effect.deliveryIntent=effect.retryCount>0?'queue':deliveryIntent(message,target);
       effect.sourceBoundaryHash=hash([source.nativeThreadId,source.host,source.account,source.project,source.scopeId??null,connected.cwd]);
       const fence=()=>{
         if(this.engine.dispatchAllowed?.()===false)throw Error('Update drain; dispatch deferred');
@@ -259,6 +261,7 @@ export class CodexDiscussionHub {
         await connected.adapter.queueMessage({threadId:connected.nativeThreadId,clientId:effect.requestId,question:formatAgentMessage({group,message,requestId:effect.requestId,replyMode:'discussion',origin:this.engine.companionAddress}),grant:true,signal,dispatchFence:fence});
         if(!effect.replyMessageId)update('queued-awaiting-reply');return {...effect};
       }
+      if(effect.retryCount>0)throw Error('Native queue unavailable for recovery');
       const attention = () => { effect.attentionRequired = true; update('needs-native-attention'); }; connected.adapter.events?.on('native-attention', attention);
       const queued = event => { if (event.clientId === effect.requestId && event.threadId === connected.nativeThreadId) update('queued'); }; connected.adapter.events?.on('queued', queued);
       try { answerAttempted = true; answer = await connected.adapter.answer({ threadId: connected.nativeThreadId, clientId: effect.requestId,
@@ -326,14 +329,32 @@ export class CodexDiscussionHub {
     if(changed)this.engine.store.save();return changed;
   }
   wait(requestId) { return this.pending.get(requestId) ?? Promise.resolve(this.engine.store.data.codexDiscussionDeliveries[requestId]); }
-  async recoverUndispatched({ includeLegacy = false } = {}) {
+  recoveryEligible(effect,{includeLegacy=false}={}) {
+    if(!effect||effect.destination==='side'||effect.undispatched!==true||effect.uncertainOutcome||effect.nativeTurnId||effect.replyMessageId||this.aborters.has(effect.requestId)||this.engine.store.data.codexDiscussionNativeReceipts[effect.requestId])return false;
+    try{
+      const message=this.engine.discussions.group(effect.discussionId).messages.find(m=>m.id===effect.messageId);
+      const target=message?.targets?.find(t=>t.sessionId===effect.sessionId);
+      if(!message||target?.destination==='side'||(target?.requestId&&target.requestId!==effect.requestId)||deliveryState(target??{},effect)!=='not-sent')return false;
+    }catch{return false;}
+    if(transientTransport.has(effect.reasonCode)){
+      const now=Date.now();return Date.parse(effect.recoveryDeadline)>now&&Date.parse(effect.nextRetryAt)<=now;
+    }
+    return (effect.retryCount??0)<3&&(effect.reasonCode==='native_protocol_unavailable'||(includeLegacy&&!effect.reasonCode));
+  }
+  async recoverUndispatched({ includeLegacy = false,requestId } = {}) {
     if (this.recoveryRunning || this.closed || this.aborters.size >= 1000 || this.engine.dispatchAllowed?.() === false) return { recovered: [], skipped: true };
-    const candidates = Object.values(this.engine.store.data.codexDiscussionDeliveries).filter(effect => effect.destination!=='side' && effect.undispatched === true && !this.engine.store.data.codexDiscussionNativeReceipts[effect.requestId] && !effect.nativeTurnId && !this.aborters.has(effect.requestId) && ((transientTransport.has(effect.reasonCode) && !effect.uncertainOutcome && Date.parse(effect.recoveryDeadline) > Date.now() && Date.parse(effect.nextRetryAt) <= Date.now()) || ((effect.retryCount ?? 0) < 3 && (effect.reasonCode === 'native_protocol_unavailable' || (includeLegacy && !effect.reasonCode)))));
+    const candidates=Object.values(this.engine.store.data.codexDiscussionDeliveries).filter(e=>this.recoveryEligible(e,{includeLegacy}));
+    if(requestId){
+      // A targeted recovery must not jump ahead of an earlier eligible input on the same thread.
+      const selected=candidates.find(e=>e.requestId===requestId);
+      if(!selected||candidates.find(e=>e.sessionId===selected.sessionId)!==selected)return {recovered:[]};
+    }
     if (!candidates.length) return { recovered: [] };
     this.recoveryRunning = true;
     const recovered = [], sessions = new Set();
     try {
       for (const effect of candidates) {
+        if(requestId&&effect.requestId!==requestId)continue;
         if (this.aborters.size >= 1000) break;
         if (recovered.length >= 4 || sessions.has(effect.sessionId)) continue;
         let source, message;
@@ -345,7 +366,8 @@ export class CodexDiscussionHub {
           message = this.engine.discussions.group(effect.discussionId).messages.find(message => message.id === effect.messageId);
           const budget = { timeoutMs: 90000, maxOutputTokens: 800 };
           if (effect.inputHash !== hash({ sessionId: effect.sessionId, discussionId: effect.discussionId, messageId: effect.messageId, text: message.text, budget })) continue;
-          if (this.engine.store.data.codexDiscussionNativeReceipts[effect.requestId] || this.aborters.has(effect.requestId)) continue;
+          if (!this.recoveryEligible(effect,{includeLegacy})) continue;
+          this.validate(effect.sessionId,effect.discussionId,effect.messageId);
           effect.previousAttempts ??= []; effect.previousAttempts.push({ at: effect.at, status: effect.status, reasonCode: effect.reasonCode ?? 'legacy-binding-unavailable' });
           effect.previousAttempts = effect.previousAttempts.slice(-3); effect.retryCount = (effect.retryCount ?? 0) + 1;
           effect.undispatched = false; effect.uncertainOutcome = false; effect.status = 'connecting-native-agent'; this.engine.store.save();

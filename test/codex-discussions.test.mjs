@@ -306,6 +306,11 @@ test('observation timeout reports native reply pending and never retries accepte
  hub.dispatch(args);await settle(hub,args.requestId);assert.equal(counters.answer,1);
 });
 
+function enableLoadedRecovery(f){
+ f.engine.store.data.desktopPreferences={allowNativeFullAccess:true};
+ const factory=f.hub.adapterFactory;
+ f.hub.adapterFactory=opts=>{const a=factory(opts);return {...a,bindLoadedThread:async()=>({}),queueMessage:a.answer,bindExistingThread:()=>assert.fail('no resume')};};
+}
 test('pre-dispatch transport failure remains recoverable beyond three attempts without replaying accepted work', async t => {
   let offline = true;
   const f = setup({ controls: { open: async () => { if (offline) throw fail('native_proxy_disconnected', true); } } });
@@ -314,7 +319,7 @@ test('pre-dispatch transport failure remains recoverable beyond three attempts w
   const effect = f.engine.store.data.codexDiscussionDeliveries[f.args.requestId];
   assert.equal(effect.reasonCode, 'native_proxy_disconnected'); assert.ok(effect.nextRetryAt);
   assert.deepEqual((await f.hub.recoverUndispatched()).recovered, []);
-  effect.retryCount = 5; effect.nextRetryAt = new Date(0).toISOString(); offline = false;
+  effect.retryCount = 5; effect.nextRetryAt = new Date(0).toISOString(); offline = false;enableLoadedRecovery(f);
   assert.deepEqual((await f.hub.recoverUndispatched()).recovered, [f.args.requestId]);
   await f.hub.wait(f.args.requestId); assert.equal(f.counters.answer, 1);
   await f.hub.recoverUndispatched(); assert.equal(f.counters.answer, 1);
@@ -428,6 +433,7 @@ test('completed delivery history does not block the next native message and exac
 test('busy native admission defers durably, then recovers once without replaying duplicates',async t=>{
  const f=setup();t.after(()=>{f.hub.aborters.clear();f.hub.close();});f.args.budget={timeoutMs:90000,maxOutputTokens:800};
  for(let i=0;i<1000;i++)f.hub.aborters.set('active-'+i,new AbortController());
+ enableLoadedRecovery(f);
  const waiting=f.hub.dispatch(f.args);assert.equal(waiting.status,'waiting-for-native-delivery-capacity');assert.equal(waiting.undispatched,true);assert.equal(f.counters.factory,0);assert.equal(f.hub.dispatch(f.args).duplicate,true);
  assert.equal((await f.hub.recoverUndispatched()).skipped,true);f.hub.aborters.clear();f.engine.store.data.codexDiscussionDeliveries[f.args.requestId].nextRetryAt=new Date(0).toISOString();
  assert.deepEqual((await f.hub.recoverUndispatched()).recovered,[f.args.requestId]);await f.hub.wait(f.args.requestId);assert.equal(f.counters.answer,1);assert.equal(f.hub.pending.size,0);assert.equal(f.hub.dispatch(f.args).duplicate,true);assert.equal(f.counters.answer,1);
