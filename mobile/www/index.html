@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>AgentSpaces · Mobile brief</title>
+    <link rel="stylesheet" href="app.css" />
+    <script type="module" src="runtime.js"></script>
+  </head>
+  <body>
+    <header>
+      <img src="brand.svg" alt="" width="32" height="32" /><b>AgentSpaces</b
+      ><span>Mobile</span>
+    </header>
+    <main>
+      <div id="home">
+        <p class="folio">01 / Field notes</p>
+        <h1>The morning<br />brief.</h1>
+        <p class="intro">
+          Bring one project with you. Read its open questions, work in progress,
+          and evidence wherever you are.
+        </p>
+        <label class="primary file"
+          >Open a Desktop handoff<input
+            id="file"
+            type="file"
+            accept=".txt,text/plain"
+        /></label>
+        <button id="example">Try an example brief</button>
+        <details>
+          <summary>Where do I find my handoff?</summary>
+          <p>
+            In Desktop, open Coordinator, choose a scope, and select
+            <b>Download scope handoff</b>. Transfer the text file to your phone
+            using a method you trust. Anyone with the file can read it.
+          </p>
+        </details>
+        <small>Works offline. Opening a file does not contact an agent.</small>
+      </div>
+      <p id="notice" role="status" aria-live="polite"></p>
+      <article id="reader" hidden>
+        <p class="folio" id="kind"></p>
+        <h1 id="goal" tabindex="-1"></h1>
+        <p id="time"></p>
+        <details>
+          <summary>Scope and coverage</summary>
+          <pre id="context"></pre>
+        </details>
+        <h2>In this handoff</h2>
+        <nav aria-label="Brief sections">
+          <button data-pane="decisions">Decisions</button
+          ><button data-pane="work">Work</button
+          ><button data-pane="reports">Evidence</button>
+        </nav>
+        <section aria-live="polite">
+          <h3 id="heading"></h3>
+          <pre id="entries"></pre>
+        </section>
+        <details>
+          <summary>Read original text</summary>
+          <pre id="original"></pre>
+        </details>
+        <label for="note">Write a follow-up</label
+        ><textarea
+          id="note"
+          maxlength="2000"
+          rows="3"
+          placeholder="What should the next person check?"
+        ></textarea
+        ><small
+          >Share sends your note, scope and timestamp to a destination you
+          choose. It grants no approval.</small
+        ><button class="primary" id="share" disabled>Share note…</button>
+        <p id="shareStatus" role="status"></p>
+        <button id="close">Close brief and discard draft</button>
+      </article>
+    </main>
+    <footer>
+      AgentSpaces Desktop · Built on AgentSpaces by Bad Monkey<br /><a
+        href="notices.txt"
+        >Open-source notices</a
+      >
+    </footer>
+  </body>
+</html>

@@ -1,0 +1,13 @@
+www/runtime.js
+
+# Personal signing identities, store credentials, and local device configuration
+*.keystore
+*.jks
+*.p8
+*.p12
+*.mobileprovision
+*.xcuserstate
+key.properties
+google-services.json
+GoogleService-Info.plist
+AuthKey_*

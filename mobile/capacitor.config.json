@@ -1,0 +1,7 @@
+{
+  "appId": "com.agentspaces.desktop.mobile",
+  "appName": "AgentSpaces",
+  "webDir": "www",
+  "server": { "cleartext": false },
+  "android": { "allowMixedContent": false }
+}

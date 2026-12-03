@@ -30,6 +30,10 @@ Open **Portfolio → Needs delivery** to check whether the original message reac
 
 [Coordinator guide, supported scopes and limits](docs/coordinator-system.md#using-the-development-build). The published alpha.4 installers predate this feature.
 
+## On your phone
+
+The [iPhone and Android companion](mobile/README.md) is a development build. Take a Coordinator handoff offline, inspect work and decisions, and share a follow-up note. App Store and Google Play downloads are not available yet.
+
 ## Coordination tools
 
 The source work board includes an optional [Research, build and review workflow](docs/work-board.md#research-build-and-review).
