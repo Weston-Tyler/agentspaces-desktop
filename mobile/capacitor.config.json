@@ -1,5 +1,6 @@
 {
   "appId": "com.agentspaces.desktop.mobile",
+  "loggingBehavior": "none",
   "appName": "AgentSpaces",
   "webDir": "www",
   "server": { "cleartext": false },

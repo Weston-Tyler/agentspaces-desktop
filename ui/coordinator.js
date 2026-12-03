@@ -8,16 +8,8 @@ const labelled=(title,input)=>{const l=el('label',title);l.append(input);return 
 const roles={lead:'Project or portfolio lead',workflow:'Workflow coordinator',librarian:'Research librarian',reviewer:'Evidence reviewer',operations:'Operations coordinator',analyst:'Objective analyst'};
 const metrics={unresolved:'Unresolved commitments',blocked:'Blocked commitments',decisions:'Open decisions'};
 const date=t=>new Date(t).toLocaleString();
-// Export plain text only. Identifiers are evidence references, never grants or instructions.
-export function portableBrief(b){
-  const lines=['AgentSpaces · '+b.level+' handoff', 'As of '+new Date(b.observedAt).toISOString(), 'Objective · '+(b.objective||'Unspecified'),roleBriefs[b.role]??'',b.authority,
-    b.partial?'Coverage is partial. Additional records may exist.':'Current visible board window.', '', 'Work'];
-  for(const w of b.work){lines.push(w.title+' ['+w.id+']',w.repository+' · '+w.status+' · '+w.open+' unresolved');
-    if(w.latest)lines.push('Source report · '+w.latest.summary+' ['+w.latest.id+'] '+w.latest.hash);}
-  lines.push('','Open decisions');for(const g of b.decisions)for(const r of g.requests)lines.push(g.title+' ['+r.id+'] '+r.hash);
-  lines.push('','Report references');for(const r of b.reports)lines.push(r.name+' ['+r.id+'] SHA-256 '+r.digest);
-  return lines.join('\n')+'\n';
-}
+import {portableBrief} from "./portable-brief.js";
+export {portableBrief};
 const section=title=>{const s=el('section',null,'card coord-section');s.append(el('h2',title));return s;};
 export function mountCoordinator(root,{api,notice,openDraft}){
   const frame=el('div',null,'coord-shell'),scopePanel=section('Workspace scope'),body=el('div',null,'coord-grid');
@@ -159,6 +151,25 @@ export function mountCoordinator(root,{api,notice,openDraft}){
         const reset=el('details');reset.append(el('summary','Clear settings for this scope'),el('p','Clear this scope’s objective, focus, target and review position. Work items, decisions and reports stay on the board.'),btn('Clear only this coordinator record',async()=>{try{await get('forget',{scope,snapshot:b.snapshot});if(alive(id))await init();}catch(e){if(alive(id))notice(e.message,true);}}));hero.append(reset);
       }
       hero.append(share,el('small','Includes visible work, decision IDs and report digests. Anyone with the downloaded file can read it.'));
+      const phones=el('details'),devices=el('div'),message=el('p'),code=el('textarea');
+      message.setAttribute('role','status');code.readOnly=true;code.hidden=true;code.setAttribute('aria-label','Private single-use phone invitation');
+      phones.append(el('summary','Pair a phone'),message,devices,code);
+      phones.ontoggle=async()=>{
+        code.hidden=true;code.value='';devices.replaceChildren();
+        if(!phones.open)return;
+        try{const info=await api('mobile/status',{});if(!alive(id)||!phones.open)return;
+          message.textContent=info.enabled?'Phones can refresh the selected brief for 30 days. Invitations expire in five minutes.':'Mobile pairing is off. Configure the dedicated mobile gateway as described in the mobile setup guide.';
+          if(!info.enabled){
+            const endpoint=el('input');endpoint.type='url';endpoint.placeholder='https://computer.example.net:8443';
+            devices.append(labelled('Private HTTPS origin reachable from your phone',endpoint),el('p','Forward a dedicated private HTTPS listener to 127.0.0.1:'+info.port+'. Never forward the Desktop owner port.'),btn('Enable read-only mobile gateway',async()=>{try{await api('mobile/configure',{origin:endpoint.value.trim()});await phones.ontoggle();}catch(e){message.textContent=e.message;}}));
+          }else devices.append(el('p',info.origin+' → mobile port '+info.port),btn('Turn off gateway and revoke all phones',async()=>{if(!window.confirm('Revoke all phone invitations and pairings on this companion?'))return;try{await api('mobile/configure',{origin:null});await phones.ontoggle();}catch(e){message.textContent=e.message;}}));
+          if(info.enabled&&scope.repositories?.length===1)devices.append(btn('Create private phone invitation',async()=>{
+            try{const r=await api('mobile/invite',{scope});if(!alive(id)||!phones.open)return;code.value=r.invite;code.hidden=false;code.focus();code.select();message.textContent='Paste this private invitation into AgentSpaces on your phone. Anyone with it can redeem it once.';addDevice({id:r.id,scope,state:'invited'});}catch(e){message.textContent=e.message;}
+          }));else if(info.enabled)devices.append(el('p','Select a single project or workstream to create an invitation.'));
+          function addDevice(row){const line=el('div');line.append(el('span',row.scope.repositories.join(', ')+' · '+row.state+' · '+row.id.slice(0,8)+' '),btn('Revoke',async()=>{try{await api('mobile/revoke',{id:row.id});line.remove();code.value='';code.hidden=true;message.textContent='Access revoked.';}catch(e){message.textContent=e.message;}}));devices.append(line);}
+          info.devices.forEach(addDevice);
+        }catch(e){message.textContent=e.message;}
+      };hero.append(phones);
       ask.append(labelled('Question for a model',q),btn('Preview question and context',async()=>{
         if(!q.value.trim()){q.focus();return;}
         try{if(!await ensureFresh())return;}catch(err){if(alive(id))failure(body,err);return;}

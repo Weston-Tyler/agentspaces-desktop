@@ -4,7 +4,9 @@
 <dict>
   <key>CAPACITOR_DEBUG</key>
 	<string>$(CAPACITOR_DEBUG)</string>
-	<key>CFBundleDevelopmentRegion</key>
+	<key>NSLocalNetworkUsageDescription</key>
+  <string>Read a Coordinator brief from the computer you pair with.</string>
+  <key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
         <string>AgentSpaces</string>

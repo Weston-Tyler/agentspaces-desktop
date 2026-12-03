@@ -10,6 +10,7 @@ import { HeadlessJobs } from './headless-jobs.mjs';
 import { OwnerApprovalAuth } from './owner-approval-auth.mjs';
 import { notifyApproval } from './approval-notification.mjs';
 import http from "node:http";
+import {MobilePairing,startMobileGateway,httpsOrigin} from "./mobile-pairing.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, writeFileSync, existsSync, unlinkSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -55,6 +56,7 @@ const staticFiles = {
   "/native-controls.js": "native-controls.js",
   "/coordinator-preset.js":"coordinator-preset.js",
   "/coordinator-tools.js":"coordinator-tools.js",
+  "/portable-brief.js":"portable-brief.js",
   "/coordinator.js": "coordinator.js",
   "/work-checkpoint.js": "work-checkpoint.js",
   "/checkpoint-note.js": "checkpoint-note.js",
@@ -93,6 +95,8 @@ export async function startServer({
   automaticInstallRemote,
   nativeThreadAdapterFactory,
   headlessJobOptions,
+  mobileOrigin=process.env.AGENTSPACES_MOBILE_ORIGIN,
+  mobilePort=Number(process.env.AGENTSPACES_MOBILE_PORT??43218),
 } = {}) {
   const store = provided?.store ?? new Store(root),
     fabric = provided?.fabric ?? new FabricAdapter({ stateRoot: root }),
@@ -116,7 +120,32 @@ export async function startServer({
   const admin = randomBytes(32).toString("hex"),
     instance = randomBytes(16).toString("hex");
   const bridgeHealth = createBridgeHealth();
-  let closing = false;
+  let closing = false, mobileServer=null;
+  const mobile=new MobilePairing(engine,null);
+  let configuringMobile=false;
+  const savedOrigin=store.data.mobileGatewayOrigin;
+  try{if(savedOrigin??mobileOrigin)mobile.origin=httpsOrigin(savedOrigin??mobileOrigin);}catch{console.warn('Mobile pairing disabled: invalid HTTPS origin.');}
+  async function configureMobile(origin){
+    if(configuringMobile)throw Error("A mobile gateway change is in progress.");
+    configuringMobile=true;
+    try{
+      if(origin!==null){
+        const validated=httpsOrigin(origin);
+        if(mobileServer&&mobile.origin!==validated)throw Error("Turn off the current gateway first.");
+        let opened=null;
+        if(!mobileServer)opened=await startMobileGateway(mobile,mobilePort,()=>closing||updateGate.draining||configuringMobile);
+        try{store.data.mobileGatewayOrigin=validated;store.save();}catch(e){store.data.mobileGatewayOrigin=mobile.origin;if(opened)opened.close();throw e;}
+        mobile.origin=validated;mobileServer=opened??mobileServer;
+      }else{
+        const oldRows=store.data.mobileBriefGrants,oldOrigin=store.data.mobileGatewayOrigin;
+        store.data.mobileGatewayOrigin='';store.data.mobileBriefGrants=[];
+        try{store.save();}catch(e){store.data.mobileGatewayOrigin=oldOrigin;store.data.mobileBriefGrants=oldRows;throw e;}
+        mobile.origin=null;
+        if(mobileServer){const s=mobileServer;mobileServer=null;s.closeAllConnections();await new Promise(r=>s.close(r));}
+      }
+      return {enabled:!!mobileServer};
+    }finally{configuringMobile=false;}
+  }
   const headlessJobs = new HeadlessJobs(engine,{...headlessJobOptions,admitLaunch:()=>engine.dispatchAllowed()});
   const activeAnswers = new Map();
   let activeMutations = 0;
@@ -434,6 +463,16 @@ export async function startServer({
         case "/api/artifacts/create":
           if (data.action !== undefined) throw new Error("Artifact action is fixed");
           result = await engine.workBoard.mutate({...data, action:"artifact_create"}, connector); break;
+        case "/api/mobile/configure":
+        case "/api/mobile/status":
+        case "/api/mobile/invite":
+        case "/api/mobile/revoke":{
+          if(connector||registrationDevice||(!isAdmin&&!ownerBrowser.valid(cookie)))throw Error("Owner access required");
+          if(url.pathname.endsWith('/configure'))result=await configureMobile(data.origin);
+          else if(url.pathname.endsWith('/status'))result={enabled:!!mobileServer,origin:mobile.origin,port:mobileServer?.address().port??mobilePort,devices:mobile.list()};
+          else if(url.pathname.endsWith('/invite')){if(!mobileServer)throw Error("Mobile gateway is off");result=mobile.invite(data.scope);}
+          else result=mobile.revoke(data.id);break;
+        }
         case "/api/coordinator/workstream":{
           const {workstreamBrief}=await import("./coordinator.mjs");
           result=workstreamBrief(engine.workBoard,connector,data);break;
@@ -888,8 +927,14 @@ export async function startServer({
     for (const sessionId of channels.connections.keys()) void channels.flush(sessionId).catch(() => {});
   }, 5000);
   updateResumeTimer.unref?.();
+  if(mobile.origin){
+    try{mobileServer=await startMobileGateway(mobile,mobilePort,()=>closing||updateGate.draining);}
+    catch{console.warn('Mobile gateway could not start. Desktop remains available. Check the mobile port.');}
+  }
   if (backgroundNative) continuationWaker.start();
   async function close() {
+    closing=true;
+    if(mobileServer){mobileServer.closeAllConnections();await new Promise(r=>mobileServer.close(r));}
     clearInterval(updateResumeTimer);
     continuationWaker.close();
     await participantConnections.close();

@@ -20,6 +20,32 @@
       ><span>Mobile</span>
     </header>
     <main>
+      <section id="live" hidden aria-label="Paired desktop">
+        <div class="folio">Live connection / Read only</div>
+        <p id="pairedHost"></p>
+        <details id="enroll">
+          <summary>Pair with Desktop</summary>
+          <label for="invite">Single-use invitation</label
+          ><input
+            id="invite"
+            type="password"
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck="false"
+          />
+          <p>
+            Open Coordinator on Desktop, select a project and choose Pair a
+            phone. Paste the invitation here. Only use one you received
+            privately from that computer.
+          </p>
+          <button id="pair">Connect this phone</button>
+        </details>
+        <div id="linked" hidden>
+          <button id="refresh">Refresh live brief</button>
+          <button id="forget">Forget this computer</button>
+        </div>
+        <p id="liveStatus" role="status"></p>
+      </section>
       <div id="home">
         <p class="folio">01 / Field notes</p>
         <h1>The morning<br />brief.</h1>

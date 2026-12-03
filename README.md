@@ -32,7 +32,7 @@ Open **Portfolio → Needs delivery** to check whether the original message reac
 
 ## On your phone
 
-The [iPhone and Android companion](mobile/README.md) is a development build. Take a Coordinator handoff offline, inspect work and decisions, and share a follow-up note. App Store and Google Play downloads are not available yet.
+The [iPhone and Android companion](mobile/README.md) is a development build. Pair one project privately for fresh briefs, open an exported handoff offline, inspect work and decisions, and share a follow-up note. App Store and Google Play downloads are not available yet.
 
 ## Coordination tools
 
