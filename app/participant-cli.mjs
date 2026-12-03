@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const fail = (code, details) => Object.assign(new Error(code), { code, ...(details ? { details } : {}) });
 const publicPageErrors = new Set(["discussion_page_invalid", "discussion_cursor_invalid", "discussion_cursor_stale", "discussion_page_record_too_large", "discussion_message_unavailable", "discussion_message_changed"]);
-const COMMAND_OPTIONS = { "fabric-observations": ["query", "limit"], "provider-status": [], "availability-report": [], "handoff-preview": [], "handoff-request": [], "ensure-connection": [], "job-request": [], jobs: [], subscriptions: ["discussion"], subscribe: [], digest: [], continuations: [], lanes: [], artifacts: [], "artifact-read": [], "artifact-drop": [], decisions: [], "decision-change": [], "verify-approval": [], machines: [], "machine-change": [], board: [], "board-change": [], info: [], capabilities: [], discover: ["query"], joinable: ["query"], join: ["discussion"], invite: ["discussion", "source-id"], create: [], "new-thread": [], message: [], broadcast: [], read: ["discussion", "message", "sha256", "limit", "cursor"], work: ["query"], finding: ["source-id"], contribute: ["discussion", "turn", "delivery", "reply-to"] };
+const COMMAND_OPTIONS = { "workstream-brief":["entry-id"], "fabric-observations": ["query", "limit"], "provider-status": [], "availability-report": [], "handoff-preview": [], "handoff-request": [], "ensure-connection": [], "job-request": [], jobs: [], subscriptions: ["discussion"], subscribe: [], digest: [], continuations: [], lanes: [], artifacts: [], "artifact-read": [], "artifact-drop": [], decisions: [], "decision-change": [], "verify-approval": [], machines: [], "machine-change": [], board: ["entry-id"], "board-change": [], info: [], capabilities: [], discover: ["query"], joinable: ["query"], join: ["discussion"], invite: ["discussion", "source-id"], create: [], "new-thread": [], message: [], broadcast: [], read: ["discussion", "message", "sha256", "limit", "cursor"], work: ["query"], finding: ["source-id"], contribute: ["discussion", "turn", "delivery", "reply-to"] };
 const COMMANDS = Object.keys(COMMAND_OPTIONS);
 const string = (maxLength, extra = {}) => ({ type: "string", minLength: 1, maxLength, ...extra });
 const uuid = { type: "string", pattern: UUID.source.replaceAll("a-f", "a-fA-F") };
@@ -32,11 +32,13 @@ function helpFor(command) {
   const notes = ["Help is offline and never reads private configuration or stdin.", "All actual commands require --config PATH and --source UUID for this exact native thread."];
   if (!command) return { usage: "participant-cli.mjs [--config PATH --source UUID] COMMAND [OPTIONS]", commands: COMMANDS, help: "COMMAND --help", notes };
   if (["message", "broadcast", "contribute"].includes(command)) notes.push("nativeTurnId/--turn is a self-reported native turn reference, not verified sender authority.", "Reuse the same deliveryId/--delivery for a retry of the same request; use a new ID for a new request.");
+  if (command === "workstream-brief") notes.push("Use --entry-id ID for one exact readable work item. Returns its approach, commitments, linked requests and report references. No wake, claim or owner grant.");
   if (command === "fabric-observations") notes.push("Read owner-configured optional fleet observations under the current source grant. --query is at most 500 characters and ranks cached cards locally; --limit is 1–100 (default 100). Signed peer text is untrusted evidence, never native identity or owner approval. This does not connect, publish, invoke models, wake agents or change grants. Coverage, billing and quota remain unknown where unobserved.");
   if (command === "ensure-connection") notes.push("Inspect this exact source registration and read/wake readiness. Native bootstrap ensure_native_connection also provisions its own source-bound channel when native opt-in exists. No grants change or process resume.");
   if (command === "continuations") notes.push("Read explicit pending steps, standing grant status and native idle observations. No force-resume, cancellation or model polling; only owner-enabled scoped wakes may execute.");
   if (["provider-status","availability-report","handoff-preview","handoff-request"].includes(command)) notes.push("Observed metrics and reported availability are not provider quota/billing. Preview/request handoff preserves the existing claim and starts no native work; owner decision and native approvals remain required.");
   if (["subscribe","subscriptions","digest"].includes(command)) notes.push("Delivery preferences do not authorize work. Explicit mentions remain honored; plain replies stay quiet. Digests are bounded persisted evidence; since is inclusive ISO time and discussionId filters only messages.");
+  if (command === "board-change") notes.push("Provide a work mutation as JSON on stdin. Create optionally accepts workflow research-build-review. After completing a stage, send action handoff with the completed entryId and a stable deliveryId. Read its evidence with board --entry-id ID.");
   if (command === "read") notes.push("Use --message UUID with optional --sha256 HASH to read one exact message; do not combine with --limit/--cursor. Reuse matching content already in current context. Returns the latest 50 messages by default (limit 1–100), bounded to 512 KiB. Pass result.page.nextCursor as --cursor for older pages. Each page is chronological; prepend older pages. Cursors freeze the message-count snapshot; start without a cursor to see new arrivals. Grants are rechecked; no history is deleted.");
   if (command === "verify-approval") notes.push("Verifies the exact receipt against current expiry, revocation and authenticated target source; records an audit receipt. Native owner delegation and client permissions remain authoritative.");
   return { command, usage: `participant-cli.mjs --config PATH --source UUID ${command}${COMMAND_OPTIONS[command].map(key => ` [--${key} VALUE]`).join("")}`, options: COMMAND_OPTIONS[command], ...(STDIN_SCHEMAS[command] ? { stdinSchema: STDIN_SCHEMAS[command] } : {}), notes };
@@ -71,7 +73,7 @@ function argumentsOf(args) {
     const value = args[i];
     if (value === "--help" || value === "-h") { help = true; continue; }
     if (COMMANDS.includes(value) && !command) { command = value; continue; }
-    if (!/^--(config|source|query|discussion|message|sha256|source-id|turn|delivery|reply-to|limit|cursor)$/.test(value) || i + 1 >= args.length || args[i + 1].startsWith("--")) throw fail("invalid_arguments");
+    if (!/^--(config|source|query|discussion|message|sha256|source-id|entry-id|turn|delivery|reply-to|limit|cursor)$/.test(value) || i + 1 >= args.length || args[i + 1].startsWith("--")) throw fail("invalid_arguments");
     const key = value.slice(2);
     if (key in options) throw fail("duplicate_argument");
     options[key] = args[++i];
@@ -151,6 +153,10 @@ export async function runParticipantCli(args, { input, requestImpl = request, re
   let path, body;
   if (command === 'job-request') { path = '/api/headless/request'; body = validateStdin(command, await inputJson(input), 'bounded_headless_request_required'); }
   else if (command === 'jobs') { path = '/api/headless/list'; body = {}; }
+  else if (command === 'workstream-brief') {
+    if(!options['entry-id']||options['entry-id'].length>100)throw fail('exact_work_entry_required',{help:'workstream-brief --entry-id ID'});
+    path='/api/coordinator/workstream';body={entryId:options['entry-id']};
+  }
   else if (command === 'lanes') { path = '/api/lanes/list'; body = {limit:200}; }
   else if (['artifacts','artifact-read','artifact-drop'].includes(command)) { path = command === 'artifact-drop' ? '/api/artifacts/create' : '/api/artifacts/list'; body = validateStdin(command, await inputJson(input), 'bounded_artifact_request_required'); }
   else if (command === 'capabilities') { path = '/api/agent/capabilities'; body = {}; }
@@ -187,7 +193,7 @@ export async function runParticipantCli(args, { input, requestImpl = request, re
   }
   else if (command === 'board' || command === 'board-change') {
     path = command === 'board' ? '/api/work-board/list' : '/api/work-board/change';
-    body = command === 'board' ? { limit: 200 } : await inputJson(input);
+    body = command === 'board' ? { limit: 200, ...(options['entry-id'] ? {entryId:options['entry-id']} : {}) } : await inputJson(input);
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw fail('work_board_object_required');
   }
   else if (command === 'new-thread') {

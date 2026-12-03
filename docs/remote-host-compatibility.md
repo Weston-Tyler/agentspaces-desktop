@@ -80,3 +80,19 @@ Explicit `AGENTSPACES_HOST_CONFIG` selects another private file; explicit host
 and SSH environment values take precedence. The file is never shipped with the
 application or committed to source control. This makes an existing installation's
 identity persist independently of a temporary deployment shell.
+
+## Using a private network for the answering computer
+
+A fresh installation can use standard SSH over Tailscale. Join both devices to your tailnet and point the private SSH alias at the destination’s [MagicDNS name](https://tailscale.com/docs/features/magicdns). Normal SSH authentication and host-key verification still apply. Tailscale SSH is optional and has [separate access requirements](https://tailscale.com/docs/features/tailscale-ssh). Use your existing access policy. No public listener or shared credential is required by this workflow.
+
+In Connected work, expand **Connect another computer over SSH or Tailscale** and choose **Check configured SSH computer**. The headless equivalent is `node app/cli.mjs check-remote`. It checks for a local Tailscale IPv4 address and runs only `node --version` through the configured SSH alias. It returns bounded status labels. The SSH check can succeed over another private route even with Tailscale absent. Neither success proves a model is available. In Ask, select the computer and provider, then use **Check connection** to check native availability without inference. Choosing a computer for answering does not enable remote file indexing. Check the source-sharing choice before sending.
+
+For example, on a fresh setup you can keep a private SSH entry like this on the companion computer. Replace the fictional destination and account with your own.
+
+```sshconfig
+Host remote
+    HostName studio.example-tailnet.ts.net
+    User your-remote-account
+```
+
+Verify the SSH host key with the machine owner when first connecting. Never disable host-key verification to silence a failed check. An existing installation should use its retained alias. This does not enable automatic primary-companion failover.

@@ -49,6 +49,18 @@ export function workspacePage(summary) {
       "map-intro",
     ),
   );
+  const guide=el("details",undefined,"card"), steps=el("ol");
+  guide.append(el("summary","Connect another computer over SSH or Tailscale"));
+  for(const step of [
+    "Use the computer that normally stays on for the companion. Keep the model and its credentials on the computer where you intend to run it.",
+    "For Tailscale, join both computers to your tailnet. Find the remote computer’s MagicDNS name and confirm your access policy permits SSH. An existing private network also works.",
+    "On the companion computer, point the configured SSH alias at that destination. For a fresh install the default alias is remote. Verify SSH and Node work noninteractively as the account running the companion. Keep existing saved host identities unchanged.",
+    "To use remote inference alone, open Ask and choose the configured computer and service. Check connection sends no question. Select Another computer below only if you also want remote sources in this workspace."
+  ])steps.append(el("li",step));
+  const learn=el("a","Tailscale MagicDNS guide");learn.href="https://tailscale.com/docs/features/magicdns";learn.target="_blank";learn.rel="noopener noreferrer";
+  const probe=action("Check configured SSH computer","workspace-check-remote");
+  const probeResult=el("p");probeResult.id="remote-check-result";probeResult.setAttribute("role","status");
+  guide.append(steps,learn,probe,probeResult);root.append(guide);
   const stats = el("div", undefined, "map-stats");
   for (const [type, label] of [
     ["session", "Sessions"],
@@ -521,6 +533,15 @@ function renderComparison(result) {
 }
 export async function workspaceAction(button, { api, refresh, notice }) {
   const name = button.dataset.action;
+  if (button.dataset.action === "workspace-check-remote") {
+    const result=document.getElementById("remote-check-result");button.disabled=true;
+    result.textContent="Checking the configured SSH computer…";
+    try{
+      const r=await api("workspace/check-remote",{});
+      const labels={"name-unresolved":"The configured SSH destination did not resolve. Check the SSH alias and its HostName in the companion account.","host-key-unverified":"Verify the destination’s host key with its owner before trusting it.","ssh-auth-denied":"SSH authentication was refused. Check the companion account’s existing SSH access.",ready:"SSH and remote Node responded.","ssh-unavailable":"SSH could not connect or authenticate. Check the alias, access policy and host key.","node-not-found":"SSH responded, but Node was unavailable.","unexpected-node-response":"SSH returned an unexpected Node version response.","check-failed":"The check failed or timed out. Verify SSH and Node under the companion account."};
+      result.textContent=(r.tailscale==="local-address-present"?"This computer has a Tailscale address. ":"Local Tailscale address unconfirmed. ")+(labels[r.sshNode]??"Unknown remote status.")+" The check does not verify which network SSH used or whether a model is signed in.";
+    }catch(error){result.textContent=error.message;}finally{button.disabled=false;}return true;
+  }
   if (!name?.startsWith("workspace-")) return false;
   if (name === "workspace-node") {
     detailNode(button.dataset.id);

@@ -1,11 +1,11 @@
-import { findNativeAnswerService } from "./answer-connection.js";
+import { checkAnswerRoute } from "./answer-connection.js";
 const el = (tag, text, cls) => {
   const element = document.createElement(tag);
   if (text !== undefined && text !== null) element.textContent = text;
   if (cls) element.className = cls;
   return element;
 };
-export function mountHomeChat(root, { api, notice, preferredHost, state = {} } = {}) {
+export function mountHomeChat(root, { api, notice, preferredHost, state = {}, draft } = {}) {
   const mountId = crypto.randomUUID();
   root.dataset.homeChatMount = mountId;
   const welcome = el("section", null, "home-chat-welcome"),
@@ -21,13 +21,32 @@ export function mountHomeChat(root, { api, notice, preferredHost, state = {} } =
   welcome.append(el("h2", "Ask about anything you’re working on."), el("p", "Find prior work, understand decisions, or ask a general question."));
   messages.setAttribute("aria-live", "polite");
   question.rows = 3; question.required = true; question.maxLength = 4000;
+  if(draft)question.value=draft;
   question.placeholder = "Ask a question…";
   question.setAttribute("aria-label", "Your question");
   label.append(question);
   submit.type = "submit"; cancel.type = "button"; cancel.hidden = true;
   setup.type = "button"; setup.dataset.page = "settings";
   const actions = el("div", null, "actions"); actions.append(submit, cancel, setup);
-  form.append(label, actions, status); root.replaceChildren(history, messages, form);
+  const sourceHosts = state.workspace?.profile?.hosts ?? ["local"];
+  const hosts = [...new Set([...sourceHosts, ...(state.remoteHost ? [state.remoteHost] : [])])];
+  const pick = (title, choices, initial) => {
+    const wrapper=el("label",title), select=el("select");
+    for(const [key,name] of choices){const option=el("option",name);option.value=key;select.append(option);}
+    select.value=initial; wrapper.append(select); return [wrapper,select];
+  };
+  const [serviceLabel,provider]=pick("Answering service",[["codex","Codex · native login"],["claude","Claude Code · Anthropic API billing"]],"codex");
+  const [machineLabel,machine]=pick("Run on computer",hosts.map(h=>[h,h==="local"?"This computer":h+(sourceHosts.includes(h)?"":" · answer here only")]),hosts.includes(preferredHost)?preferredHost:sourceHosts.includes("local")?"local":sourceHosts[0]??"");
+  const priceLabel=el("label","Maximum USD for this Claude answer"),price=el("input");
+  Object.assign(price,{type:"number",min:"0.01",max:"5",step:"0.01",placeholder:"Enter a limit"});
+  priceLabel.append(price);
+  const check=el("button","Check connection","secondary");check.type="button";
+  const details=el("fieldset",null,"answer-route"), explanation=el("p",null,"fineprint"),contextLabel=el("label","Include matching permitted work excerpts"),include=el("input");include.type="checkbox";include.checked=!draft;contextLabel.append(include);
+  details.append(el("legend","Answer connection"),serviceLabel,machineLabel,priceLabel,contextLabel,explanation,check);
+  const describe=()=>{priceLabel.hidden=price.disabled=provider.value!=="claude";price.required=!price.disabled;
+    explanation.textContent="Send uses "+(provider.value==="claude"?"your Anthropic API account":"your Codex login")+" on "+(machine.value||"no selected computer")+". "+(include.checked?"Matching permitted work may be sent with your question.":"Only your question is sent.")+" The board works without a model.";};
+  provider.onchange=machine.onchange=include.onchange=()=>{describe();status.textContent="Connection selection changed.";};describe();
+  form.append(label, details, actions, status); root.replaceChildren(history, messages, form);
   let running = false, disposed = false, deliveryId = null, dispatched = false,
     cancelled = false;
   const uncertainQuestions = new Set(), submittedIds = new Set();
@@ -38,7 +57,7 @@ export function mountHomeChat(root, { api, notice, preferredHost, state = {} } =
     for (const [title, url] of [["Install Codex", "https://developers.openai.com/codex/cli/"], ["Install Claude Code", "https://code.claude.com/docs/en/setup"]]) {
       const link = el("a", title); link.href = url; link.target = "_blank"; link.rel = "noopener noreferrer"; links.append(link, document.createTextNode("  "));
     }
-    firstRun.append(links, el("p", "Connect lets this companion retrieve permitted local work and index files. Existing exclusions and denied sources stay excluded. Ask currently needs Codex; Claude Code can join group chats.", "fineprint"));
+    firstRun.append(links, el("p", "Connect lets this companion retrieve permitted local work and index files. Existing exclusions and denied sources stay excluded. Ask can use a native Codex login or Claude Code with API billing.", "fineprint"));
     connect.type = "button"; native.type = "button"; native.dataset.page = "native";
     connect.onclick = async () => {
       connect.disabled = true;
@@ -48,7 +67,8 @@ export function mountHomeChat(root, { api, notice, preferredHost, state = {} } =
       } catch (error) { notice(error.message, true); }
       finally { connect.disabled = false; }
     };
-    const buttons = el("div", null, "actions"); buttons.append(connect, native); firstRun.append(buttons); root.replaceChildren(firstRun, history, messages, form);
+    const board=el("button","Open work board · no model needed","secondary");board.type="button";board.dataset.page="board";
+    const buttons = el("div", null, "actions"); buttons.append(connect, native, board); firstRun.append(buttons); root.replaceChildren(firstRun, history, messages, form);
   }
 
   const current = () => !disposed && root.isConnected && root.dataset.homeChatMount === mountId && form.isConnected;
@@ -68,7 +88,14 @@ export function mountHomeChat(root, { api, notice, preferredHost, state = {} } =
   const ensureActive = () => {
     if (cancelled || !current()) throw new Error("Question cancelled before inference");
   };
-  const findService = () => findNativeAnswerService({ api, hosts: state.workspace?.profile?.hosts ?? ["local"], preferredHost, ensureActive });
+  const findService = () => checkAnswerRoute({api,hosts,provider:provider.value,host:machine.value,ensureActive});
+  check.onclick=async()=>{
+    if(running)return;
+    const chosen={host:machine.value,provider:provider.value};details.disabled=submit.disabled=true;
+    try{await checkAnswerRoute({api,hosts,...chosen});showStatus(chosen.provider+" on "+chosen.host+" passed the availability check. No question was sent.");}
+    catch(error){showStatus(error.message);}
+    finally{if(current()){details.disabled=submit.disabled=false;}}
+  };
   function renderAnswer(answer, search, selected, destination = messages, restored = false) {
     const card = el("article", null, "card home-chat-answer"),
       synthetic = answer.fixture || /fixture|synthetic/i.test(answer.executionKind ?? "");
@@ -137,6 +164,9 @@ export function mountHomeChat(root, { api, notice, preferredHost, state = {} } =
       notice("That question has an uncertain native outcome. It will not be automatically retried; inspect it in Settings before another submission.", true);
       return;
     }
+    const useContext=include.checked, maxCostUsd=Number(price.value);
+    if(provider.value==="claude" && (!Number.isFinite(maxCostUsd)||maxCostUsd<0.01||maxCostUsd>5)){notice("Enter a Claude API cost limit between USD 0.01 and 5.",true);return;}
+    details.disabled=true;
     running = true; cancelled = false; dispatched = false;
     deliveryId = crypto.randomUUID();
     submittedIds.add(deliveryId);
@@ -146,7 +176,7 @@ export function mountHomeChat(root, { api, notice, preferredHost, state = {} } =
       showStatus("Finding your native connection…");
       const service = await findService(); ensureActive();
       showStatus("Finding relevant work…");
-      const search = await api("ask/search", { question: input, mode: "work", ...service });
+      const search = useContext ? await api("ask/search", { question: input, mode: "work", ...service }) : { sessions: [], work: [] };
       ensureActive();
       const sessions = (search.sessions ?? search.sessionMatches ?? []).filter((s) => s.contentAvailable === true).slice(0, 6), nodes = [];
       // Automatic selection omits stale/unavailable files instead of requiring
@@ -163,7 +193,7 @@ export function mountHomeChat(root, { api, notice, preferredHost, state = {} } =
         question: input, mode: selected ? "work" : "general", ...service,
         sourceIds: sessions.map((s) => s.id), nodeIds: nodes.map((n) => n.id),
         executionGranted: true, deliveryId,
-        budget: { timeoutMs: 90000, maxOutputTokens: 800, inputChars: 24000, outputChars: 12000 },
+        budget: { ...(service.provider==="claude"?{maxCostUsd}:{}), timeoutMs: 90000, maxOutputTokens: 800, inputChars: 24000, outputChars: 12000 },
       });
       if (!current()) return;
       renderAnswer(answer, search, selected); question.value = "";
@@ -178,7 +208,7 @@ export function mountHomeChat(root, { api, notice, preferredHost, state = {} } =
       }
     } finally {
       running = false;
-      if (current()) { submit.disabled = false; question.disabled = false; cancel.hidden = true; question.focus(); }
+      if (current()) { details.disabled=false; submit.disabled = false; question.disabled = false; cancel.hidden = true; question.focus(); }
     }
   };
   function dispose() {

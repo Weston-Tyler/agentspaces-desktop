@@ -10,10 +10,10 @@ import { Store } from "../app/store.mjs";
 import { FabricAdapter } from "../app/fabric.mjs";
 import { CodexDiscussionHub } from "../app/codex-discussions.mjs";
 
-function setup({ sourceCount = 1 } = {}) {
+function setup({ sourceCount = 1,workspace=false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "as-codex-recovery-"));
   const engine = new Engine(new Store(root), new FabricAdapter({ stateRoot: root }));
-  engine.loadSample(); engine.mode = "workspace-connected";
+  engine.loadSample(); engine.store.data.desktopPreferences={allowNativeFullAccess:true}; engine.mode = "workspace-connected";
   const template = engine.session("sample-codex-old");
   const sources = Array.from({ length: sourceCount }, (_, i) => ({ ...template,
     id: "native-recovery-source-" + i, fixture: false, host: "remote", status: "unknown",
@@ -21,6 +21,12 @@ function setup({ sourceCount = 1 } = {}) {
     cwd: "/tmp/agentspaces-recovery-fixture-" + i }));
   engine.catalog.push(...sources);
   const peer = engine.session("sample-claude-new");
+  if(workspace){
+    peer.host='local';
+    engine.workspace.index={profile:{id:'fixture-recovery-scope',account:peer.account,active:true,policy:'local-retrieval',
+      hosts:['local','remote'],providers:['claude','codex'],exclusions:{},roots:{}},sessions:[],nodes:[],edges:[],coverage:[]};
+    for(const source of [...sources,peer])source.scopeId=engine.workspace.index.profile.id;
+  }
   for (const source of [...sources, peer]) engine.grant(source.id, { enrolled: true, content: true, share: true, retrieve: true });
   engine.store.data.projects[template.project].fixture = false;
   const groupId = engine.discussions.create({ title: "Undispatched recovery fixture", sessionIds: [...sources.map(s => s.id), peer.id] }).id;
@@ -30,19 +36,18 @@ function setup({ sourceCount = 1 } = {}) {
   const hub = new CodexDiscussionHub(engine, { adapterFactory: callbacks => {
     counts.factory++;
     return { events: new EventEmitter(), open: async () => {},
-      async bindExistingThread(input) {
+      async bindLoadedThread(input) {
         counts.binds++;
         if (unhealthy) throw Object.assign(new Error("SENSITIVE_PROVIDER_DIAGNOSTIC_NEVER_EXPOSE"),
           { code: "native_protocol_unavailable", rpcMethod: "initialize", uncertainOutcome: true });
         return { nativeThreadId: input.threadId, permissionProof: { nativeThreadId: input.threadId, cwd: input.cwd } };
       },
-      async answer(input) {
+      async queueMessage(input) {
         input.dispatchFence?.(); counts.answers++; calls.push(input);
         assert(engine.store.data.codexDiscussionDeliveries[input.clientId]);
-        const turn = "fixture-recovery-turn-" + counts.answers;
-        const receipt = { clientId: input.clientId, nativeThreadId: input.threadId, nativeTurnId: turn, status: "completed", retryAllowed: false };
+        const receipt = { clientId: input.clientId, nativeThreadId: input.threadId, queuedSubmissionId:"queued-"+counts.answers,status:"queued",retryAllowed:false };
         await callbacks.persistReceipt(receipt);
-        return { nativeThreadId: input.threadId, nativeTurnId: turn, text: "Recovered fixture answer", usage: { known: false }, receipt };
+        return {supported:true,receipt};
       }, close() { counts.closes++; },
     };
   } });
@@ -64,7 +69,7 @@ test("known protocol-undispatched messages recover once using the original messa
   assert.equal(effect.inputHash, originalHash); assert.equal(effect.messageId, f.message.id);
   assert.equal(f.calls[0].clientId, args.requestId); assert.equal(f.calls[0].threadId, f.sources[0].nativeThreadId);
   assert(f.calls[0].question.includes(f.message.text)); assert.equal(f.message.author, "You");
-  assert.equal(f.group.messages.length, 2); assert.equal(f.group.messages[1].replyTo, f.message.id);
+  assert.equal(f.group.messages.length,1); assert.equal(effect.status,'queued-awaiting-reply');
   assert.equal(effect.retryCount, 1); assert.equal(effect.previousAttempts.length, 1);
   await f.hub.recoverUndispatched(); assert.equal(f.counts.answers, 1);
 });
@@ -73,7 +78,7 @@ test("concurrent recovery passes never allocate a duplicate native question", as
   const f = setup(); t.after(() => f.hub.close()); const request = f.args(); await f.failFirst(request); f.healthy();
   const results = await Promise.all([f.hub.recoverUndispatched(), f.hub.recoverUndispatched(), f.hub.recoverUndispatched()]);
   assert.equal(results.flatMap(result => result.recovered).length, 1);
-  await f.hub.wait(request.requestId); assert.equal(f.counts.answers, 1); assert.equal(f.group.messages.length, 2);
+  await f.hub.wait(request.requestId); assert.equal(f.counts.answers, 1); assert.equal(f.group.messages.length, 1);
 });
 
 test("unknown or uncertain outcomes, any native receipt, turn identity and active abort exclude recovery", async t => {
@@ -287,4 +292,48 @@ test("source or room policy revocation during own-turn reading prevents complete
     release(); assert.deepEqual((await reconciling).reconciled, []);
     assert.equal(f.group.messages.length, before); assert.equal(f.reads.answers, 0); assert.equal(f.reads.reroutes, 0);
   }
+});
+
+test('stale protocol failure never replays an uncertain or subsequently acknowledged delivery', async t=>{
+ for(const change of [(f,e)=>e.uncertainOutcome=true,(f,e)=>e.replyMessageId='observed-reply',(f,e)=>{f.message.targets=[{sessionId:e.sessionId,requestId:e.requestId,status:'queued-awaiting-reply'}];}]){
+   const f=setup();t.after(()=>f.hub.close());const e=await f.failFirst(f.args());change(f,e);f.healthy();
+   assert.deepEqual((await f.hub.recoverUndispatched()).recovered,[]);assert.equal(f.counts.answers,0);
+ }
+});
+test('targeted recovery uses the original request only and queues behind busy native work',async t=>{
+ const f=setup({sourceCount:2});t.after(()=>f.hub.close());const a=f.args(),b=f.args('other',f.sources[1]);
+ await f.failFirst(a);await f.failFirst(b);f.healthy();const factory=f.hub.adapterFactory;let queued=0;
+ f.hub.adapterFactory=o=>({...factory(o),steer:async()=>assert.fail('a recovered message must not steer'),queueMessage:async input=>{input.dispatchFence();assert.equal(input.clientId,b.requestId);queued++;return {supported:true};}});
+ const r=await f.hub.recoverUndispatched({requestId:b.requestId});assert.deepEqual(r.recovered,[b.requestId]);await f.hub.wait(b.requestId);
+ assert.equal(queued,1);assert.equal(f.engine.store.data.codexDiscussionDeliveries[a.requestId].retryCount??0,0);
+ assert.deepEqual((await f.hub.recoverUndispatched({requestId:b.requestId})).recovered,[]);
+});
+
+test('recovery never cold-resumes an unloaded destination or promotes a side request',async t=>{
+  const f=setup();t.after(()=>f.hub.close());const e=await f.failFirst(f.args());f.healthy();
+  e.destination='side';assert.deepEqual((await f.hub.recoverUndispatched()).recovered,[]);
+  e.destination='main';
+  let cold=0;f.hub.adapterFactory=()=>({open:async()=>{},close(){},bindLoadedThread:async()=>{throw Object.assign(Error(),{code:'native_loaded_target_not_available'});},bindExistingThread:async()=>{cold++;}});
+  await f.hub.recoverUndispatched();await f.hub.wait(e.requestId);
+  assert.equal(cold,0);assert.equal(e.undispatched,true);assert.equal(f.counts.answers,0);
+});
+
+test('owner HTTP recovery of the selected receipt queues it once and preserves the original post',async t=>{
+  const f=setup({workspace:true});t.after(()=>f.hub.close());
+  const {startServer}=await import('../app/server.mjs');
+  const app=await startServer({engine:f.engine,root:f.engine.store.root,port:0,codexAdapterFactory:f.hub.adapterFactory});t.after(()=>app.close());
+  const args={...f.args(),requestId:createHash('sha256').update(f.group.id+f.message.id+f.sources[0].id).digest('hex')};
+  f.message.targets=[{sessionId:args.sessionId,requestId:args.requestId,destination:'main'}];
+  await f.failFirst(args);f.healthy();
+  const post=async(action,data={})=>{
+    const r=await fetch(app.address+'/api/coordinator/'+action,{method:'POST',headers:{Authorization:'Bearer '+app.admin,'Content-Type':'application/json'},body:JSON.stringify(data)});
+    return {code:r.status,body:await r.json()};
+  };
+  const before=await post('deliveries',{attentionOnly:true});assert.equal(before.code,200);
+  assert.equal(before.body.items[0]?.canRecover,true);
+  const recovery=await post('recover-delivery',{requestId:args.requestId});assert.equal(recovery.body.started,true);
+  await app.codexAgents.wait(args.requestId);
+  assert.equal((await post('deliveries')).body.items[0].state,'accepted');
+  assert.equal((await post('recover-delivery',{requestId:args.requestId})).code,400);
+  assert.equal(f.calls.length,1);assert.equal(f.calls[0].clientId,args.requestId);assert.equal(f.group.messages.length,1);
 });

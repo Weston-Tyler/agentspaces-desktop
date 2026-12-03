@@ -26,3 +26,10 @@ test('cancellation between host checks stops discovery without fallback', async 
   await assert.rejects(findNativeAnswerService({hosts:['local','remote'],ensureActive:()=>{if(cancelled)throw new Error('Cancelled');},api:async (_, {host})=>{calls.push(host);cancelled=true;return [];}}),/Cancelled/);
   assert.deepEqual(calls,['local']);
 });
+test('explicit routing never substitutes another machine or provider', async()=>{
+ const {checkAnswerRoute}=await import('../ui/answer-connection.js'); const calls=[];
+ const api=async(_,{host})=>{calls.push(host);return [{provider:'codex',available:true},{provider:'claude',available:false,reason:'authentication_required'}]};
+ await assert.rejects(checkAnswerRoute({api,hosts:['remote','local'],host:'remote',provider:'claude'}),/authentication_required/);
+ await assert.rejects(checkAnswerRoute({api,hosts:['local'],host:'remote',provider:'codex'}),/selected/);
+ assert.deepEqual(calls,['remote']);
+});

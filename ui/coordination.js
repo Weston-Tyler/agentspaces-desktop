@@ -1,7 +1,7 @@
 const el=(tag,text)=>{const node=document.createElement(tag);if(tag==='button'){node.type='button';node.className='secondary';}if(text!==undefined)node.textContent=text;return node;};
 function field(form,key,label,multi=false,required=true) {const wrap=el('label',label),input=el(multi?'textarea':'input');if(multi){input.rows=3;input.className='work-board-text';}input.maxLength=multi?12000:2000;input.name=key;input.required=required;wrap.append(input);form.append(wrap);return input;}
 const values=form=>Object.fromEntries(new FormData(form));
-export function mountCoordination(root,{api,notice,page}) {
+export function mountCoordination(root,{api,notice,page,targetEntry}) {
  const refresh=el('button','Refresh'),status=el('p'),forms=el('div'),cards=el('div');root.replaceChildren(refresh,status,forms,cards);
  async function change(data,button) {
   button.disabled=true;button.operation??={...data,deliveryId:crypto.randomUUID()};
@@ -45,10 +45,14 @@ export function mountCoordination(root,{api,notice,page}) {
   return {...v,options,blockedWork:v.blockedWork.split('\n').map(x=>x.trim()).filter(Boolean)};
  });
  else form('Configure a machine',[['name','Display name'],['host','Connected host key'],['lockPaths','Existing Linux lock paths (one per slot)',true],['gateCommand','Optional admission gate argv as JSON',true,false]],'machine_create',v=>({...v,lockPaths:v.lockPaths.split('\n').map(x=>x.trim()).filter(Boolean),gateCommand:v.gateCommand?JSON.parse(v.gateCommand):[]}));
+ if(page==='decisions'&&targetEntry){
+   const all=el('button','Show all decisions');refresh.after(all);
+   all.onclick=()=>{targetEntry=null;all.remove();load();};
+ }
  refresh.addEventListener('click',load);
  async function load() {
   try {
-   const data=await api(`${page}/list`,page==='decisions'?{limit:200}:{});if(!root.contains(status))return;
+   const data=await api(`${page}/list`,page==='decisions'?(targetEntry?{entryId:targetEntry}:{limit:200}):{});if(!root.contains(status))return;
    status.textContent=`Refreshed ${new Date().toLocaleString()}${data.truncated?' · More records exist than shown':''}`;cards.replaceChildren();
    if(page==='decisions') {
     if(!data.items.length)cards.append(el('p','No decisions yet.'));
@@ -79,6 +83,7 @@ export function mountCoordination(root,{api,notice,page}) {
      if(row.status==='open'&&row.canAnswer)form('Record your answer',[['optionId','Selected option ID'],['rationale','Reason and scope of decision',true]],'decision_answer',v=>({...v,entryId:row.entryId}),card);
      if(row.status==='open')form('Withdraw decision',[['rationale','Reason']],'decision_withdraw',v=>({...v,entryId:row.entryId}),card);
      cards.append(card);
+     if(targetEntry===row.entryId){card.tabIndex=-1;card.focus();card.scrollIntoView({block:'start'});}
     }
    } else {
     if(!data.machines.length)cards.append(el('p','Configure a machine using its existing lock paths. No jobs are started by this page.'));

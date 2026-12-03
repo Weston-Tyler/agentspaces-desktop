@@ -21,11 +21,40 @@ repository identifiers exactly and handles path/prefix overlap; globs are treate
 conservatively as overlapping. It does not infer Git remote aliases or track
 undeclared edits in a worktree.
 
+## Research, build and review
+
+Choose **Create work item**, then **Research → Build → Review**. Enter a goal,
+its acceptance checks, repository, base revision and allowed paths. Creating this
+brief opens the research stage. A participant claims it, investigates, and
+records the conclusion, evidence and exact revision using **Complete with evidence**.
+
+Select **Create build handoff** on the completed research item. A new, available
+build item uses the reported revision as its base. It carries the original brief
+and path scope, stage instructions, and the IDs of the preceding work item and
+its signed result. Choose **Read previous stage evidence** to see the summary,
+branch, head and evidence supplied by its holder. That report is a starting
+point for verification. The next agent can claim the new item under the usual
+workspace rules. After the build completes, **Create review handoff** creates
+the final review stage. Use your existing discussion to invite a particular
+participant when desired. Advancing a stage sends no message or model request.
+
+Both MCP surfaces support the same sequence. Set `workflow` to
+`research-build-review` on the ordinary `create` request. After completion,
+call `change_work_item` with `{"action":"handoff","entryId":"COMPLETED_ENTRY_ID","deliveryId":"YOUR-STABLE-DELIVERY-ID"}`.
+The receipt gives the successor's exact ID. Concurrent handoffs from the same
+predecessor converge on one successor. A read via `list_work_items` with
+`entryId`, or the participant CLI's `board --entry-id ID`, retrieves that
+item even outside the default list page. To retrieve the exact input report,
+read `workflow.previousEntryId` and select `workflow.previousResultEntryId`
+from its results. Current workspace access and the result's existing retention
+period still apply. Review completion leaves the final evidence on the board.
+
 ## Agent interfaces
 
-- `list_work_items`: optional `limit` (1–200, default 100).
+- `list_work_items`: optional `limit` (1–200, default 100) and exact `entryId`.
 - `change_work_item`: `action` and a stable `deliveryId` on every mutation.
   - `create`: `title`, `brief`, `repository`, `base`, `allowedFiles`.
+  - `handoff`: completed workflow `entryId`.
   - `claim` / `renew`: `entryId`, optional `leaseMinutes`.
   - `update`: `entryId`, `status`, `summary`, `branch`, `head`, `evidence`.
   - `complete`: `entryId`, `summary`, `branch`, `head`, nonempty `evidence`.
@@ -119,3 +148,25 @@ The buffer resets on restart, and intermediate changes between reads may be abse
 An observer failure disables this optional feed without invalidating saved work
 or retry receipts. See [upstream compatibility](upstream-v3.md) for known event
 lifecycle and renewed-lease limits.
+
+## Running commitments in long conversations
+
+The source build adds **Running commitments and agreed approach** to each Work board item. Use it when a conversation reaches a decision, picks up extra work, changes direction, or hands off. A normal progress update still works. It never replaces the list. Confirm what belongs on the shared board before saving it. The board is visible to permitted participants of the active workspace.
+
+1. Open or claim the relevant work item. Open its commitments panel. Record the agreed approach, where to resume, a source reference, and one confirmed follow-up per line. The save is atomic. A ten-row submission either records all ten or records none.
+2. Append new promises as they arise. Leave the approach and resume fields blank to preserve the previous values. A changed approach records its own actor, revision and source. A later status update cannot overwrite it accidentally.
+3. Use **blocked** for work waiting on a dependency and **deferred** for a deliberate postponement. Both remain unresolved. Enter the dependency or revisit condition as the reason. A different decision belongs in the existing Decisions inbox and a machine reservation in the existing queue. Reference their IDs here. A row has a stable number within this work item. It shares the item's current claim holder. Create a separate work item when a different thread needs independent ownership.
+4. Completing a row requires evidence text. Dropping a row requires a reason. A dismissed item remains visible, and a changed candidate can reopen a finished row. Text supplied by the holder is a reported result, not independent verification or a native approval. Completing the parent is refused until every row is done or explicitly dropped.
+5. On resume, first read the exact work item. The panel shows the approach, its provenance, next step, outstanding and resolved rows, and the most recent 20 checkpoint changes. A successor who claims the item can continue the list. No native history scan or message replay is required.
+
+Headless participants use the existing source-bound `list_work_items` and `change_work_item`, or the participant CLI's `board --entry-id ID` and `board-change`. The list view carries counts. The exact-ID response carries the full current checklist. The board-wide Outstanding commitments recap links directly to each visible unresolved list, prioritizes recorded blockers and then recent changes, and identifies incomplete coverage. A blocker can be waiting on someone other than the owner. For example, a holder's first save might be:
+
+```json
+{"action":"checkpoint","entryId":"WORK_ITEM_ID","deliveryId":"capture-install-followups-01","revision":0,"source":"Design discussion, message 17","approach":"Preserve the existing installation data.","nextStep":"Verify the clean-profile retry.","add":["Retain the previous platform choice","Test retry after cancellation","Record the reviewed installer digest"]}
+```
+
+A later save can use `rowId: 2`, `state: "done"` and `reason: "Test R17 passed on the pinned candidate"` together with the current revision, source, entry ID and a fresh delivery ID. Reuse the identical payload and delivery ID after a transport timeout. On revision conflict, re-read the current list and reconcile the intended edit. The companion never merges conflicting edits silently.
+
+Each checkpoint is an immutable AgentSpaces Finding in the same signed board replica. It does not alter work progress sequencing, consume a model turn, send a message or schedule a wake. A save accepts at most 20 additions, with at most 40 rows per item and a bounded record size. The existing work write lease still limits editing. Checkpoints have their own 30-day read lease. The UI shows deadlines and marks expired checkpoints unavailable instead of showing zero outstanding work. For longer work, plan a successor brief before expiry. Automatic archival, rollover, transcript extraction, semantic duplicate detection and reminders are outside this increment. Source references are entered by the holder and are not independently authenticated.
+
+To repeat the browser acceptance check, provide local Playwright Core and Chromium using `PLAYWRIGHT_MODULE` and `CHROMIUM_BIN`, then run `node scripts/check-commitment-browser.mjs`. The check creates a temporary synthetic workspace and companion, saves ten commitments through the UI, reloads the page, and resolves one with a test reference.

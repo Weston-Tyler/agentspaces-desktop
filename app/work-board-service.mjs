@@ -9,7 +9,9 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, renameSync, openSync, closeSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { TYPES } from './fabric.mjs';
+import { checkpoints, projectCheckpoint, writeCheckpoint, checkpointFields } from './work-checkpoint.mjs';
 import { projectWorkBoard } from './work-board.mjs';
+import { startWorkflow, createHandoff } from './workflow-handoff.mjs';
 import { WorkBoardActivity } from './work-board-activity.mjs';
 import { protectStateDirectory } from './state-security.mjs';
 
@@ -101,22 +103,25 @@ export class WorkBoard {
     return this.agents.get(id);
   }
   view(binding, options = {}) {
-    if (Object.keys(options).some(k => k !== 'limit')) throw new Error('Unknown work-board list field');
-    const { limit = 100 } = options;
+    if (Object.keys(options).some(k => !['limit','entryId'].includes(k))) throw new Error('Unknown work-board list field');
+    const { limit = 100, entryId } = options;
+    if (entryId !== undefined) bounded(entryId, 100, 'entryId');
     // Check grants before opening a private replica.
     this.access(binding);
     if (this.writing) throw new Error('Work board is saving; refresh shortly');
     this.peer = null; this.open(); this.access(binding);
     const result = projectWorkBoard({ groupId: this.group, space: SPACE,
-      states: this.peer.states, claims: this.peer.claims, now: this.engine.clock(), limit });
+      states: this.peer.states, claims: this.peer.claims, now: this.engine.clock(), limit, entryId });
+    const ledger = checkpoints(this,new Set(result.items.map(item=>item.entryId)));
     const labels = new Map(Object.values(this.receipts).filter(r => r.result.holder && r.result.holderSource).map(r => [r.result.holder, r.result.holderSource]));
     for (const item of result.items) {
+      if(ledger.has(item.entryId))item.checkpoint=projectCheckpoint(ledger.get(item.entryId),Boolean(entryId));
       const source = labels.get(item.holder);
       item.holderLabel = source === 'desktop-owner' ? 'Desktop owner' : this.engine.catalog.find(s => s.id === source)?.title ?? source ?? item.holder;
     }
     return { ...result, scope: this.scope, mode: 'single-companion', activity: this.activityView(),
       coverage: { ...result.coverage, synchronized: true, source: 'durable companion-owned AgentSpaces replica' },
-      capabilities: { create: true, claim: true, update: true, complete: true, modelExecution: false } };
+      capabilities: { create: true, claim: true, update: true, complete: true, checkpoint: true, modelExecution: false } };
   }
   continuations(binding, options = {}) { return continuationView(this,binding,options); }
   artifacts(binding, options = {}) { return artifactView(this, binding, options); }
@@ -149,10 +154,10 @@ export class WorkBoard {
   }
   async apply(input, binding, ownerProof) {
     const { action, deliveryId } = input;
-    if (!['create', 'claim', 'renew', 'update', 'complete', ...Object.keys(decisionFields), ...Object.keys(machineFields), ...Object.keys(artifactFields)].includes(action)) throw new Error('Unknown work-board action');
+    if (!['checkpoint', 'create', 'handoff', 'claim', 'renew', 'update', 'complete', ...Object.keys(decisionFields), ...Object.keys(machineFields), ...Object.keys(artifactFields)].includes(action)) throw new Error('Unknown work-board action');
     bounded(deliveryId, 100, 'deliveryId');
     if (!/^[A-Za-z0-9-]{8,100}$/.test(deliveryId)) throw new Error('Stable deliveryId required');
-    const allowed = ['action','deliveryId', ...(artifactFields[action] ?? decisionFields[action] ?? machineFields[action] ?? (action === 'create' ? ['title','brief','repository','base','allowedFiles'] : ['claim','renew'].includes(action) ? ['entryId','leaseMinutes'] : ['entryId','status','summary','branch','head','evidence','continuation']))];
+    const allowed = ['action','deliveryId', ...(artifactFields[action] ?? decisionFields[action] ?? machineFields[action] ?? (action === 'checkpoint' ? checkpointFields : action === 'create' ? ['title','brief','repository','base','allowedFiles','workflow'] : action === 'handoff' ? ['entryId'] : ['claim','renew'].includes(action) ? ['entryId','leaseMinutes'] : ['entryId','status','summary','branch','head','evidence','continuation']))];
     if (Object.keys(input).some(k => !allowed.includes(k))) throw new Error('Unknown work-board field');
     this.access(binding); this.open();
     const actor = this.access(binding), key = createHash('sha256').update(`${actor}:${deliveryId}`).digest('hex');
@@ -175,9 +180,13 @@ export class WorkBoard {
         result = await machineChange(this,input,binding,actor,agent);
       } else if (decisionFields[action]) {
         result = await decisionChange(this,input,binding,actor,agent,ownerProof);
+      } else if (action === 'handoff') {
+        bounded(entryId, 100, 'entryId');
+        result = createHandoff(this, input, actor, agent, SPACE, RETENTION);
       } else if (action === 'create') {
         const value = { title: bounded(input.title, 200, 'title'), brief: bounded(input.brief, 12000, 'brief'),
           repository: bounded(input.repository, 2000, 'repository').trim().replace(/\/+$/, ''), base: bounded(input.base, 200, 'base'),
+          ...(input.workflow === undefined ? {} : { workflow:startWorkflow(input.workflow) }),
           allowedFiles: ownedPaths(input.allowedFiles), createdBy: actor,
           createdAt: new Date(this.engine.clock()).toISOString(), authority: 'coordination brief; native authorization remains required' };
         entryId = this.peer.writeEntry(SPACE, TYPES.request, value, 'owner', RETENTION, agent);
@@ -188,7 +197,10 @@ export class WorkBoard {
         if (!record || record.type !== TYPES.request || record.spaceId !== spaceIdLocal(`${this.group}/${SPACE}`)) throw new Error('Unknown work item');
         if (dto.completed) throw new Error('Work item already completed');
         if (Number(dto.leaseValue?.expiresAtMillis ?? record.lease?.expiresAtMillis) <= this.engine.clock()) throw new Error('Work item expired');
-        if (action === 'claim' || action === 'renew') {
+        if (action === 'checkpoint') {
+          this.peer.requireHeld(SPACE,entryId,agent);
+          result=writeCheckpoint(this,input,actor,agent,RETENTION);
+        } else if (action === 'claim' || action === 'renew') {
           const minutes = input.leaseMinutes ?? 15;
           if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60) throw new Error('Claim lease must be 1–60 minutes');
           if (action === 'claim') {
@@ -208,6 +220,7 @@ export class WorkBoard {
           result = { entryId, status: 'claimed', holder: agent.agentId, holderSource: actor, expiresAt: Number(claim.expiresAtMillis) };
         } else {
           this.peer.requireHeld(SPACE, entryId, agent);
+          if(action==='complete' && projectCheckpoint(checkpoints(this,new Set([entryId])).get(entryId))?.open)throw Error('Work has unresolved commitments. Complete or explicitly drop each with evidence or a reason.');
           const status = action === 'complete' ? 'completed' : input.status;
           if (!['in_progress','blocked','completed'].includes(status) || action === 'update' && status === 'completed') throw new Error('Invalid progress status');
           const sequence = [...this.peer.states.values()].filter(s => s.record?.type === TYPES.result && cbor.loads(Buffer.from(s.record.payload)).requestEntryId === entryId).length + 1;

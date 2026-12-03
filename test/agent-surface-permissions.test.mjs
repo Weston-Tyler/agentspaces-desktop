@@ -153,7 +153,7 @@ test("native creation availability reflects content, provider, policy and instal
 
 test('work board exposes headless lifecycle only to current sharing sources', async t => {
   const f = await fixture(t);
-  const create = { action: 'create', deliveryId: 'http-board-create-0001', title: 'Synthetic work', brief: 'Test scoped work lifecycle', repository: 'https://example.invalid/synthetic', base: 'a'.repeat(40), allowedFiles: 'src/fixture.js' };
+  const create = { action: 'create', deliveryId: 'http-board-create-0001', title: 'Synthetic work', workflow:'research-build-review', brief: 'Test scoped work lifecycle', repository: 'https://example.invalid/synthetic', base: 'a'.repeat(40), allowedFiles: 'src/fixture.js' };
   const made = await f.call('/api/work-board/change', create);
   assert.equal(made.status, 200);
   const list = await f.call('/api/work-board/list');
@@ -163,7 +163,14 @@ test('work board exposes headless lifecycle only to current sharing sources', as
   assert.equal(claim.status, 200);
   const complete = await f.call('/api/work-board/change', { action: 'complete', entryId: made.body.entryId, deliveryId: 'http-board-finish-0001', summary: 'Synthetic checks passed', branch: 'test/synthetic', head: 'b'.repeat(40), evidence: 'HTTP fixture; no native execution' });
   assert.equal(complete.status, 200);
+  const advance = {action:'handoff', entryId:made.body.entryId, deliveryId:'http-board-handoff-0001'};
+  const build = await f.call('/api/work-board/change', advance);
+  assert.equal(build.status, 200);
+  const child = await f.call('/api/work-board/list', {entryId:build.body.entryId});
+  assert.equal(child.body.items.length, 1);
+  assert.equal(child.body.items[0].value.workflow.previousResultEntryId, complete.body.resultEntryId);
   f.engine.store.data.grants[f.source.id].share = false;
+  assert.equal((await f.call('/api/work-board/change', advance)).status, 400);
   assert.equal((await f.call('/api/work-board/list')).status, 400);
   assert.equal((await f.call('/api/work-board/change', create)).status, 400);
   assert.equal(f.effects.nativeFactories, 0);
@@ -237,4 +244,28 @@ test('agents request exact headless payload through existing decisions without l
  const rows=await f.call('/api/decisions/list');assert.match(rows.body.items[0].value.question,/Synthetic exact brief/);
  const answered=await f.call('/api/decisions/change',{action:'decision_answer',deliveryId:'headless-http-answer',entryId:request.body.entryId,optionId:'approve_owner_launch',rationale:'Synthetic owner decision'},f.app.admin);assert.equal(answered.status,200);
  assert.equal((await f.call('/api/headless/list')).body.items.length,0);assert.equal(f.effects.nativeFactories,0);
+});
+
+test('a participant cannot initiate the owner remote-computer preflight',async t=>{
+  const f=await fixture(t);
+  const denied=await f.call('/api/workspace/check-remote',{});
+  assert.equal(denied.status,400);
+  assert.match(denied.body.error,/Connector capability denied/);
+});
+
+test('workstream summary reads only the exact item under the bound source and never edits owner preferences',async t=>{
+ const f=await fixture(t);
+ const x=await f.call('/api/work-board/change',{action:'create',title:'Inspect parser',brief:'Check the parser fixture',repository:'sample',base:'abc',allowedFiles:'lib',deliveryId:'summary-test-create'});
+ assert.equal(x.status,200);
+ const out=await f.call('/api/coordinator/workstream',{entryId:x.body.entryId});assert.equal(out.status,200);assert.equal(out.body.title,'Inspect parser');assert.equal(out.body.objective,undefined);
+ for(const name of ['scopes','brief','review','expertise','objective'])assert.equal((await f.call('/api/coordinator/'+name,{})).status,400);
+ f.engine.store.data.grants[f.source.id].share=false;assert.notEqual((await f.call('/api/coordinator/workstream',{entryId:x.body.entryId})).status,200);
+});
+
+test('participant connections cannot inspect or recover owner portfolio deliveries',async t=>{
+  const f=await fixture(t);
+  for(const path of ['deliveries','recover-delivery']){
+    const r=await f.call('/api/coordinator/'+path,path==='deliveries'?{}:{requestId:'c'.repeat(64)});
+    assert.notEqual(r.status,200);assert.equal(f.effects.nativeFactories,0);
+  }
 });

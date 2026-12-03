@@ -19,6 +19,10 @@ try {
     );
     for (const sig of ["SIGINT", "SIGTERM"])
       process.once(sig, () => app.close().then(() => process.exit(0)));
+  } else if (command === "check-remote") {
+    const {checkRemoteReadiness}=await import("./remote-readiness.mjs");
+    const result=await checkRemoteReadiness();console.log(JSON.stringify(result));
+    if(result.sshNode!=="ready")process.exitCode=1;
   } else if (command === "diagnostics") {
     console.log(
       JSON.stringify(
@@ -33,7 +37,7 @@ try {
         2,
       ),
     );
-  } else if (["status", "stop", "owner-password", "job-launch", "jobs", "job-log", "update-status", "update-prepare", "update-abort", "update-commit"].includes(command)) {
+  } else if (["coordinator", "status", "stop", "owner-password", "job-launch", "jobs", "job-log", "update-status", "update-prepare", "update-abort", "update-commit"].includes(command)) {
     const r = JSON.parse(readFileSync(join(root, "runtime.json"), "utf8"));
     if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(r.address))
       throw new Error("Invalid local runtime address");
@@ -44,7 +48,13 @@ try {
     }).then((v) => v.json());
     if (health.instance !== r.instance || health.pid !== r.pid)
       throw new Error("Runtime identity mismatch");
-    if (command.startsWith('update-')) {
+    if (command==='coordinator') {
+      const operation=process.argv[3]??'brief';
+      if(!['brief','scopes','expertise','objective','review','workstream','select','forget','deliveries','recover-delivery'].includes(operation))throw Error('Expected brief, scopes, select, expertise, objective, review, forget, deliveries, recover-delivery or workstream');
+      let input='';if(!process.stdin.isTTY)for await(const chunk of process.stdin){input+=chunk;if(Buffer.byteLength(input)>8192)throw Error('Coordinator input exceeds 8 KiB');}
+      const response=await fetch(r.address+'/api/coordinator/'+operation,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(JSON.parse(input.trim()||'{}')),signal:AbortSignal.timeout(30000)});
+      const value=await response.json();if(!response.ok)throw Error(value.error??'Coordinator unavailable');console.log(JSON.stringify(value,null,2));
+    } else if (command.startsWith('update-')) {
       const action=command.slice(7), isStatus=action==='status';
       const response=await fetch(r.address+'/api/updates/'+action,{method:isStatus?'GET':'POST',headers:{...headers,'Content-Type':'application/json'},
         ...(!isStatus?{body:JSON.stringify(action==='prepare'?{candidate:process.argv[3]}:{token:process.env.AGENTSPACES_UPDATE_TOKEN})}:{}),signal:AbortSignal.timeout(5000)});

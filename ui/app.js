@@ -1,3 +1,4 @@
+import { mountCoordinator } from "./coordinator.js";
 import { mountProviderRouting } from "./provider-routing.js";
 import { mountDigest } from "./digest.js";
 import { mountCoordination } from "./coordination.js";
@@ -15,11 +16,13 @@ import {
   workspaceSubmit,
   workspaceFilter,
 } from "./workspace.js";
+function preferredLanding(){try{return localStorage.getItem("as.open.coordinator")==="yes"?"coordinator":"home";}catch{return "home";}}
 let state,
   page = discussionLocation(location.href)?'discussions':
-    new URL(location.href).searchParams.get("view") === "advanced"
+    new URL(location.href).searchParams.get("view") === "coordinator" ? "coordinator" : new URL(location.href).searchParams.get("view") === "advanced"
       ? "advanced"
-      : new URL(location.href).searchParams.get("view") === "native" ? "native" : "home",
+      : new URL(location.href).searchParams.get("view") === "native" ? "native" : preferredLanding(),
+  targetEntry = null, modelDraft = null,
   selected = null,
   filters = {
     query: "",
@@ -100,7 +103,7 @@ function scheduleDiscoveryPoll() {
     try {
       state = await api("state");
       // Keep a running terminal intact while its source list updates.
-      if (page === "home" || (page === "native" && document.querySelector("#view .xterm")))
+      if (page === "home" || page === "coordinator" || (page === "native" && document.querySelector("#view .xterm")))
         window.dispatchEvent(new CustomEvent("agentspaces-catalog", { detail: state }));
       else render();
       scheduleDiscoveryPoll();
@@ -112,6 +115,7 @@ const titles = {
   decisions: ["Decisions", "Questions awaiting your answer.", "Agents propose; you decide."],
   machines: ["Machines", "Shared test time, in order.", "Inspect the queue and runtime deadlines."],
   board: ["Work board", "Shared work, with an owner and evidence.", "Create a brief, claim a work item, and record progress and results."],
+  coordinator: ["Coordinator","Your work, across projects.","Review what changed, find the evidence, and decide where to act."],
   home: ["Ask", "Ask about your work.", "Your threads, files and decisions—in one place."],
   help: ["How to use", "Your connected workspace.", "A guide to questions, thread agents and background connections."],
   native: ["Native chat", "Sign in with your native tools.", "Use Codex or Claude Code directly. Their native account, conversation and approval controls stay with them."],
@@ -189,6 +193,7 @@ function render() {
       ? "Synthetic sample workspace"
       : state.localOS + " alpha";
   $("#view").innerHTML = {
+    coordinator: () => "",
     home: () => "",
     native: () => "",
     advanced: () => "",
@@ -210,12 +215,13 @@ function render() {
       filters.project = "all";
     showResults();
   }
-  if (["decisions","machines"].includes(page)) mountCoordination($("#view"), { api, notice, page });
+  if (page==="coordinator") mountCoordinator($("#view"),{api,notice,openDraft:async draft=>{modelDraft=draft;page="home";await refresh();}});
+  if (["decisions","machines"].includes(page)) mountCoordination($("#view"), { api, notice, page, targetEntry });
   if (page === "usage") mountProviderRouting($("#provider-routing"), { api, notice });
   if (page === "digest") mountDigest($("#view"), { api, notice });
-  if (page === "board") mountWorkBoard($("#view"), { api, notice });
+  if (page === "board") mountWorkBoard($("#view"), { api, notice, targetEntry });
   if (page === "settings") nativeControls(state, { api, notice });
-  if (page === "home") mountHomeChat($("#view"), { api, notice, state });
+  if (page === "home") {mountHomeChat($("#view"), { api, notice, state, draft:modelDraft });modelDraft=null;}
   if (page === "native") mountNativeChat($("#view"), state, { api, notice });
   if (page === "advanced")
     mountAsk($("#view"), { api, notice, remoteHost: state.remoteHost }).catch((error) =>
@@ -385,7 +391,7 @@ document.addEventListener("click", async (event) => {
   if (!b) return;
   try {
     if (b.dataset.page) {
-      page = b.dataset.page;
+      targetEntry=b.dataset.entry??null;modelDraft=null;page = b.dataset.page;
       await refresh();
       return;
     }

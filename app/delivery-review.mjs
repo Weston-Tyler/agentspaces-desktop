@@ -1,0 +1,60 @@
+// Pure projection of original room targets. No copy of the message or provider diagnostics.
+const replied = new Set(['native-agent-replied','native-participant-contributed']);
+const accepted = new Set(['queued-awaiting-reply','steered-awaiting-reply','delivered-to-native-transport']);
+export function deliveryState(target,effect={},receipt={}) {
+  const states=[target.status,effect.status];
+  if(states.some(s=>replied.has(s))||effect.replyMessageId)return 'replied';
+  if(states.some(s=>accepted.has(s))||receipt.queuedSubmissionId||receipt.acceptedAt)return 'accepted';
+  if(states.includes('available-in-native-inbox'))return 'inbox';
+  if(effect.uncertainOutcome||states.includes('uncertain-native-transport')||states.some(s=>['native-reply-uncertain','side-chat-reply-unconfirmed','side-chat-submitting'].includes(s))||['dispatching','uncertain','prepared'].includes(receipt.status))return 'unknown';
+  if(states.includes('side-chat-unavailable'))return 'side-unavailable';
+  if(states.includes('waiting-for-native-transport'))return 'waiting';
+  if(states.some(s=>typeof s==='string'&&s.endsWith('; not dispatched'))||effect.undispatched===true||target.undispatched===true||receipt.status==='not-dispatched')return 'not-sent';
+  if(states.some(s=>s==='connecting-native-agent'||s==='awaiting-native-reply'))return 'pending';
+  return 'unconfirmed';
+}
+const reasons={
+ native_protocol_unavailable:'Native protocol unavailable',local_native_loaded_target_required:'Native chat is not connected',
+ native_proxy_disconnected:'Native proxy disconnected',native_rpc_timeout:'Native request timed out',
+ native_websocket_handshake_failed:'Native connection handshake failed',companion_update_deferred:'Companion update in progress'
+};
+export function reviewDeliveries(engine,hub,{requestId,limit=30,offset=0,attentionOnly=false}={}) {
+  const profile=engine.workspace.index?.profile;
+  if(!profile?.active||profile.policy!=='local-retrieval')throw Error('Active retrieval workspace required');
+  if(typeof attentionOnly!=='boolean'||!Number.isInteger(limit)||limit<1||limit>100||!Number.isSafeInteger(offset)||offset<0)throw Error('Invalid delivery window');
+  const readable=m=>{
+    if(!engine.discussions.allowed(m))return false;
+    try{
+      const source=engine.session(m.sessionId), grant=engine.permissions(source);
+      return engine.workspace.sessionAllowed(source)&&grant.enrolled&&grant.share&&grant.retrieve&&grant.content&&m.account===profile.account&&m.scopeId===profile.id;
+    }catch{return false;}
+  };
+  const list=[];
+  for(const room of engine.store.data.discussions??[]){
+    if(!room.members.length||!room.members.every(readable))continue;
+    if(!room.messages.every(m=>!m.source||readable(m.source)))continue;
+    for(const m of room.messages)for(const target of m.targets??[]){
+      if(!target.requestId||(requestId&&target.requestId!==requestId))continue;
+      const member=room.members.find(x=>x.sessionId===target.sessionId);if(!member)continue;
+      const e=engine.store.data.codexDiscussionDeliveries?.[target.requestId];
+      if(e&&(e.messageId!==m.id||e.sessionId!==member.sessionId||e.discussionId!==room.id))continue;
+      const receipt=engine.store.data.codexDiscussionNativeReceipts?.[target.requestId];
+      const r=receipt?.clientId===target.requestId&&receipt.nativeThreadId===member.nativeThreadId?receipt:undefined;
+      const channel=engine.store.data.channelReceipts?.[target.requestId];
+      const matchingChannel=channel?.requestId===target.requestId&&channel.discussionId===room.id&&channel.messageId===m.id&&channel.nativeThreadId===member.nativeThreadId&&channel.sessionId===member.sessionId;
+      const state=(receipt&&!r)||(channel&&!matchingChannel)?'unknown':deliveryState(target,e??channel,r);
+      if(attentionOnly&&['replied','accepted','inbox'].includes(state))continue;
+      const entry={roomId:room.id,room:room.title,messageId:m.id,requestId:target.requestId,
+        recipient:member.alias??member.provider,provider:member.provider,at:m.at,state,
+        reason:state==='not-sent'?(reasons[e?.reasonCode??target.reasonCode]??'Not submitted to the native client'):null,
+        destination:target.destination??e?.destination??m.destination??room.policy?.destination??'side'};
+      list.push(entry);
+    }
+  }
+  list.sort((a,b)=>b.at.localeCompare(a.at)||a.requestId.localeCompare(b.requestId));
+  const items=list.slice(offset,offset+limit).map(row=>{
+    const effect=engine.store.data.codexDiscussionDeliveries?.[row.requestId];
+    return {...row,canRecover:!!(row.state==='not-sent'&&effect&&hub.recoveryEligible(effect))};
+  });
+  return {items,total:list.length,more:list.length>offset+limit};
+}

@@ -12,5 +12,16 @@ export async function findNativeAnswerService({ api, hosts = ['local'], preferre
     ensureActive();
     if (providers.some(provider => provider.provider === 'codex' && provider.available === true)) return { provider: 'codex', host };
   }
-  throw new Error('Set up and sign in to Codex under Native chat to answer questions. Claude Code can participate in group chats; the Ask screen currently uses Codex.');
+  throw new Error('Set up and sign in to Codex under Native chat to use this Codex connection.');
+}
+
+// The interactive composer names a single destination before probing or sending.
+export async function checkAnswerRoute({api,hosts,host,provider,ensureActive=()=>{}}) {
+  if(!hosts.includes(host) || !['codex','claude'].includes(provider)) throw Error('Choose a selected computer and supported answering service.');
+  ensureActive();
+  const providers=await api('ask/providers',{host});
+  ensureActive();
+  const route=providers.find(row=>row.provider===provider);
+  if(!route?.available) throw Error(provider+' on '+host+' is unavailable ('+(route?.reason??'unknown')+'). Check the connection or select another route.');
+  return {provider,host};
 }

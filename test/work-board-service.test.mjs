@@ -78,3 +78,97 @@ test('a fresh process can restore the board and a concurrent writer cannot overw
  await assert.rejects(f.board.mutate({...create,deliveryId:'locked-create-0001'},null),/writer busy or interrupted/);
  assert.equal(f.board.view(null).items.length,1);
 });
+
+test('research, build and review handoffs use signed completion evidence and preserve scope across restart', async t => {
+  const f = fixture(t), first = {sessionId:'researcher'}, second = {sessionId:'builder'};
+  const research = await f.board.mutate({...create, workflow:'research-build-review'}, first);
+  const handoff = id => ({action:'handoff', entryId:id, deliveryId:'handoff-'+id});
+  await assert.rejects(f.board.mutate(handoff(research.entryId), second), /completed/);
+  const finish = async (id, source, head) => {
+    await f.board.mutate({action:'claim', entryId:id, deliveryId:'claim-'+id}, source);
+    return f.board.mutate({...progress(id), action:'complete', deliveryId:'complete-'+id, head}, source);
+  };
+  const signedResearch = await finish(research.entryId, first, 'b'.repeat(40));
+  const [build, sameBuild] = await Promise.all([
+    f.board.mutate(handoff(research.entryId), first),
+    f.board.mutate({...handoff(research.entryId), deliveryId:'concurrent-second'}, second),
+  ]);
+  assert.equal(build.entryId, sameBuild.entryId);
+  assert.equal(f.board.view(second, {entryId:research.entryId}).items[0].nextStageEntryId, build.entryId);
+  const item = f.board.view(second, {entryId:build.entryId}).items[0];
+  assert.equal(item.status, 'available');
+  assert.equal(item.value.workflow.stage, 'build');
+  assert.equal(item.value.workflow.previousResultEntryId, signedResearch.resultEntryId);
+  assert.equal(item.value.base, 'b'.repeat(40));
+  assert.equal(item.value.allowedFiles, create.allowedFiles);
+  assert.equal(item.value.brief, create.brief);
+  await finish(build.entryId, second, 'c'.repeat(40));
+  const restored = new WorkBoard(f.engine);
+  const review = await restored.mutate(handoff(build.entryId), second);
+  assert.equal(restored.view(first, {entryId:review.entryId}).items[0].value.workflow.rootEntryId, research.entryId);
+  await finish(review.entryId, first, 'c'.repeat(40));
+  await assert.rejects(f.board.mutate(handoff(review.entryId), first), /final/);
+  assert.equal(restored.view(first).items.length, 3);
+  assert.equal(f.engine.modelCalls, 0);
+  await assert.rejects(restored.mutate(handoff(research.entryId), {...first, revoked:true}), /revoked/);
+});
+
+test('handoff rejects standalone work, expired evidence and foreign workflow fields', async t => {
+  const f = fixture(t);
+  const single = await f.board.mutate(create, null);
+  await assert.rejects(f.board.mutate({action:'handoff', entryId:single.entryId, deliveryId:'plain-handoff'}, null), /workflow/);
+  await assert.rejects(f.board.mutate({...create, deliveryId:'bogus-recipe', workflow:'unknown'}, null), /workflow/);
+  const work = await f.board.mutate({...create, deliveryId:'expiry-recipe',workflow:'research-build-review'}, null);
+  await f.board.mutate({action:'claim', entryId:work.entryId, deliveryId:'expiry-claim'}, null);
+  await f.board.mutate({...progress(work.entryId), action:'complete', deliveryId:'expiry-result'}, null);
+  f.advance(31 * 86400000);
+  await assert.rejects(f.board.mutate({action:'handoff', entryId:work.entryId, deliveryId:'expiry-follow'}, null), /evidence/);
+});
+
+test('commitment checkpoint carries ten promises through restart, reassignment and concurrent edits', async t => {
+  const f=fixture(t), a={sessionId:'lead'}, b={sessionId:'successor'};
+  const {entryId}=await f.board.mutate(create,a);
+  const claim=(board,actor,deliveryId)=>board.mutate({action:'claim',entryId,deliveryId,leaseMinutes:1},actor);
+  const edit=(revision,change,deliveryId)=>({action:'checkpoint',entryId,revision,deliveryId,...change});
+  const capture=edit(0,{source:'Discussion 12, message 7',approach:'Keep the existing storage adapter.',nextStep:'Verify the retry path.',add:Array.from({length:10},(_,i)=>'Promised follow-up '+(i+1))},'checkpoint-add-ten');
+  await assert.rejects(f.board.mutate(capture,b),/claim/);
+  await claim(f.board,a,'checkpoint-claim-first');
+  await f.board.mutate(capture,a);
+  assert.equal((await f.board.mutate(capture,a)).duplicate,true);
+  assert.equal(f.board.view(a).items[0].checkpoint.open,10);
+  assert.equal(f.board.view(a).items[0].checkpoint.rows,undefined);
+  await assert.rejects(f.board.mutate(edit(0,{source:'note',add:['Another']},'checkpoint-stale-edit'),a),/changed/);
+  const end={...progress(entryId),action:'complete',deliveryId:'checkpoint-close-parent'};
+  await assert.rejects(f.board.mutate(end,a),/unresolved/);
+  assert.equal(f.board.view(a).items[0].resultCount,0);
+  const restore=new WorkBoard(f.engine); f.advance(61000); await claim(restore,b,'checkpoint-claim-next');
+  const view=()=>restore.view(b,{entryId}).items[0].checkpoint;
+  assert.equal(view().approach,capture.approach);assert.equal(view().nextStep,capture.nextStep);assert.equal(view().rows.length,10);
+  const resolve=(revision,rowId,why)=>edit(revision,{source:'review note',rowId,state:'done',reason:why},'checkpoint-resolve-'+rowId);
+  await assert.rejects(restore.mutate(resolve(1,1,''),b),/reason/i);
+  const concurrent=await Promise.allSettled([restore.mutate(resolve(1,1,'Test proof R1'),b),restore.mutate(resolve(1,2,'Proof R2'),b)]);
+  assert.equal(concurrent.filter(x=>x.status==='fulfilled').length,1);
+  assert.equal(view().open,9);assert.equal(view().rows[0].source,capture.source);assert.equal(view().rows[0].reason,'Test proof R1');
+  await restore.mutate(edit(2,{source:'revision note',rowId:1,state:'open',reason:'Candidate changed'},'checkpoint-reopen-row'),b);
+  for(let i=1;i<=10;i++)await restore.mutate(edit(i+2,{source:'review note',rowId:i,state:i===10?'dropped':'done',reason:i===10?'Owner removed duplicate':'Receipt '+i},'checkpoint-final-'+i),b);
+  assert.equal(view().open,0);assert.equal(view().rows.length,10);
+  await restore.mutate(end,b);assert.equal(restore.view(b,{entryId}).items[0].status,'completed');
+  assert.throws(()=>restore.view({...b,revoked:true},{entryId}),/revoked/);
+  assert.equal(f.engine.modelCalls,0);
+});
+
+test('quiet follow-ups preserve decision provenance past the 20-change feed and never imply an expired list is clear',async t=>{
+ const f=fixture(t),{entryId}=await f.board.mutate(create,null);
+ await f.board.mutate({action:'claim',deliveryId:'quiet-claim-owner',entryId},null);
+ const put=(revision,patch)=>f.board.mutate({action:'checkpoint',entryId,deliveryId:'quiet-checkpoint-'+revision,revision,source:'message-'+revision,...patch},null);
+ await put(0,{approach:'Use native permissions.',nextStep:'Inspect the existing receipt.',add:['Check the receipt']});
+ for(let i=1;i<=21;i++)await put(i,{rowId:1,state:i%2?'deferred':'blocked',reason:'Waiting on review '+i});
+ const c=f.board.view(null,{entryId}).items[0].checkpoint;
+ assert.equal(c.open,1);assert.equal(c.changes.length,20);assert.equal(c.historyTruncated,true);
+ assert.equal(c.approachAt.source,'message-0');assert.equal(c.rows[0].source,'message-0');
+ assert.equal(c.rows[0].state,'deferred');
+ await assert.rejects(put(22,{add:['Check the receipt','Another item']}),/already has/);
+ assert.equal(f.board.view(null,{entryId}).items[0].checkpoint.total,1);
+ f.advance(31*86400000);const expired=f.board.view(null,{entryId}).items[0].checkpoint;
+ assert.equal(expired.expired,true);assert.equal(expired.open,undefined);assert.equal(expired.rows,undefined);
+});

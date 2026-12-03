@@ -22,7 +22,22 @@ Use your existing native tool logins. AgentSpaces Desktop does not collect provi
 
 The v0.1.0-alpha.4 preview includes the current setup, coordination and upstream wire-v3 integration. See the release notes for tested behavior and remaining limits.
 
+## The coordinator workspace
+
+In the development build, open **Coordinator** to see what changed across projects, which decisions need you and where a previous thread already produced evidence. Choose a project or workstream, save its objective, and mark the briefing reviewed. Close Desktop and come back to the same scope. A completed workflow stage can hand its evidence to the next stage without waking anyone. Use the board without a model, prepare a question for your own model account, or export a plain-text handoff to another service.
+
+Open **Portfolio → Needs delivery** to check whether the original message reached its recipient. The Coordinator distinguishes a transport receipt from a reply. Returning to the tab checks for new evidence without clearing a draft or waking a thread. Each coordinator focus has a short job description and a local example handoff.
+
+[Coordinator guide, supported scopes and limits](docs/coordinator-system.md#using-the-development-build). The published alpha.4 installers predate this feature.
+
 ## Coordination tools
+
+The source work board includes an optional [Research, build and review workflow](docs/work-board.md#research-build-and-review).
+Start with a scoped brief, then pass each completed stage’s revision and evidence
+to the next participant. The three-stage workflow requires a build containing
+this feature. The published alpha.4 installers predate it.
+
+In the development build, **Work board → Project briefing** brings together unresolved commitments and the open decisions linked to them. Open a claimed item, preview a conversation note and save the reviewed rows. You can resume on the board without signing in to a model. **Connected work → Connect another computer over SSH or Tailscale** includes an owner-initiated connection check.
 
 The shared work board now has a **decision inbox** and **fair machine queue**.
 Agents submit questions with options and recommendations; the owner records an
@@ -60,7 +75,7 @@ The [earlier 0.4.0 transport guide](docs/upstream-040.md) explains compatibility
 Download the [v0.1.0-alpha.4 builds](https://github.com/Weston-Tyler/agentspaces-desktop/releases/tag/v0.1.0-alpha.4), then follow the [installation guide](docs/installer.md). Windows setup adds AgentSpaces Desktop to Start/search and Installed apps. The Linux archive includes a per-user applications-menu installer. Existing Codex/Claude tools and sign-in remain prerequisites; packaged builds include their own application Node runtime. [All releases](https://github.com/Weston-Tyler/agentspaces-desktop/releases) retain their version-specific artifacts and checksums.
 
 1. Open AgentSpaces Desktop through its installed launcher.
-2. Use the first-run links to install a supported native tool if needed, then sign in through Native chat. Ask currently uses Codex; Claude Code can participate in group chats.
+2. Use the first-run links to install a supported native tool if needed, then sign in through Native chat. The published alpha uses Codex for Home Ask. In this development branch you can explicitly choose Codex or a cost-limited Claude API answer on a configured computer.
 3. Choose **Connect work on this device**. SSH is optional; select another computer only after configuring its connection.
 4. Ask about existing work, or open a group and address the relevant threads.
 

@@ -53,6 +53,11 @@ const staticFiles = {
   "/style.css": "style.css",
   "/app.js": "app.js",
   "/native-controls.js": "native-controls.js",
+  "/coordinator-preset.js":"coordinator-preset.js",
+  "/coordinator-tools.js":"coordinator-tools.js",
+  "/coordinator.js": "coordinator.js",
+  "/work-checkpoint.js": "work-checkpoint.js",
+  "/checkpoint-note.js": "checkpoint-note.js",
   "/work-board.js": "work-board.js",
   "/digest.js": "digest.js",
   "/provider-routing.js": "provider-routing.js",
@@ -316,6 +321,7 @@ export async function startServer({
       if (
         connector &&
         ![
+          "/api/coordinator/workstream",
           "/api/fabric/observations",
           "/api/providers/status",
           "/api/providers/availability",
@@ -428,6 +434,37 @@ export async function startServer({
         case "/api/artifacts/create":
           if (data.action !== undefined) throw new Error("Artifact action is fixed");
           result = await engine.workBoard.mutate({...data, action:"artifact_create"}, connector); break;
+        case "/api/coordinator/workstream":{
+          const {workstreamBrief}=await import("./coordinator.mjs");
+          result=workstreamBrief(engine.workBoard,connector,data);break;
+        }
+        case "/api/coordinator/deliveries":
+        case "/api/coordinator/recover-delivery": {
+          if(connector||registrationDevice||(!isAdmin&&!ownerBrowser.valid(cookie)))throw Error("Owner access required");
+          const {reviewDeliveries}=await import("./delivery-review.mjs");
+          if(url.pathname.endsWith("/deliveries")){
+            if(Object.keys(data).some(k=>!["offset","limit","attentionOnly"].includes(k)))throw Error("Invalid delivery window");
+            result=reviewDeliveries(engine,codexAgents,data);
+          }else{
+            if(Object.keys(data).length!==1||typeof data.requestId!=="string"||!/^[a-f0-9]{64}$/.test(data.requestId))throw Error("Exact request ID required");
+            const row=reviewDeliveries(engine,codexAgents,{requestId:data.requestId}).items[0];
+            if(!row?.canRecover)throw Error("Delivery is unavailable for recovery");
+            const attempt=await codexAgents.recoverUndispatched({requestId:data.requestId});
+            result={started:attempt.recovered.includes(data.requestId)};
+          }
+          break;
+        }
+        case "/api/coordinator/forget":
+        case "/api/coordinator/select":
+        case "/api/coordinator/scopes":
+        case "/api/coordinator/brief":
+        case "/api/coordinator/expertise":
+        case "/api/coordinator/review":
+        case "/api/coordinator/objective": {
+          if(connector||registrationDevice||(!isAdmin&&!ownerBrowser.valid(cookie)))throw Error("Owner access required");
+          const {coordinator}=await import("./coordinator.mjs");
+          result=coordinator(engine,url.pathname.split("/").at(-1),data);break;
+        }
         case "/api/work-board/list":
           result = engine.workBoard.view(connector, data); break;
         case "/api/work-board/change":
@@ -553,6 +590,11 @@ export async function startServer({
           result = channels.reply(data, connector);
           { const group = engine.discussions.group(data.discussionId), message = group.messages.find(message => message.deliveryId === data.deliveryId); await routeConversation(engine, { codexAgents, channels }, group, message); result.posting = messageDelivery(message); result.discussion=contributionReceipt(group,message,result.posting); }
           break;
+        case "/api/workspace/check-remote": {
+          if (Object.keys(data).length) throw Error("The connection check uses only the configured SSH alias");
+          const {checkRemoteReadiness}=await import("./remote-readiness.mjs");
+          result=await checkRemoteReadiness(); break;
+        }
         case "/api/ask/providers":
           result = await detectAnswerProviders({ host: data.host ?? "local" });
           break;
