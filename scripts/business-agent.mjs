@@ -58,11 +58,11 @@ async function checkPath(path,creating=false){
     if(dirname(part)===part)break;
   }
 }
-function windowsPrivacy(path,create=false){
+function windowsPrivacy(path,{directory=false,create=false}={}){
   // The private pairing folder is exclusively created by this app. Never
   // change permissions on its parent, an existing directory or a user file.
   const setup=[
-    "$acl=New-Object System.Security.AccessControl.DirectorySecurity",
+    "$acl=[System.Security.AccessControl.DirectorySecurity]::new()",
     "$acl.SetAccessRuleProtection($true,$false)",
     "$acl.SetOwner([System.Security.Principal.SecurityIdentifier]::new($sid))",
     "foreach($s in $allowed){$who=[System.Security.Principal.SecurityIdentifier]::new($s);$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($who,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))}",
@@ -70,15 +70,21 @@ function windowsPrivacy(path,create=false){
   ];
   const script=[
     "$ErrorActionPreference='Stop'",
-    "$root='"+path.replaceAll("'","''")+"'",
+    "$root=$env:AGENTSPACES_PAIRING_PATH",
     "$sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value",
     "$allowed=@($sid,'S-1-5-18','S-1-5-32-544')",
     ...(create?setup:[]),
-    "$acl=Get-Acl -LiteralPath $root",
+    // A PowerShell 7 parent can give Windows PowerShell an incompatible
+    // module path. Read the on-disk ACL directly without autoloading Get-Acl.
+    directory?"$acl=[System.IO.Directory]::GetAccessControl($root)":"$acl=[System.IO.File]::GetAccessControl($root)",
     "if($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid){throw 'Private owner required'}",
     "foreach($a in $acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])){if($a.AccessControlType -eq 'Allow' -and $allowed -notcontains $a.IdentityReference.Value){throw 'Private permissions required'}}"
   ].join(';');
-  execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{stdio:'pipe',windowsHide:true,timeout:15000});
+  try{
+    execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{
+      env:{...process.env,AGENTSPACES_PAIRING_PATH:path},stdio:'pipe',windowsHide:true,timeout:15000
+    });
+  }catch{throw new Notice(privateError)}
 }
 function ensureOwner(stat){
   if(process.platform!=='win32')need(stat.uid===process.getuid()&&!(stat.mode&0o077),privateError);
@@ -91,7 +97,7 @@ async function readPairing(file){
   need(folder.isDirectory(),privateError);ensureOwner(folder);
   const stat=await lstat(path);
   need(stat.isFile()&&stat.nlink===1&&stat.size<=4096,privateError);ensureOwner(stat);
-  if(process.platform==='win32'){windowsPrivacy(dir);windowsPrivacy(path)}
+  if(process.platform==='win32'){windowsPrivacy(dir,{directory:true});windowsPrivacy(path)}
   const handle=await open(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0));
   let data;
   try{
@@ -157,7 +163,7 @@ export async function pairBusinessAgent({origin,label,code,directory,fetchImpl=f
   }
   let handle,created=false,issued=false;
   try{
-    if(process.platform==='win32')windowsPrivacy(dir,true);
+    if(process.platform==='win32')windowsPrivacy(dir,{directory:true,create:true});
     await checkPath(dir,true);ensureOwner(await lstat(dir));
     handle=await open(file,'wx',0o600);created=true;
     if(process.platform==='win32')windowsPrivacy(file);

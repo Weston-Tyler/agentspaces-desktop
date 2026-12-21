@@ -135,8 +135,21 @@ test('pairing rejects linked folders, tracked locations and codes supplied on th
   }
   await mkdir(join(f.directory,'.git'));
   await assert.rejects(pairBusinessAgent(f.args));
+  await assert.rejects(pairBusinessAgent({...f.args,directory:join(f.directory,'nested','private')}),/outside Git/);
   assert.equal(f.calls.length,0);
 });
+
+test('Windows checks literal paths and refuses widened pairing permissions without repairing a user file',
+  {skip:process.platform!=='win32'},async t=>{
+    const f=await setup(t);
+    f.args.directory=join(f.directory,"Studio’s [owner] 'review'");
+    const {file}=await f.pair();
+    const run=promisify(execFile);
+    await run('icacls.exe',[file,'/grant','*S-1-1-0:R'],{windowsHide:true});
+    for(let i=0;i<2;i++)
+      await assert.rejects(openBusinessAgent({file,fetchImpl:f.fetchImpl}),/ownership and permissions/);
+    assert.equal(f.calls.length,1);
+  });
 
 test('before a partner joins, unchanged polling has no message payload and no background work',async t=>{
   const f=await setup(t),{client}=await f.pair();

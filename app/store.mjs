@@ -1,16 +1,19 @@
 import {
   mkdirSync,
-  existsSync,
   readFileSync,
   writeFileSync,
   renameSync, statSync, openSync, fsyncSync, closeSync, unlinkSync,
 } from "node:fs";
+import { hash } from "node:crypto";
 import { join } from "node:path";
 // The companion is the sole writer. Reject stale snapshots after an
 // out-of-band restore or another instance replacing the file.
 function revision(path) {
   const info = statSync(path, { bigint:true, throwIfNoEntry:false });
-  return info && [info.dev, info.ino, info.size, info.ctimeNs].join('/');
+  return info && {
+    identity: [info.dev, info.ino, info.size, info.mtimeNs].join("/"),
+    changed: info.ctimeNs,
+  };
 }
 export class Store {
   constructor(root) {
@@ -18,8 +21,10 @@ export class Store {
     mkdirSync(root, { recursive: true });
     this.path = join(root, "settings.json");
     this.revision = revision(this.path);
-    this.data = existsSync(this.path)
-      ? JSON.parse(readFileSync(this.path, "utf8"))
+    const bytes = this.revision && readFileSync(this.path);
+    this.digest = bytes && hash("sha256", bytes);
+    this.data = bytes
+      ? JSON.parse(bytes.toString("utf8"))
       : {
           schema: 1,
           projects: {},
@@ -55,11 +60,18 @@ export class Store {
     }
     const temp = `${this.path}.${process.pid}.tmp`;
     const check = () => {
-      if (revision(this.path) !== this.revision)
+      const current = revision(this.path);
+      // Updating the state folder's inherited Windows permissions also
+      // changes the file's ctime. Only tolerate metadata changes if both
+      // the file identity and the previously loaded bytes still match.
+      if (current?.identity !== this.revision?.identity ||
+          (current?.changed !== this.revision?.changed &&
+           hash("sha256", readFileSync(this.path)) !== this.digest))
         throw new Error("Saved settings changed outside this companion. Reload before saving.");
     };
     check();
-    writeFileSync(temp, JSON.stringify(this.data, null, 2), { mode: 0o600, flag: 'wx', flush: true });
+    const serialized = JSON.stringify(this.data, null, 2);
+    writeFileSync(temp, serialized, { mode: 0o600, flag: 'wx', flush: true });
     try {
       check();
       renameSync(temp, this.path);
@@ -68,6 +80,7 @@ export class Store {
       throw error;
     }
     this.revision = revision(this.path);
+    this.digest = hash("sha256", serialized);
     if (process.platform !== "win32") {
       const fd = openSync(this.root, "r");
       try { fsyncSync(fd); } finally { closeSync(fd); }
