@@ -61,12 +61,17 @@ async function checkPath(path,creating=false){
 function windowsPrivacy(path,{directory=false,create=false}={}){
   // The private pairing folder is exclusively created by this app. Never
   // change permissions on its parent, an existing directory or a user file.
-  const setup=[
+  const setup=directory?[
     "$acl=[System.Security.AccessControl.DirectorySecurity]::new()",
     "$acl.SetAccessRuleProtection($true,$false)",
     "$acl.SetOwner([System.Security.Principal.SecurityIdentifier]::new($sid))",
     "foreach($s in $allowed){$who=[System.Security.Principal.SecurityIdentifier]::new($s);$acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($who,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))}",
     "[System.IO.Directory]::SetAccessControl($root,$acl)"
+  ]:[
+    // Elevated Windows processes can give brand-new files the Administrators
+    // owner. Only adjust the owner of the empty file we just opened with wx.
+    "$acl=[System.IO.File]::GetAccessControl($root)",
+    "if($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -eq 'S-1-5-32-544'){$acl.SetOwner([System.Security.Principal.SecurityIdentifier]::new($sid));[System.IO.File]::SetAccessControl($root,$acl)}"
   ];
   const script=[
     "$ErrorActionPreference='Stop'",
@@ -166,7 +171,7 @@ export async function pairBusinessAgent({origin,label,code,directory,fetchImpl=f
     if(process.platform==='win32')windowsPrivacy(dir,{directory:true,create:true});
     await checkPath(dir,true);ensureOwner(await lstat(dir));
     handle=await open(file,'wx',0o600);created=true;
-    if(process.platform==='win32')windowsPrivacy(file);
+    if(process.platform==='win32')windowsPrivacy(file,{create:true});
     const keys=generateKeyPairSync('ec',{namedCurve:'P-256'});
     const verifier=keys.publicKey.export({type:'spki',format:'der'}).toString('base64');
     const privateKey=keys.privateKey.export({type:'pkcs8',format:'der'}).toString('base64');
