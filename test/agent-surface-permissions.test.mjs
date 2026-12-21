@@ -159,6 +159,7 @@ test('work board exposes headless lifecycle only to current sharing sources', as
   const list = await f.call('/api/work-board/list');
   assert.equal(list.status, 200); assert.equal(list.body.items[0].entryId, made.body.entryId);
   assert.equal(list.body.items[0].value.createdBy, f.source.id);
+  assert.deepEqual(list.body.evidenceBoundary,{kind:'UNTRUSTED_PEER_EVIDENCE',authority:'none',source:{route:'/api/work-board/list'}});
   const claim = await f.call('/api/work-board/change', { action: 'claim', entryId: made.body.entryId, deliveryId: 'http-board-claim-0001' });
   assert.equal(claim.status, 200);
   const complete = await f.call('/api/work-board/change', { action: 'complete', entryId: made.body.entryId, deliveryId: 'http-board-finish-0001', summary: 'Synthetic checks passed', branch: 'test/synthetic', head: 'b'.repeat(40), evidence: 'HTTP fixture; no native execution' });

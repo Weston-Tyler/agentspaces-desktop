@@ -79,6 +79,14 @@ test('a fresh process can restore the board and a concurrent writer cannot overw
  assert.equal(f.board.view(null).items.length,1);
 });
 
+test('expired renewal and conservative path conflicts expose work errors without changing ownership',async t=>{
+ const f=fixture(t),a={sessionId:'a'},b={sessionId:'b'},first=await f.board.mutate({...create,allowedFiles:'src/{alpha,beta}.js'},a);
+ await assert.rejects(f.board.mutate({action:'renew',entryId:first.entryId,deliveryId:'renew-unheld-0001'},a),error=>error.code==='work_claim_expired');
+ const other=await f.board.mutate({...create,deliveryId:'other-live-create-0001',allowedFiles:'docs/readme.md'},b);await f.board.mutate({action:'claim',entryId:other.entryId,deliveryId:'other-live-claim-0001'},b);
+ await assert.rejects(f.board.mutate({action:'claim',entryId:first.entryId,deliveryId:'claim-conservative-0001'},a),error=>error.code==='work_paths_conflict');
+ assert.equal(f.board.view(a).items.find(x=>x.entryId===first.entryId).status,'available');
+ assert.equal(f.board.view(a).items.find(x=>x.entryId===other.entryId).status,'claimed');
+});
 test('research, build and review handoffs use signed completion evidence and preserve scope across restart', async t => {
   const f = fixture(t), first = {sessionId:'researcher'}, second = {sessionId:'builder'};
   const research = await f.board.mutate({...create, workflow:'research-build-review'}, first);

@@ -12,10 +12,28 @@ export async function readSdk(request, sdk) {
   )
     throw new Error("Explicit project metadata grant required");
   if(request.action==='list'&&request.archived)throw new Error('Claude SDK metadata does not expose archive state; cannot qualify an archived-only filter');
-  const methods=request.action==='list'?['listSessions']:request.action==='info'?['getSessionInfo']:request.action==='read'?['getSessionInfo','getSessionMessages']:null;
+  const methods=request.action==='list'?['listSessions']:request.action==='info'?['getSessionInfo']:['read','history'].includes(request.action)?['getSessionInfo','getSessionMessages']:null;
   if(!methods)throw new Error('Read-only helper refuses this action');
   if(methods.some(name=>typeof sdk?.[name]!=='function'))throw new Error('Claude SDK required read interface is unavailable');
   const p = request.project;
+  if (request.action === 'history') {
+    const offset = request.cursor === null || request.cursor === undefined ? 0 : Number(request.cursor);
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > 100000) throw Error('Invalid historical cursor');
+    const id = request.session.nativeThreadId;
+    const info = await sdk.getSessionInfo(id, {dir:p.path});
+    if (!info || info.sessionId !== id || !p.path || normalizeCwd(info.cwd) !== normalizeCwd(p.path)) throw Error('Native project mismatch');
+    const version = String(info.lastModified);
+    if (request.expectedVersion && request.expectedVersion !== version) throw Error('changed');
+    const rows = await sdk.getSessionMessages(id, {dir:p.path,limit:32,offset,includeSystemMessages:false});
+    if (!Array.isArray(rows) || rows.length > 32) throw Error('Unsupported historical response');
+    const messages = rows.filter(m=>['assistant','user'].includes(m.type)).map(m=>({
+      id:String(m.uuid ?? ''),role:m.type,at:null,
+      text:(typeof m.message?.content==='string'?m.message.content:(m.message?.content??[]).filter(b=>b.type==='text'&&typeof b.text==='string').map(b=>b.text).join('\n')).slice(0,6000),
+    })).filter(m=>m.id&&m.text);
+    const after = await sdk.getSessionInfo(id, {dir:p.path});
+    if (!after || after.sessionId!==id || normalizeCwd(after.cwd)!==normalizeCwd(p.path) || String(after.lastModified)!==version) throw Error('changed');
+    return {sourceVersion:version,messages,nextCursor:rows.length===32?String(offset+32):null,textPerMessageBound:6000};
+  }
   if (request.action === 'info') {
     const info = await sdk.getSessionInfo(request.nativeThreadId);
     if (!info || info.sessionId !== request.nativeThreadId || typeof info.cwd !== 'string') return null;

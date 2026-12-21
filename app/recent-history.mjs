@@ -51,7 +51,7 @@ function answer(value) {
     citations: Array.isArray(value.citations) ? value.citations.slice(0, 20).map(citation).filter(Boolean) : [],
     sourceCoverage: coverage(value.sourceCoverage ?? value.coverage),
   };
-  for (const [key, maximum] of Object.entries({ provider: 40, host: 40, nativeThreadId: 200, nativeTurnId: 200, executionKind: 100 })) if (typeof value[key] === "string") result[key] = text(value[key], maximum);
+  for (const [key, maximum] of Object.entries({ provider: 40, model: 120, host: 40, nativeThreadId: 200, nativeTurnId: 200, executionKind: 100 })) if (typeof value[key] === "string") result[key] = text(value[key], maximum);
   if (typeof value.fixture === "boolean") result.fixture = value.fixture;
   if (Array.isArray(value.limitations)) result.limitations = value.limitations.slice(0, 10).filter(item => typeof item === "string").map(item => text(item, 300));
   return result;

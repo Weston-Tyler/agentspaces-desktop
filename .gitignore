@@ -34,3 +34,14 @@ output/
 Thumbs.db
 
 /node_modules
+
+# Signing inputs and release-only configuration
+*.p12
+*.pfx
+*.p8
+*.keychain*
+*.pkcs8
+*.cer
+*.crt
+*.mobileprovision
+/update-policy.json

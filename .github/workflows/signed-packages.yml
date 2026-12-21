@@ -1,0 +1,64 @@
+name: Signed release candidates
+on:
+  workflow_dispatch:
+    inputs:
+      sequence:
+        description: Increasing signed release sequence for the selected platform
+        type: string
+        required: true
+      target:
+        description: Isolated native signing runner
+        type: choice
+        options: [linux-x64, windows-x64, macos-arm64, macos-x64]
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: protected-installer-${{ inputs.target }}
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.ref_protected
+    runs-on: [self-hosted, agentspaces-signing, "${{ inputs.target }}"]
+    environment: signing-${{ inputs.target }}
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - name: Confirm assigned host
+        env:
+          NATIVE_TARGET: ${{ inputs.target }}
+        run: node -e "if (({linux:'linux',win32:'windows',darwin:'macos'})[process.platform]+'-'+process.arch!==process.env.NATIVE_TARGET)throw Error('Wrong release host')"
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - name: Package with platform credentials and verify
+        env:
+          AGENTSPACES_WINDOWS_CERT_SHA1: ${{ secrets.WINDOWS_CERT_SHA1 }}
+          AGENTSPACES_WINDOWS_SIGNER_SHA256: ${{ secrets.WINDOWS_SIGNER_SHA256 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          AGENTSPACES_APPLE_NOTARY_PROFILE: ${{ secrets.APPLE_NOTARY_PROFILE }}
+          AGENTSPACES_LINUX_KEY_FILE: ${{ secrets.LINUX_KEY_FILE }}
+          AGENTSPACES_LINUX_PUBLIC_KEY_SHA256: ${{ secrets.LINUX_PUBLIC_KEY_SHA256 }}
+          AGENTSPACES_UPDATE_POLICY_FILE: ${{ secrets.UPDATE_POLICY_FILE }}
+        run: npm run package:signed
+      - name: Stage signed metadata for the exact installer
+        env:
+          AGENTSPACES_UPDATE_POLICY_FILE: ${{ secrets.UPDATE_POLICY_FILE }}
+          AGENTSPACES_UPDATE_SIGNER_FILE: ${{ secrets.UPDATE_SIGNER_FILE }}
+          AGENTSPACES_UPDATE_SEQUENCE: ${{ inputs.sequence }}
+        run: node scripts/stage-signed-update.mjs
+      - name: Exercise fresh installation, busy refusal and uninstall on the disposable Windows runner
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/verify-windows-installer.ps1 -Signed
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: signed-${{ inputs.target }}-${{ github.run_id }}
+          path: dist/verified/*
+          if-no-files-found: error
+          retention-days: 7

@@ -51,7 +51,7 @@ export class RoomSubscriptions {
     const topics = [...new Set(input.topics.map(topic => bounded(topic,80,'topic').toLowerCase()))];
     const workEntryId = input.workEntryId === undefined ? null : bounded(input.workEntryId,100,'workEntryId');
     if (workEntryId && !this.engine.workBoard.view(binding,{limit:200}).items.some(row => row.entryId === workEntryId && row.status !== 'expired')) throw Error('Unknown, expired or outside bounded view work item');
-    if (input.mode !== 'off' && !topics.length && !workEntryId) throw Error('Choose at least one topic or brief');
+    if (input.mode === 'wake' && !topics.length && !workEntryId) throw Error('Choose at least one topic or brief');
     const value = {sessionId,mode:input.mode,topics,workEntryId};
     const before = group.subscriptions?.find(item => item.sessionId === sessionId);
     if (before?.hash !== hash(value)) {

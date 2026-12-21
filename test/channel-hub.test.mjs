@@ -113,9 +113,16 @@ test("MCP channel declares only channel capability, authenticates app transport 
   assert.ok(!("claude/channel/permission" in capability.experimental));
   assert.equal(sockets[0].url, "ws://127.0.0.1:12345/api/native/channel");
   const list = await client.listTools(); assert.ok(list.tools.some(tool => tool.name === "reply"));
+  assert.ok(list.tools.some(tool => tool.name === "reply_native_channel"));
+  assert.ok(list.tools.some(tool => tool.name === "contribute_to_discussion"));
   await client.callTool({ name: "reply", arguments: { requestId: "request-0001", discussionId: "00000000-0000-4000-8000-000000000001", text: "Reply", deliveryId: "reply-0001" } });
   assert.ok(calls[0].url.endsWith("/api/native/channel/reply"));
   assert.equal(calls[0].options.headers.Authorization, "Bearer synthetic-participant-capability");
+  await client.callTool({name:'reply_native_channel',arguments:{requestId:'request-0002',discussionId:'00000000-0000-4000-8000-000000000001',text:'Native alias reply',deliveryId:'reply-0002'}});
+  assert.ok(calls[1].url.endsWith('/api/native/channel/reply'));
+  await client.callTool({name:'contribute_to_discussion',arguments:{id:'00000000-0000-4000-8000-000000000001',text:'Scoped contribution',nativeTurnId:'unreported',deliveryId:'contribute-0001'}});
+  assert.ok(calls[2].url.endsWith('/api/discussions/contribute'));
+  assert.equal(calls[2].options.headers.Authorization,'Bearer synthetic-participant-capability');
   sockets[0].emit("message", JSON.stringify({ content: "Question", meta: { request_id: "request-0001" } }));
   await new Promise(resolve => setImmediate(resolve)); assert.equal(received.length, 1);
   sockets[0].emit("message", JSON.stringify({ content: "Bad metadata", meta: { "bad-key": "ignored" } }));
@@ -232,4 +239,29 @@ test('channel replies return only a short receipt even for large retained rooms'
 test('only undelivered channel inbox entries consume admission capacity',async t=>{
  const f=setup(t);f.connection.close();for(let i=0;i<1000;i++)f.engine.store.data.channelReceipts['pending-'+i]={status:'waiting-for-native-transport'};
  await assert.rejects(f.hub.deliver(f.args),e=>e.code==='channel_inbox_capacity_busy');assert.equal(f.engine.store.data.channelReceipts[f.args.requestId],undefined);assert.equal(Object.keys(f.engine.store.data.channelReceipts).length,1000);
+});
+test('stalled Claude transport becomes uncertain within a bound and never resends the native input',async t=>{
+ const f=setup(t);let sends=0;f.hub.deliveryTimeoutMs=20;
+ f.hub.connect(f.binding,()=>{sends++;return new Promise(()=>{});});
+ const observed=f.hub.deliver(f.args).catch(error=>error);
+ await new Promise(r=>setTimeout(r,60));
+ assert.equal(f.engine.store.data.channelReceipts[f.args.requestId].status,'uncertain-native-transport');
+ assert.equal((await observed).code,'channel_transport_delivery_uncertain');
+ const duplicate=await f.hub.deliver(f.args);assert.equal(duplicate.replayed,false);assert.equal(sends,1);
+});
+test('posting can return its saved receipt without waiting for a native acknowledgement',async t=>{
+ const f=setup(t);f.hub.deliveryTimeoutMs=20;let sends=0;
+ f.hub.connect(f.binding,()=>{sends++;return new Promise(()=>{});});
+ const receipt=await f.hub.deliver(f.args,{waitForTransport:false});
+ assert.equal(receipt.status,'dispatch-allocated');assert.equal(receipt.retryAllowed,false);
+ await new Promise(r=>setTimeout(r,60));assert.equal(f.engine.store.data.channelReceipts[f.args.requestId].status,'uncertain-native-transport');assert.equal(sends,1);
+});
+test('a source-bound reply reconciles an uncertain send and a late transport callback cannot regress it',async t=>{
+ const f=setup(t);f.hub.deliveryTimeoutMs=20;let acknowledge;
+ f.hub.connect(f.binding,()=>new Promise(resolve=>{acknowledge=resolve;}));
+ await f.hub.deliver(f.args,{waitForTransport:false});await new Promise(r=>setTimeout(r,60));
+ assert.equal(f.engine.store.data.channelReceipts[f.args.requestId].status,'uncertain-native-transport');
+ f.hub.reply({requestId:f.args.requestId,discussionId:f.args.discussionId,text:'Actual source contribution',deliveryId:'late-ack-source-proof'},f.binding);
+ acknowledge();await new Promise(r=>setImmediate(r));
+ assert.equal(f.engine.store.data.channelReceipts[f.args.requestId].status,'native-participant-contributed');
 });

@@ -1,6 +1,7 @@
 import { COORD, COORD_SPACE, records, find, write, finish, text } from './coordination-records.mjs';
 export const machineFields={machine_create:['name','host','lockPaths','gateCommand'],machine_request:['machineId','title','minutes','exclusive','priority'],machine_acquire:['entryId'],machine_release:['entryId','summary'],machine_cancel:['entryId','summary'],machine_reconcile:['entryId','summary'],machine_heartbeat:['entryId'],machine_prioritize:['entryId']};
 const AGE=15*60000, HEARTBEAT=10*60000;
+const machineError=(code,message)=>Object.assign(new Error(message),{code});
 function latest(b,id) {return records(b,COORD.receipt).filter(r=>r.value.requestId===id).sort((a,c)=>c.value.sequence-a.value.sequence)[0]?.value??null;}
 function event(b,id,kind,extra,agent) {const previous=latest(b,id);return write(b,COORD.receipt,{requestId:id,sequence:(previous?.sequence??0)+1,kind,at:b.engine.clock(),...extra},agent);}
 function projection(b) {
@@ -18,9 +19,13 @@ function projection(b) {
  return {machines,requests,observedAt:now,authority:'Signed AgentSpaces records and claims; actual host locks must also be acquired',automaticExecution:false};
 }
 export function machineView(b,binding,options={}) {
- if(Object.keys(options).length)throw Error('Unknown machine list field');
+ if(Object.keys(options).some(key=>key!=='entryId'))throw Error('Unknown machine list field');
+ if(options.entryId!==undefined)text(options.entryId,256,'reservation entry');
  b.access(binding);if(b.writing)throw Error('Work board is saving; refresh shortly');b.peer=null;b.open();b.access(binding);
- const view=projection(b);return {...view,machines:view.machines.filter(m=>!m.value.slot),requests:view.requests.slice(-200),truncated:view.requests.length>200,canConfigure:!binding};
+ const view=projection(b),machines=view.machines.filter(m=>!m.value.slot),active=machines.filter(m=>!m.completed&&m.expiresAt>view.observedAt);
+ const target=options.entryId;
+ const requests=target?view.requests.filter(r=>r.entryId===target):view.requests.slice(-200);
+ return {...view,machines,setup:{status:active.length?'ready':machines.length?'expired':'not-configured',configuredMachineCount:machines.length,activeMachineCount:active.length,ownerConfigurationRequired:!active.length},requests,truncated:!target&&view.requests.length>200,canConfigure:!binding};
 }
 export async function machineChange(b,input,binding,actor,agent) {
  const now=b.engine.clock(),all=projection(b);
@@ -36,15 +41,16 @@ export async function machineChange(b,input,binding,actor,agent) {
   return {machineId,slots};
  }
  if(input.action==='machine_request') {
-  const m=find(b,COORD.machine,input.machineId);if(m.value.slot||m.expiresAt<=now)throw Error('Machine unavailable');
-  if(binding&&b.engine.session(actor).host!==m.value.host)throw Error('Requester must run on the configured machine host');
+  if(!all.machines.some(m=>!m.value.slot))throw machineError('machine_configuration_required','No machine is configured; owner setup must bind existing host locks and admission gates');
+  const m=all.machines.find(m=>m.entryId===input.machineId);if(!m||m.value.slot||m.completed||m.expiresAt<=now)throw machineError('machine_unavailable','Machine unavailable; use the exact active entryId returned by list_machine_queue, not a host name');
+  if(binding&&b.engine.session(actor).host!==m.value.host)throw machineError('machine_host_mismatch','Requester must run on the configured machine host');
   const minutes=input.minutes??15;if(!Number.isInteger(minutes)||minutes<1||minutes>15)throw Error('Runtime cap must be 1–15 minutes');
   const priority=input.priority??'normal';if(!['normal','release'].includes(priority)||priority==='release'&&binding)throw Error('Release priority requires owner submission');
   if(input.exclusive!==undefined&&typeof input.exclusive!=='boolean')throw Error('Invalid exclusive flag');
-  if(all.requests.some(r=>r.value.createdBy===actor&&r.value.machineId===m.entryId&&['waiting','reserved','reconciliation_required'].includes(r.state)))throw Error('Requester already has active work on this machine');
+  if(all.requests.some(r=>r.value.createdBy===actor&&r.value.machineId===m.entryId&&['waiting','reserved','reconciliation_required'].includes(r.state)))throw machineError('machine_request_conflict','Requester already has active work on this machine');
   return {entryId:write(b,COORD.reservation,{machineId:m.entryId,title:text(input.title,200,'title'),minutes,exclusive:input.exclusive??false,priority,createdBy:actor,createdAt:now},agent),status:'waiting'};
  }
- const row=all.requests.find(r=>r.entryId===input.entryId);if(!row)throw Error('Unknown machine request');
+ const row=all.requests.find(r=>r.entryId===input.entryId);if(!row)throw machineError('machine_request_unavailable','Unknown machine request; refresh the queue');
  if(binding&&row.value.createdBy!==actor)throw Error('Only requester or owner can change this request');
  const m=find(b,COORD.machine,row.value.machineId);
  if(input.action==='machine_prioritize') {
@@ -67,19 +73,19 @@ export async function machineChange(b,input,binding,actor,agent) {
  }
  if(row.state!=='waiting')throw Error('Request is not waiting; inspect state before retrying');
  if(input.action==='machine_heartbeat') {event(b,row.entryId,'heartbeat',{},agent);return {entryId:row.entryId,status:'waiting',heartbeatDeadline:now+HEARTBEAT};}
- if(m.expiresAt<=now)throw Error('Machine definition expired');
- if(binding&&b.engine.session(actor).host!==m.value.host)throw Error('Requester host changed');
- if(row.position!==1)throw Error(`Waiting for queue position ${row.position}`);
+ if(m.expiresAt<=now)throw machineError('machine_unavailable','Machine definition expired');
+ if(binding&&b.engine.session(actor).host!==m.value.host)throw machineError('machine_host_mismatch','Requester host changed');
+ if(row.position!==1)throw machineError('machine_waiting',`Waiting for queue position ${row.position}`);
  const busy=all.requests.filter(r=>r.value.machineId===row.value.machineId&&['reserved','reconciliation_required'].includes(r.state));
- if(busy.some(r=>r.state==='reconciliation_required'))throw Error('Expired runner requires owner reconciliation before admission');
+ if(busy.some(r=>r.state==='reconciliation_required'))throw machineError('machine_reconciliation_required','Expired runner requires owner reconciliation before admission');
  const occupied=new Set(busy.flatMap(r=>r.admission.slotIds));
  const slots=all.machines.filter(s=>s.value.slot&&!s.completed&&s.expiresAt>now&&s.value.machineId===m.entryId);
  const free=slots.filter(s=>!occupied.has(s.entryId));
- if(busy.some(r=>r.value.exclusive)||row.value.exclusive&&busy.length||!free.length)throw Error('Machine slots busy');
+ if(busy.some(r=>r.value.exclusive)||row.value.exclusive&&busy.length||!free.length)throw machineError('machine_busy','Machine slots busy');
  const selected=row.value.exclusive?free:[free[0]];
  for(const slot of selected) {
   const held=await b.peer.takeEntry(COORD_SPACE,COORD.machine,'worker',row.value.minutes*60000,0,700,agent,slot.entryId);
-  if(held!==slot.entryId)throw Error('Resource claim is still held; wait for its lease');
+  if(held!==slot.entryId)throw machineError('machine_busy','Resource claim is still held; wait for its lease');
  }
  const admission={slotIds:selected.map(s=>s.entryId),lockPaths:selected.map(s=>s.value.path),host:m.value.host,gateCommand:m.value.gateCommand,deadline:now+row.value.minutes*60000,minutes:row.value.minutes,actor};
  event(b,row.entryId,'acquired',admission,agent);

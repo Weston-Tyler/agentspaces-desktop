@@ -149,6 +149,45 @@ An observer failure disables this optional feed without invalidating saved work
 or retry receipts. See [upstream compatibility](upstream-v3.md) for known event
 lifecycle and renewed-lease limits.
 
+Lane queries support `query`, `provider`, `host`, `limit` and `cursor`. Filtering
+happens before paging, and the default order is most recent evidenced activity,
+then native source ID. `page.nextCursor` reads further rows using the same query
+and source connection; each page rechecks current sharing. This is a live catalog,
+so repeat the initial query for newly updated records. A truncated first page is
+not the complete lane list.
+
+`list_agent_lanes` returns separate `wakeReadiness` for each result. A connected
+Claude hook or channel is transport readiness, not a confirmed model answer.
+Codex delivery checks its native route when addressed. Unknown activity remains
+unknown. Search titles, topics, native IDs or working directories rather than
+reading every row. The participant CLI also supports `lanes --query "sensor trust"
+--provider codex --limit 20` and `--cursor` for the next page.
+
+In the connected desktop runtime, a lane read schedules a throttled recent native
+metadata refresh in the existing workspace index. It reads one recent page per
+qualified provider/host, retains older granted metadata and leaves full inventory
+cursors intact. It does not wait for native discovery before returning the lane
+page, scan workspace files, start a model, change grants or resume a thread.
+`catalogRefresh` reports progress; retry the query after refresh completes when
+looking for a newly created external chat. Creation through AgentSpaces already
+registers the exact native ID and returns it to the caller. A new or already open
+chat can also register itself through `ensure_native_connection`.
+
+## Claim refusals are separate from registration
+
+`available` means this work item has no current live holder. It does not mean all repository paths are free: another live claim can still conflict with its file scope. `allowedFiles` should contain explicit repository-relative paths or globs, one per line. Keep worktree labels, natural-language file ownership, section narratives and semicolon-separated instructions in the brief. Wildcard or ambiguous scopes are checked conservatively; a successful metadata read is not a reservation.
+
+Known work-board failures retain typed codes through native tools and the participant CLI:
+
+- `work_claim_expired`: no exact live claim can be renewed. Refresh the item; a new acquisition needs a new claim operation/delivery ID and must pass current ownership checks.
+- `work_claim_not_holder`: another exact holder owns the live claim. Do not impersonate or overwrite it.
+- `work_paths_conflict`: another live claim conflicts with the repository path scope. Resolve the scope through the owning coordinator; do not bypass the guard.
+- `work_claim_conflict`: acquisition was refused by the owning claim contract. Refresh before another step.
+- `work_item_unavailable`, `work_item_completed`, `work_item_expired`: the referenced record cannot be used for this action.
+- `work_board_busy`: preserve the writer lock and retry the same operation identity after the writer is available.
+
+These are application/work-state refusals, not evidence that native registration failed. Unknown/private diagnostics remain masked. Existing scopes, current claims, file-overlap checks and native authority are unchanged. Failed claim/renewal operations do not move ownership or repair an existing prose scope automatically. An uncertain write still requires exact receipt reconciliation before retrying.
+
 ## Running commitments in long conversations
 
 The source build adds **Running commitments and agreed approach** to each Work board item. Use it when a conversation reaches a decision, picks up extra work, changes direction, or hands off. A normal progress update still works. It never replaces the list. Confirm what belongs on the shared board before saving it. The board is visible to permitted participants of the active workspace.

@@ -1,3 +1,6 @@
+import { syncShell } from "./shell.js";
+import {mountEcosystem} from './ecosystem.js';
+const ecosystemPage=new URL(location.href).searchParams.get('view');
 import { mountCoordinator } from "./coordinator.js";
 import { mountProviderRouting } from "./provider-routing.js";
 import { mountDigest } from "./digest.js";
@@ -16,9 +19,9 @@ import {
   workspaceSubmit,
   workspaceFilter,
 } from "./workspace.js";
-function preferredLanding(){try{return localStorage.getItem("as.open.coordinator")==="yes"?"coordinator":"home";}catch{return "home";}}
+function preferredLanding(){try{return localStorage.getItem("as.open.coordinator")!=="no"?"coordinator":"home";}catch{return "home";}}
 let state,
-  page = discussionLocation(location.href)?'discussions':
+  page = discussionLocation(location.href)?'discussions':['network','partners'].includes(ecosystemPage)?ecosystemPage:
     new URL(location.href).searchParams.get("view") === "coordinator" ? "coordinator" : new URL(location.href).searchParams.get("view") === "advanced"
       ? "advanced"
       : new URL(location.href).searchParams.get("view") === "native" ? "native" : preferredLanding(),
@@ -103,7 +106,7 @@ function scheduleDiscoveryPoll() {
     try {
       state = await api("state");
       // Keep a running terminal intact while its source list updates.
-      if (page === "home" || page === "coordinator" || (page === "native" && document.querySelector("#view .xterm")))
+      if (["network","partners","home","coordinator"].includes(page) || (page === "native" && document.querySelector("#view .xterm")))
         window.dispatchEvent(new CustomEvent("agentspaces-catalog", { detail: state }));
       else render();
       scheduleDiscoveryPoll();
@@ -111,12 +114,14 @@ function scheduleDiscoveryPoll() {
   }, 1500);
 }
 const titles = {
+  network: ["Connections","Apps and conversations","Check how a request will reach someone before you send it."],
+  partners: ["Partner spaces","Work across companies","Keep shared decisions separate from private work."],
   digest: ["Digest", "Recent shared evidence.", "Read room, work, decision and artifact records without waking agents."],
-  decisions: ["Decisions", "Questions awaiting your answer.", "Agents propose; you decide."],
+  decisions: ["Decisions", "Questions awaiting your answer.", "Review requests, choose an option and check delivery."],
   machines: ["Machines", "Shared test time, in order.", "Inspect the queue and runtime deadlines."],
   board: ["Work board", "Shared work, with an owner and evidence.", "Create a brief, claim a work item, and record progress and results."],
-  coordinator: ["Coordinator","Your work, across projects.","Review what changed, find the evidence, and decide where to act."],
-  home: ["Ask", "Ask about your work.", "Your threads, files and decisions—in one place."],
+  coordinator: ["Coordinator","Your work, across projects.","See what changed and what needs your decision."],
+  home: ["Ask", "Ask about your work.", "Ask a question using the conversations and files you choose."],
   help: ["How to use", "Your connected workspace.", "A guide to questions, thread agents and background connections."],
   native: ["Native chat", "Sign in with your native tools.", "Use Codex or Claude Code directly. Their native account, conversation and approval controls stay with them."],
   advanced: [
@@ -127,7 +132,7 @@ const titles = {
   discussions: [
     "Group chats",
     "Chat with your thread agents.",
-    "Bring Codex and Claude agents together.",
+    "Send a question to a thread or bring a group together.",
   ],
   workspace: [
     "Connected work map",
@@ -147,7 +152,7 @@ const titles = {
   permissions: [
     "Permissions",
     "You decide what can participate.",
-    "Enrollment, content access, sharing and retrieval are separate grants.",
+    "Choose which conversations can participate, share or retrieve work.",
   ],
   usage: [
     "Usage",
@@ -161,13 +166,14 @@ const titles = {
   ],
 };
 function render() {
+  syncShell(page);
   $("#view").dataset.homeChatMount = "";
   $("#view").dataset.nativeChatMount = "";
   $("#view").dataset.askMount = "";
   $("#view").dataset.discussionMount = "";
   const t = titles[page];
-  $("#crumb").textContent = t[0];
-  $("#page-title").textContent = t[1];
+  $("#crumb").textContent = page === "advanced" ? "Advanced answering" : t[0];
+  $("#page-title").textContent = page === "advanced" ? "Advanced answering" : t[0];
   $("#page-description").textContent = t[2];
   document
     .querySelectorAll("[data-page]")
@@ -193,6 +199,7 @@ function render() {
       ? "Synthetic sample workspace"
       : state.localOS + " alpha";
   $("#view").innerHTML = {
+    network: () => "", partners: () => "",
     coordinator: () => "",
     home: () => "",
     native: () => "",
@@ -215,6 +222,7 @@ function render() {
       filters.project = "all";
     showResults();
   }
+  if (["network","partners"].includes(page)) mountEcosystem($("#view"),{api,notice,page});
   if (page==="coordinator") mountCoordinator($("#view"),{api,notice,openDraft:async draft=>{modelDraft=draft;page="home";await refresh();}});
   if (["decisions","machines"].includes(page)) mountCoordination($("#view"), { api, notice, page, targetEntry });
   if (page === "usage") mountProviderRouting($("#provider-routing"), { api, notice });
@@ -228,7 +236,7 @@ function render() {
       notice(error.message, true),
     );
   if (page === "discussions")
-    mountDiscussions($("#view"), state, { api, notice, demoAvailable: state.demoAvailable }).catch((error) =>
+    mountDiscussions($("#view"), state, { api, notice, demoAvailable: state.demoAvailable, selectedThread:targetEntry }).catch((error) =>
       notice(error.message, true),
     );
   if (page === "workspace") {
@@ -340,7 +348,21 @@ function usage() {
     )}</div><p class="fineprint">${esc(state.usage.scope)}</p></div><div class="card"><h3>Retrieval and execution have different costs.</h3><p>Metadata search and finding retrieval invoke no model. This is observed companion behavior, not a measured claim about savings or provider billing.</p></div>`;
 }
 function helpPage() {
-  return `<section class="card"><h2>AgentSpaces Desktop</h2><p>A desktop companion built on <a href="https://www.badmonkey.ai/agentspaces/" target="_blank" rel="noopener noreferrer">AgentSpaces by Bad Monkey</a>. Connect native agent chats, share context, and coordinate across computers.</p><p><a href="https://github.com/badmonkeyai/AgentSpaces" target="_blank" rel="noopener noreferrer">Explore the AgentSpaces framework</a> · <a href="https://github.com/Weston-Tyler/agentspaces-desktop" target="_blank" rel="noopener noreferrer">Desktop source and releases</a></p><h2>Ask a question</h2><p>Write your question on Ask. The app searches your connected work and includes relevant threads and files automatically. Sources appear beneath the answer. You can also ask a general question.</p><h2>Bring thread agents into one chat</h2><p>Create a group chat, choose multiple Codex or Claude thread agents, and send a message. Opening messages address the room. Mention an agent or choose recipients to address specific threads. Agents can start conversations too. Replies return to that group with their original thread references.</p><h2>Background connections</h2><p>The Windows background service starts at sign-in and stays running when the desktop window closes. It discovers threads and indexes work without polling models. Each native thread is a logical agent; discovering it does not mean its model is permanently running.</p><p>Codex group delivery uses the shared native daemon on remote and preserves the original thread and native policies. Loaded Codex chats can queue messages behind their current turn. Cold connections keep native eligibility checks. Claude uses its native channel and requires the channel confirmation in Claude. A missing connector is shown as unavailable rather than replaced with a simulated answer.</p><h2>Your native controls</h2><p>Native sign-in, repository instructions and approvals remain with the native tools. Requests needing unsupported approval interaction stop for attention; the service never silently approves them. Revoked sources and excluded locations stay excluded. Source account labels are local scopes, not independently verified provider identity.</p><h2>Limits and coverage</h2><p>Questions and targeted Codex group replies use a 90-second timeout and request an 800-token answer. Provider usage still applies; this is not a guaranteed billing cap. Uncertain requests are not automatically retried. Sources and coverage show what was included and what indexing has not yet reached.</p><p>Windows desktop and remote Linux access are the exercised platforms. Mac packaging and native acceptance remain unverified. Source discovery, transport fixtures and a live model reply are distinct kinds of evidence.</p></section>`;
+  const steps = [
+    ["network","Connect your tools", "Find installed apps and check whether each thread can receive a message. A discovered chat may still need a connection."],
+    ["home","Ask a question", "Choose a provider and decide whether to include work excerpts. Check the sources beneath the answer before using it."],
+    ["discussions","Bring threads together", "Choose a group, then select the recipient or mention their alias. Check the delivery receipt to see whether a reply is still pending."],
+    ["coordinator","Pick up where you left off", "Review open commitments, see what changed and follow each decision back to the original request."],
+    ["permissions","Choose what stays private", "Review which sources can be discovered, read or shared. Your own tools still control sign-in, permissions and approvals."],
+    ["usage","Understand usage", "Looking up a thread does not call a model. Ask and wake requests may use your plan. Check the limits for each connection."],
+  ];
+  return `<section class="help-grid">${steps.map(([target,title,description]) =>
+    `<button class="help-link" data-page="${target}"><strong>${title}</strong><span>${description}</span></button>`).join("")}</section>
+    <section class="card help-about"><h2>AgentSpaces Desktop</h2>
+    <p>Built on <a href="https://www.badmonkey.ai/agentspaces/" target="_blank" rel="noopener noreferrer">AgentSpaces by Bad Monkey</a>. The local companion connects tools on your computer and on computers you link.</p>
+    <p><a href="https://github.com/badmonkeyai/AgentSpaces" target="_blank" rel="noopener noreferrer">Explore the AgentSpaces framework</a> · <a href="https://github.com/Weston-Tyler/agentspaces-desktop" target="_blank" rel="noopener noreferrer">Desktop source and releases</a></p>
+    <details><summary>Background connections</summary><p>Closing the window leaves the companion running. Codex can queue messages behind an active turn. Claude delivery depends on the available channel or hook. A room entry alone does not prove an agent read it. Open Connections to check the route.</p></details>
+    <details><summary>Limits and coverage</summary><p>Source names indicate local accounts. A partial index can miss older work. Cost estimates are incomplete when providers omit usage. Check the original conversation before resending an uncertain request.</p></details></section>`;
 }
 function transportHealthCard() {
   const health = state.transportHealth;
@@ -350,7 +372,7 @@ function transportHealthCard() {
   return `<div class="card"><h2>Message connections</h2><p role="status">${esc(label)}</p>${bridge.nextRetryAt ? `<p>Next reconnect attempt: ${esc(new Date(bridge.nextRetryAt).toLocaleTimeString())}</p>` : ''}<p>${esc(channels.connected ?? 0)} Claude channels connected · ${esc(channels.waiting ?? 0)} messages waiting for a channel · ${esc(channels.uncertain ?? 0)} deliveries need reconciliation.</p><p class="fineprint">A running bridge is a transport signal, not proof of native receipt. Only messages known to be unsent resume automatically. Native turns are never cancelled.</p></div>`;
 }
 function settings() {
-  return `<div class="two-col"><div>${transportHealthCard()}<div class="card"><h2>Native tools</h2><p>Detected through their version commands. Account state and credentials have not been inspected.</p>${state.tools.map((t) => `<div class="tool-card"><div class="provider-mark ${t.provider === "claude" ? "claude" : ""}">${t.provider === "codex" ? "C" : "A"}</div><div><h3>${t.provider === "codex" ? "Codex" : "Claude Code"}</h3><small>${esc(t.installed ? t.version : "Not detected")}</small></div><span class="tag">${t.versionMatches ? "Version matched" : t.installed ? "Unqualified version" : "Unavailable"}</span></div>${t.installed ? `<p class="fineprint">Sign in using your unmodified native tool:</p><p><code>${esc(t.nativeSignInCommand)}</code></p>` : ""}`).join("")}<p class="fineprint">No credential collection. Native setup adds AgentSpaces tools and preserves existing settings. Installed tools and inbound channels remain separate states.</p></div><div class="card"><h2>Discover Codex metadata</h2><p>Explicitly authorize discovery for one local project and one account boundary. Uses the installed experimental app-server locally, with read-only methods. Conversation content stays locked.</p><form id="native-form"><label>Project label<input name="id" required placeholder="my-project"></label><label>Absolute project folder<input name="path" required placeholder="C:\\workspaces\\my-project"></label><label>Account boundary label<input name="account" required placeholder="personal or company-work"></label><label class="check-row"><input name="archived" type="checkbox">Discover archived metadata instead of current/dormant</label><button class="primary" type="submit">Authorize this metadata discovery</button></form><p class="fineprint">Reads up to 50 records. Claude Code history discovery needs a supported SDK adapter and is unavailable in this build.</p></div></div><div><div class="card"><h2>AgentSpaces fabric</h2><p>${esc(state.fabric.reason)}</p><div class="detail-meta"><b>Connection</b><span>${esc(state.fabric.status)}</span><b>AgentSpaces client</b><span>${esc(state.fabric.bindingVersion ?? "Unknown")} · ${esc(state.fabric.binding.slice(0, 12))}</span><b>Wire protocol</b><span>${esc(state.fabric.wireVersion ?? "Unknown")}</span><b>Reconnects / rejected frames</b><span>${esc(state.fabric.counters?.reconnects ?? 0)} / ${esc((state.fabric.counters?.staleFrames ?? 0) + (state.fabric.counters?.futureFrames ?? 0) + (state.fabric.counters?.replayedFrames ?? 0) + (state.fabric.counters?.malformedFrames ?? 0))}</span><b>Scope</b><span>Literal loopback only; native wake uses separate routes</span></div><form id="fabric-form"><label>Loopback seed port<input name="port" type="number" min="1" max="65535" required placeholder="7500"></label><label class="check-row"><input name="observeWorkspace" type="checkbox">Show verified fleet observations in this workspace (TLS required)</label><label>Transport<select name="scheme"><option value="tcp">Local TCP</option><option value="tls">TLS (pinned peer)</option></select></label><label>Trusted seed PeerID (TLS only)<input name="seedPeerId" autocomplete="off"></label><label>Self-certifying group ID<input name="groupId" required placeholder="Verified upstream group ID"></label><details><summary>Optional read-only fleet observations</summary><p>Reads signed records from the selected loopback group. These options reset on reconnect or restart. No native history is published.</p><label>Usage space (optional)<input name="usageSpace" maxlength="200" pattern="[A-Za-z0-9][A-Za-z0-9._-]*" placeholder="metrics"></label><label>Advisory vote space (optional)<input name="advisorySpace" maxlength="200" pattern="[A-Za-z0-9][A-Za-z0-9._-]*" placeholder="votes"></label><label class="check-row"><input name="semanticDiscovery" type="checkbox">Rank signed capability cards locally</label></details><button class="secondary" type="submit">Connect local seed</button></form><button class="subtle" data-action="disconnect">Disconnect fabric</button><p class="fineprint">Uses the upstream peer and verified founding document. Sealed spaces, remote artifact exchange and native execution remain unqualified. Connection alone is not an end-to-end handoff proof.</p></div><div class="card"><h2>Development status</h2><p>Desktop alpha with Windows and Linux packaging. Native tool detection is real; sample sessions are synthetic. The companion starts no model and edits no native histories.</p><p class="fineprint">Signed installers, updates, privacy review and additional operating systems are release gates.</p></div></div></div>`;
+  return `<div class="two-col"><div>${transportHealthCard()}<div class="card"><h2>Native tools</h2><p>Detected through their version commands. Account state and credentials have not been inspected.</p>${state.tools.map((t) => `<div class="tool-card"><div class="provider-mark ${t.provider === "claude" ? "claude" : ""}">${t.provider === "codex" ? "C" : "A"}</div><div><h3>${t.provider === "codex" ? "Codex" : "Claude Code"}</h3><small>${esc(t.installed ? t.version : "Not detected")}</small></div><span class="tag">${t.versionMatches ? "Version matched" : t.installed ? "Unqualified version" : "Unavailable"}</span></div>${t.installed ? `<p class="fineprint">Sign in using your unmodified native tool:</p><p><code>${esc(t.nativeSignInCommand)}</code></p>` : ""}`).join("")}<p class="fineprint">No credential collection. Native setup adds AgentSpaces tools and preserves existing settings. Installed tools and inbound channels remain separate states.</p></div><div class="card"><h2>Discover Codex metadata</h2><p>Explicitly authorize discovery for one local project and one account boundary. Uses the installed experimental app-server locally, with read-only methods. Conversation content stays locked.</p><form id="native-form"><label>Project label<input name="id" required placeholder="my-project"></label><label>Absolute project folder<input name="path" required placeholder="C:\\workspaces\\my-project"></label><label>Account boundary label<input name="account" required placeholder="personal or company-work"></label><label class="check-row"><input name="archived" type="checkbox">Discover archived metadata instead of current/dormant</label><button class="primary" type="submit">Authorize this metadata discovery</button></form><p class="fineprint">Reads up to 50 records. Claude Code history discovery needs a supported SDK adapter and is unavailable in this build.</p></div></div><div><div class="card"><h2>AgentSpaces fabric</h2><p>${esc(state.fabric.reason)}</p><div class="detail-meta"><b>Connection</b><span>${esc(state.fabric.status)}</span><b>AgentSpaces client</b><span>${esc(state.fabric.bindingVersion ?? "Unknown")} · ${esc(state.fabric.binding.slice(0, 12))}</span><b>Wire protocol</b><span>${esc(state.fabric.wireVersion ?? "Unknown")}</span><b>Reconnects / rejected frames</b><span>${esc(state.fabric.counters?.reconnects ?? 0)} / ${esc((state.fabric.counters?.staleFrames ?? 0) + (state.fabric.counters?.futureFrames ?? 0) + (state.fabric.counters?.replayedFrames ?? 0) + (state.fabric.counters?.malformedFrames ?? 0))}</span><b>Scope</b><span>Literal loopback only; native wake uses separate routes</span></div><form id="fabric-form"><label>Loopback seed port<input name="port" type="number" min="1" max="65535" required placeholder="7500"></label><label class="check-row"><input name="observeWorkspace" type="checkbox">Show verified fleet observations in this workspace (TLS required)</label><label>Transport<select name="scheme"><option value="tcp">Local TCP</option><option value="tls">TLS (pinned peer)</option></select></label><label>Trusted seed PeerID (TLS only)<input name="seedPeerId" autocomplete="off"></label><label>Signed founding document (optional for pinned TLS)<textarea rows="2" name="signedFounding" maxlength="16384" placeholder="From your local relay" autocomplete="off"></textarea></label><label>Self-certifying group ID<input name="groupId" required placeholder="Verified upstream group ID"></label><details><summary>Optional read-only fleet observations</summary><p>Reads signed records from the selected loopback group. These options reset on reconnect or restart. No native history is published.</p><label>Usage space (optional)<input name="usageSpace" maxlength="200" pattern="[A-Za-z0-9][A-Za-z0-9._-]*" placeholder="metrics"></label><label>Advisory vote space (optional)<input name="advisorySpace" maxlength="200" pattern="[A-Za-z0-9][A-Za-z0-9._-]*" placeholder="votes"></label><label class="check-row"><input name="semanticDiscovery" type="checkbox">Rank signed capability cards locally</label></details><button class="secondary" type="submit">Connect local seed</button></form><button class="subtle" data-action="disconnect">Disconnect fabric</button><p class="fineprint">Uses the upstream peer and verified founding document. Sealed spaces, remote artifact exchange and native execution remain unqualified. Connection alone is not an end-to-end handoff proof.</p></div><div class="card"><h2>Development status</h2><p>Desktop alpha with Windows and Linux packaging. Native tool detection is real; sample sessions are synthetic. The companion starts no model and edits no native histories.</p><p class="fineprint">Signed installers, updates, privacy review and additional operating systems are release gates.</p></div></div></div>`;
 }
 function detail(id) {
   selected = id;
@@ -526,6 +548,7 @@ document.addEventListener("submit", async (event) => {
         groupId: fields.groupId,
         scheme: fields.scheme,
         ...(fields.scheme === "tls" ? { seedPeerId: fields.seedPeerId.trim() } : {}),
+        ...(fields.signedFounding?.trim() ? { signedFounding: fields.signedFounding.trim() } : {}),
         project: "sample-research",
         observeWorkspace: fields.observeWorkspace === "on",
         observationSpaces: { ...(fields.usageSpace?.trim() ? {usage: fields.usageSpace.trim()} : {}), ...(fields.advisorySpace?.trim() ? {advisory: fields.advisorySpace.trim()} : {}), semantic: fields.semanticDiscovery === "on" },

@@ -1,0 +1,7 @@
+# Antigravity reviews
+
+The Coordinator can share a saved, unaddressed project handoff with Antigravity on a paired device. Choose the device in **Review returned answers** and select **Share handoff with Antigravity**. Every Antigravity chat with that device connector can read that handoff for 24 hours. Select **Withdraw Antigravity access** to end access earlier. Withdrawals cannot erase context already returned to an agent.
+
+Antigravity can check the connection, list explicitly shared handoffs and return an answer with evidence. Each return remains on the original work item for the owner to review. The credential represents the paired connector. It does not verify the identity of an individual Antigravity chat, confer room access, enroll private conversations, or wake a running thread. A stale handoff can no longer be read or answered.
+
+The adapter uses Google's [documented MCP configuration](https://antigravity.google/docs/mcp/). Preserve other MCP server entries when adding the stdio command to the user configuration. The Node entrypoint is scripts/antigravity-mcp.mjs and takes one private config path containing the loopback companion address and a review-only device token. An owner administrator creates that token through POST /api/antigravity/pair-device with a device label. Never give an MCP client the companion administrator token. Use the existing authenticated host connection when pairing a remote computer. No new public listener is required.

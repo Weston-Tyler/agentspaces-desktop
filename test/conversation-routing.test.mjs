@@ -14,7 +14,7 @@ test('an alias blocked by ancestry limits gets an actionable receipt; a fresh op
  await routeConversation(engine,transport,group,old);await routeConversation(engine,transport,group,fresh);assert.equal(calls,1);assert.equal(engine.modelCalls,0);
 });
 
-test('room defaults to side, unsupported Claude stays pending, and a one-message main override works',async t=>{
+test('room defaults to side, unsupported Claude stays room-only, and a one-message main override works',async t=>{
  const root=mkdtempSync(join(tmpdir(),'as-routing-side-'));t.after(()=>rmSync(root,{recursive:true,force:true}));const engine=new Engine(new Store(root),new FabricAdapter({stateRoot:root}));engine.loadSample();
  const sender=engine.session('sample-codex-old'),peer=engine.session('sample-claude-new');peer.fixture=false;
  for(const s of [sender,peer])engine.grant(s.id,{enrolled:true,content:true,retrieve:true,share:true});
@@ -24,8 +24,10 @@ test('room defaults to side, unsupported Claude stays pending, and a one-message
  const pending=post('side-route-default');await routeConversation(engine,transport,group,pending);
  assert.equal(engine.discussions.policy(group).destination,'side');
  assert.equal(pending.targets[0].status,'side-chat-unavailable');
- assert.equal(messageDelivery(pending).notificationStatus,'side-chat-pending');
+ assert.equal(messageDelivery(pending).notificationStatus,'side-chat-unavailable');
  assert.equal(messageDelivery(pending).targets[0].reasonCode,'native_side_provider_unavailable');
+ assert.match(messageDelivery(pending).warning,/not notified/);
+ assert.equal(messageDelivery(pending).workExecution,'not-attested');
  assert.equal(nativeMainCalls,0);
  const explicit=post('side-route-main','main');await routeConversation(engine,transport,group,explicit);
  assert.equal(nativeMainCalls,1);
@@ -35,4 +37,8 @@ test('room defaults to side, unsupported Claude stays pending, and a one-message
  assert.equal(nativeMainCalls,1,'no replay on changing the room preference');
  await routeConversation(engine,transport,group,post('main-room-default'));
  assert.equal(nativeMainCalls,2);
+});
+test('uncertain transport receipt tells callers to reconcile instead of claiming delivery',()=>{
+ const receipt=messageDelivery({id:'saved-message',targets:[{sessionId:'target',status:'uncertain-native-transport'}]});
+ assert.equal(receipt.roomPosted,true);assert.equal(receipt.notificationStatus,'delivery-uncertain');assert.equal(receipt.nativeAnswerConfirmed,false);assert.match(receipt.warning,/same delivery ID/);
 });

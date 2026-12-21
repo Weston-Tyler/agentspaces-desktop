@@ -378,7 +378,12 @@ test('steered discussion waits for an exact explicit contribution and never publ
 test('routine broadcast queues and keeps an understandable native preview',async t=>{
  const f=steeringHub();t.after(()=>f.hub.close());let queuedArgs;const factory=f.hub.adapterFactory;
  f.hub.adapterFactory=options=>{const a=factory(options);a.queueMessage=async args=>{queuedArgs=args;await options.persistReceipt({clientId:args.clientId,nativeThreadId:THREAD,queuedSubmissionId:'synthetic-queued',deliveryMode:'queue',expectExplicitReply:true,status:'queued'});return {supported:true};};return a;};
- f.group.messages[0].deliveryClass='broadcast';f.hub.dispatch(f.args);const effect=await f.hub.wait(f.args.requestId);assert.equal(f.steerCalls(),0);assert.equal(f.counters.answer,0);assert.equal(effect.status,'queued-awaiting-reply');assert.match(queuedArgs.question,/^Owner: Explain the topic/);assert.match(queuedArgs.question,/contribute_to_discussion/);
+ const target = { sessionId:f.source.id, status:'pending native eligibility check; no wake dispatched' };
+ f.group.messages[0].targets.push(target);
+ Object.assign(target, { reasonCode:'native_proxy_disconnected', undispatched:true, reason:'Earlier connection failed' });
+ f.group.messages[0].deliveryClass='broadcast';f.hub.dispatch(f.args);const effect=await f.hub.wait(f.args.requestId);
+ assert.equal(target.reasonCode, undefined);
+ assert.equal(target.undispatched, undefined);assert.equal(f.steerCalls(),0);assert.equal(f.counters.answer,0);assert.equal(effect.status,'queued-awaiting-reply');assert.match(queuedArgs.question,/^Owner: Explain the topic/);assert.match(queuedArgs.question,/contribute_to_discussion/);
  assert.deepEqual((await f.hub.reconcileSubmitted()).reconciled,[]);assert.equal(f.group.messages.length,1);
  const binding=f.engine.connector(f.engine.issueConnector(f.source.id).token);f.engine.discussions.contribute({id:f.group.id,text:'Explicit broadcast reply',nativeTurnId:'unreported',deliveryId:'queued-explicit-reply-001',replyTo:f.args.messageId},binding);assert.equal(f.hub.observeContribution(f.group,f.group.messages.at(-1)),true);
 });
@@ -486,17 +491,18 @@ test('side delivery stores one attributed room answer without steering or queuin
   assert.throws(()=>f.hub.dispatch({...args,destination:'main'}),/reused/);
 });
 
-test('a reviewed mixed-version daemon uses loaded-thread delivery, never a restart or cold resume', async t => {
+test('a schema-verified unfamiliar daemon uses loaded-thread delivery, never a restart or cold resume', async t => {
   const f=setup();t.after(()=>f.hub.close());
   f.engine.store.data.desktopPreferences={allowNativeFullAccess:true};
   f.engine.probe=async()=>{};
   f.engine.tools=[{provider:'codex',host:'remote',version:'codex-cli 0.167.0',adapterCompatible:true}];
   f.hub.verifyProvider=true;
+  f.hub.daemonProtocolCheck=async(_,opts)=>({version:opts.version,compatible:false,loadedQueue:true});
   const factory=f.hub.adapterFactory;
   let queued=0;
   f.hub.adapterFactory=options=>{
     const adapter=factory(options);
-    adapter.serverInfo={userAgent:'fixture/0.166.0'};
+    adapter.serverInfo={userAgent:'fixture/0.901.0'};
     adapter.bindLoadedThread=async()=>{};
     adapter.queueMessage=async(args)=>{queued++;assert.equal(args.threadId,THREAD);};
     return adapter;
@@ -504,8 +510,41 @@ test('a reviewed mixed-version daemon uses loaded-thread delivery, never a resta
   f.hub.dispatch(f.args);
   const effect=await f.hub.wait(f.args.requestId);
   assert.equal(effect.status,'queued-awaiting-reply');
-  assert.equal(effect.daemonVersion,'0.166.0');
-  assert.equal(effect.nativeContractSource,'reviewed-daemon-version');
+  assert.equal(effect.daemonVersion,'0.901.0');
+  assert.equal(effect.nativeContractSource,'running-daemon-contract');
   assert.equal(queued,1);
   assert.equal(f.counters.bind,0);
+});
+
+test('loaded-only proof never opens a dormant thread', async t => {
+  const f=setup();t.after(()=>f.hub.close());
+  f.engine.store.data.desktopPreferences={allowNativeFullAccess:true};
+  f.engine.probe=async()=>{};
+  f.engine.tools=[{provider:'codex',host:'remote',version:'codex-cli 0.167.0'}];
+  f.hub.verifyProvider=true;
+  f.hub.daemonProtocolCheck=async(_,opts)=>({version:opts.version,loadedQueue:true});
+  const factory=f.hub.adapterFactory;
+  f.hub.adapterFactory=options=>{
+    const adapter=factory(options);
+    adapter.serverInfo={userAgent:'fixture/0.901.1'};
+    adapter.bindLoadedThread=async()=>{throw fail('native_loaded_target_not_available');};
+    return adapter;
+  };
+  f.hub.dispatch(f.args);
+  const effect=await f.hub.wait(f.args.requestId);
+  assert.equal(effect.undispatched,true);
+  assert.equal(effect.reasonCode,'native_loaded_target_not_available');
+  assert.equal(f.counters.bind,0);
+  assert.equal(f.counters.answer,0);
+});
+
+test('an owner-selected retry revalidates only an exact known-unsent request; accepted or uncertain input is never replayed',async t=>{
+ let offline=true;const f=setup({controls:{open:async()=>{if(offline)throw fail('native_proxy_disconnected');}}});t.after(()=>f.hub.close());
+ f.args.budget={timeoutMs:90000,maxOutputTokens:800};f.hub.dispatch(f.args);await f.hub.wait(f.args.requestId);
+ const effect=f.engine.store.data.codexDiscussionDeliveries[f.args.requestId];effect.reasonCode='native_access_or_binding_unavailable';
+ assert.deepEqual((await f.hub.recoverUndispatched()).recovered,[]);offline=false;enableLoadedRecovery(f);
+ assert.deepEqual((await f.hub.recoverUndispatched({requestIds:['another-request']})).recovered,[]);
+ assert.deepEqual((await f.hub.recoverUndispatched({requestIds:[f.args.requestId]})).recovered,[f.args.requestId]);await f.hub.wait(f.args.requestId);assert.equal(f.counters.answer,1);
+ effect.undispatched=true;effect.uncertainOutcome=true;assert.deepEqual((await f.hub.recoverUndispatched({requestIds:[f.args.requestId]})).recovered,[]);
+ assert.equal(f.counters.answer,1);
 });

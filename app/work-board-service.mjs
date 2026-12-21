@@ -1,3 +1,4 @@
+import {encodeBoardSnapshot} from "./board-snapshot.mjs";
 import { loadOrCreateIdentity, agentKeys } from "./agentspaces-node.mjs";
 import {progressContinuation,continuationView} from './work-continuation.mjs';
 import { artifactFields, artifactChange, artifactView, checkArtifactReceipt } from './work-artifacts.mjs';
@@ -15,6 +16,7 @@ import { startWorkflow, createHandoff } from './workflow-handoff.mjs';
 import { WorkBoardActivity } from './work-board-activity.mjs';
 import { protectStateDirectory } from './state-security.mjs';
 
+const workError=(code,message)=>Object.assign(new Error(message),{code});
 const pathsOverlap = (left, right) => {
   const a = left.split(/\r?\n/).map(x => x.trim()).filter(Boolean), b = right.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
   return a.some(x => b.some(y => /[*?\[\]{}]/.test(x + y) || x === y || x.startsWith(y.replace(/\/$/,'') + '/') || y.startsWith(x.replace(/\/$/,'') + '/')));
@@ -24,6 +26,7 @@ const ownedPaths = value => {
   if (!paths.length || paths.some(x => x.startsWith('/') || /^[A-Za-z]:/.test(x) || x.split('/').includes('..'))) throw new Error('Use repository-relative allowed paths');
   return [...new Set(paths)].join('\n');
 };
+const reviewedWrite = Symbol('owner handoff record');
 const SPACE = 'desktop-work-board', RETENTION = 30 * 86400000;
 const bounded = (v, n, name, empty = false) => {
   if (typeof v !== 'string' || v.length > n || (!empty && !v.trim())) throw new Error(`Invalid ${name}`);
@@ -135,17 +138,22 @@ export class WorkBoard {
     // Re-read after persistence even on duplicate/restart. Revocation and expiry never cache.
     return {...approvalCheck(this,binding,input),verificationEntryId:receipt.verificationEntryId};
   }
+  saveHandoff(build) { return this.mutate(null,null,{[reviewedWrite]:build}); }
   mutate(input, binding, ownerProof = null) {
     const operation = this.tail.then(async () => {
       this.access(binding);
       protectStateDirectory(this.root, ['identity','agents','replica.cbor','replica.cbor.tmp','writer.lock']);
       const lock = join(this.root, 'writer.lock'); let fd;
       try { fd = openSync(lock, 'wx', 0o600); } catch (error) {
-        if (error.code === 'EEXIST') throw new Error('Work-board writer busy or interrupted; preserve the lock until its owner is confirmed stopped');
+        if (error.code === 'EEXIST') throw workError('work_board_busy','Work-board writer busy or interrupted; preserve the lock until its owner is confirmed stopped');
         throw error;
       }
       try {
         writeFileSync(fd, JSON.stringify({ pid: process.pid }));
+        if (ownerProof?.[reviewedWrite]) {
+          if(binding)throw Error('Owner access required');
+          input=ownerProof[reviewedWrite]();
+        }
         this.writing = true; this.peer = null;
         return await this.apply(input, binding, ownerProof);
       } finally { this.writing = false; closeSync(fd); unlinkSync(lock); }
@@ -154,10 +162,11 @@ export class WorkBoard {
   }
   async apply(input, binding, ownerProof) {
     const { action, deliveryId } = input;
-    if (!['checkpoint', 'create', 'handoff', 'claim', 'renew', 'update', 'complete', ...Object.keys(decisionFields), ...Object.keys(machineFields), ...Object.keys(artifactFields)].includes(action)) throw new Error('Unknown work-board action');
+    const review=action==='owner_handoff_record' && !binding && !!ownerProof?.[reviewedWrite];
+    if (!review && !['checkpoint', 'create', 'handoff', 'claim', 'renew', 'update', 'complete', ...Object.keys(decisionFields), ...Object.keys(machineFields), ...Object.keys(artifactFields)].includes(action)) throw new Error('Unknown work-board action');
     bounded(deliveryId, 100, 'deliveryId');
     if (!/^[A-Za-z0-9-]{8,100}$/.test(deliveryId)) throw new Error('Stable deliveryId required');
-    const allowed = ['action','deliveryId', ...(artifactFields[action] ?? decisionFields[action] ?? machineFields[action] ?? (action === 'checkpoint' ? checkpointFields : action === 'create' ? ['title','brief','repository','base','allowedFiles','workflow'] : action === 'handoff' ? ['entryId'] : ['claim','renew'].includes(action) ? ['entryId','leaseMinutes'] : ['entryId','status','summary','branch','head','evidence','continuation']))];
+    const allowed = ['action','deliveryId', ...(review ? ['payload'] : artifactFields[action] ?? decisionFields[action] ?? machineFields[action] ?? (action === 'checkpoint' ? checkpointFields : action === 'create' ? ['title','brief','repository','base','allowedFiles','workflow'] : action === 'handoff' ? ['entryId'] : ['claim','renew'].includes(action) ? ['entryId','leaseMinutes'] : ['entryId','status','summary','branch','head','evidence','continuation']))];
     if (Object.keys(input).some(k => !allowed.includes(k))) throw new Error('Unknown work-board field');
     this.access(binding); this.open();
     const actor = this.access(binding), key = createHash('sha256').update(`${actor}:${deliveryId}`).digest('hex');
@@ -174,7 +183,10 @@ export class WorkBoard {
       this.access(binding, { create: true });
       const agent = this.agent(actor);
       let entryId = input.entryId, result;
-      if (artifactFields[action]) {
+      if (review) {
+        const entryId=this.peer.writeEntry(SPACE,TYPES.finding,input.payload,'owner',RETENTION,agent);
+        result={entryId};
+      } else if (artifactFields[action]) {
         result = await artifactChange(this,input,binding,actor,agent);
       } else if (machineFields[action]) {
         result = await machineChange(this,input,binding,actor,agent);
@@ -194,9 +206,9 @@ export class WorkBoard {
       } else {
         bounded(entryId, 100, 'entryId');
         const dto = this.peer.states.get(entryId), record = dto?.record;
-        if (!record || record.type !== TYPES.request || record.spaceId !== spaceIdLocal(`${this.group}/${SPACE}`)) throw new Error('Unknown work item');
-        if (dto.completed) throw new Error('Work item already completed');
-        if (Number(dto.leaseValue?.expiresAtMillis ?? record.lease?.expiresAtMillis) <= this.engine.clock()) throw new Error('Work item expired');
+        if (!record || record.type !== TYPES.request || record.spaceId !== spaceIdLocal(`${this.group}/${SPACE}`)) throw workError('work_item_unavailable','Unknown work item');
+        if (dto.completed) throw workError('work_item_completed','Work item already completed');
+        if (Number(dto.leaseValue?.expiresAtMillis ?? record.lease?.expiresAtMillis) <= this.engine.clock()) throw workError('work_item_expired','Work item expired');
         if (action === 'checkpoint') {
           this.peer.requireHeld(SPACE,entryId,agent);
           result=writeCheckpoint(this,input,actor,agent,RETENTION);
@@ -210,12 +222,17 @@ export class WorkBoard {
               const lease = this.peer.claims.get(otherId)?.claim;
               if (!lease || Number(lease.expiresAtMillis) <= this.engine.clock()) continue;
               const otherValue = cbor.loads(Buffer.from(other.record.payload));
-              if (value.repository === otherValue.repository && pathsOverlap(value.allowedFiles, otherValue.allowedFiles)) throw new Error('Another live work claim overlaps these repository paths');
+              if (value.repository === otherValue.repository && pathsOverlap(value.allowedFiles, otherValue.allowedFiles)) throw workError('work_paths_conflict','Another live work claim overlaps these repository paths; wildcard and ambiguous path scopes are checked conservatively');
             }
           }
-          if (action === 'renew') this.peer.renewClaim(SPACE, entryId, minutes * 60000, agent);
+          if (action === 'renew') {
+            const held=this.peer.claims.get(entryId)?.claim;
+            if(!held||Number(held.expiresAtMillis)<=this.engine.clock())throw workError('work_claim_expired','No exact live claim to renew; refresh the board and claim only if the item and file scope are available');
+            if(held.holder!==agent.agentId)throw workError('work_claim_not_holder','Only the exact live claim holder can renew');
+            this.peer.renewClaim(SPACE, entryId, minutes * 60000, agent);
+          }
           const held = action === 'renew' ? entryId : await this.peer.takeEntry(SPACE, TYPES.request, 'worker', minutes * 60000, 0, 700, agent, entryId);
-          if (held !== entryId) throw new Error('Work item is already claimed or unavailable');
+          if (held !== entryId) throw workError('work_claim_conflict','Work item is already claimed or unavailable');
           const claim = this.peer.claims.get(entryId).claim;
           result = { entryId, status: 'claimed', holder: agent.agentId, holderSource: actor, expiresAt: Number(claim.expiresAtMillis) };
         } else {
@@ -238,10 +255,10 @@ export class WorkBoard {
       this.access(binding);
       if (this.peer.states.size > 10000) throw new Error('Work-board record capacity reached');
       this.receipts[key] = { digest, result };
-      const bytes = cbor.dumps({ version: 1, scope: this.scope, receipts: this.receipts, replica: this.peer.exportSnapshot() });
+      const bytes = encodeBoardSnapshot({ version: 1, scope: this.scope, receipts: this.receipts, replica: this.peer.exportSnapshot() });
       if (bytes.length > 32 * 1024 * 1024) throw new Error('Work board exceeds storage limit');
       const temporary = this.path + '.tmp';
-      writeFileSync(temporary, bytes, { mode: 0o600 }); renameSync(temporary, this.path);
+      writeFileSync(temporary, bytes, { mode: 0o600, flush:true }); renameSync(temporary, this.path);
       this.observeActivity();
       return result;
     } catch (error) {

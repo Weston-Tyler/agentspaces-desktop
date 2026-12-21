@@ -1,3 +1,5 @@
+import { scopedEvidence } from './agent-evidence.mjs';
+import { currentDeliveryTarget } from './agent-message.mjs';
 import { validDestination } from './agent-message.mjs';
 import { implicitRoomWake } from "./room-subscriptions.mjs";
 import { REMOTE_HOST } from "./remote-host.mjs";
@@ -16,6 +18,10 @@ export const MAX_DISCUSSION_MESSAGES = 10000;
 const denied = (code, message) => Object.assign(new Error(message), {code});
 const fingerprint = (value) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
+function publicDeliveryMessage(message) {
+  const targets = message.targets?.map(currentDeliveryTarget);
+  return targets?.some((target, index) => target !== message.targets[index]) ? { ...message, targets } : message;
+}
 export class Discussions {
   constructor(engine) {
     this.engine = engine;
@@ -122,7 +128,10 @@ export class Discussions {
     };
   }
   list() {
-    return this.store.data.discussions.map((g) => this.view(g));
+    return this.store.data.discussions.map(group => {
+      const view = this.view(group);
+      return { ...view, messages: view.messages.map(publicDeliveryMessage) };
+    });
   }
   discover({ query = "" } = {}, binding) {
     if (typeof query !== "string" || query.length > 200)
@@ -204,7 +213,7 @@ export class Discussions {
       const reference=messageReference({id},message);
       if(sha256!==undefined&&sha256!==reference.sha256)throw denied('discussion_message_changed','Exact message hash differs; do not substitute another message');
       const {at,author,source,turnId,replyTo,text,deliveryId,synthetic}=message;
-      const result={id:context.id,title:context.title,available:context.available,version:context.version,messages:[{id:message.id,at,author,source,turnId,replyTo,text,deliveryId,synthetic}],reference};
+      const result=scopedEvidence({id:context.id,title:context.title,available:context.available,version:context.version,messages:[{id:message.id,at,author,source,turnId,replyTo,text,deliveryId,synthetic}],reference}, reference);
       if(Buffer.byteLength(JSON.stringify(result))>512*1024)throw denied('discussion_page_record_too_large','Exact message exceeds the read budget');
       return result;
     }
@@ -225,16 +234,16 @@ export class Discussions {
         snapshot = value.snapshot; end = value.before;
       }
     }
-    const pageAt = start => ({
+    const pageAt = start => scopedEvidence({
       ...context,
-      messages: messages.slice(start, end),
+      messages: messages.slice(start, end).map(publicDeliveryMessage),
       page: {
         limit, returned: end - start, totalMessages: context.storage.messageCount,
         snapshotMessageCount: snapshot, startIndex: start, endIndexExclusive: end,
         order: 'oldest-first', direction: 'backward', hasMore: start > 0,
         nextCursor: start > 0 ? Buffer.from(JSON.stringify({v:1,id,snapshot,before:start,anchor:messages[snapshot-1].id})).toString('base64url') : null,
       },
-    });
+    }, {type:'discussion',id,version:context.version});
     let start = Math.max(0, end - limit), result = pageAt(start);
     while (Buffer.byteLength(JSON.stringify(result)) > 512 * 1024) {
       if (end - start <= 1)
@@ -364,6 +373,7 @@ export class Discussions {
       synthetic = false,
       destination,
       nativeSideReply,
+      deliveryClass,
     },
   ) {
     if (g.messages.length >= MAX_DISCUSSION_MESSAGES) throw new Error("Discussion storage capacity reached (10000 messages); history retained. This is not the per-exchange wake limit.");
@@ -380,6 +390,7 @@ export class Discussions {
       replyNotificationVersion: nativeSideReply ? 0 : 1,
       ...(destination ? { destination } : {}),
       ...(nativeSideReply ? { nativeSideReply: true } : {}),
+      ...(deliveryClass ? {deliveryClass} : {}),
       text,
       wire: {
         role: member ? "assistant" : "user",
@@ -535,7 +546,7 @@ export class Discussions {
     this.store.save();
     return this.view(g);
   }
-  contribute({ id, text, nativeTurnId, deliveryId, replyTo = null }, binding, { nativeSideReply = false } = {}) {
+  contribute({ id, text, nativeTurnId, deliveryId, replyTo = null, destination }, binding, { nativeSideReply = false } = {}) {
     this.context(id, binding);
     const g = this.group(id),
       member = g.members.find((m) => m.sessionId === binding.sessionId);
@@ -553,6 +564,7 @@ export class Discussions {
       throw new Error(
         "Invalid bounded contribution or delivery/native turn identifier",
       );
+    if (!validDestination(destination) || nativeSideReply && destination === 'main') throw Error('Use side or main delivery; a side answer cannot start main work');
     if (replyTo && !g.messages.some((m) => m.id === replyTo))
       throw new Error("Unknown reply parent");
     const inputHash = fingerprint({
@@ -561,6 +573,7 @@ export class Discussions {
       replyTo,
       sessionId: member.sessionId,
       ...(nativeSideReply ? { nativeSideReply } : {}),
+      ...(destination ? {destination} : {}),
     });
     const old = g.messages.find((m) => m.deliveryId === deliveryId);
     if (old) {
@@ -578,6 +591,8 @@ export class Discussions {
       deliveryId,
       replyTo,
       nativeSideReply,
+      destination,
+      ...(destination === 'main' ? {deliveryClass:'work-request'} : {}),
     });
     m.inputHash = inputHash;
     this.store.save();

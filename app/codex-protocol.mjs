@@ -1,15 +1,21 @@
-import { REMOTE_HOST, SSH_ALIAS } from "./remote-host.mjs";
+import {nativePathPrelude} from './native-execution.mjs';
+import { REMOTE_HOST, SSH_ALIAS, executesHere, sshAliasForHost } from "./remote-host.mjs";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve, basename } from "node:path";
 import { createHash } from "node:crypto";
+import { runningCodexExecutable } from "./codex-running-executable.mjs";
 const names = ["ThreadReadParams", "ThreadReadResponse", "ThreadListParams", "ThreadListResponse", "ThreadQueueAddParams", "ThreadQueueAddResponse", "ThreadQueueListParams", "ThreadQueueListResponse", "ThreadQueueDeleteParams", "ThreadQueueDeleteResponse", "ThreadTurnsListParams", "ThreadTurnsListResponse", "ThreadResumeParams", "ThreadResumeResponse"];
 const steeringNames=["TurnSteerParams","TurnSteerResponse"];
 const sideNames=["ThreadForkParams","ThreadForkResponse","TurnStartParams","TurnStartResponse","ThreadUnsubscribeParams","ListMcpServerStatusParams","ListMcpServerStatusResponse","ConfigReadParams","ConfigReadResponse"];
 const optionalNames=[...steeringNames,...sideNames];
 function sideContract(schemas){
  try{
+  requestFields(schemas.ThreadReadParams,['threadId','includeTurns']);
+  checkType(schemas.ThreadReadParams,'threadId','string');
+  checkType(schemas.ThreadReadResponse,'thread.id','string');
+  checkType(schemas.ThreadReadResponse,'thread.cwd','string');
   const [fork, response, start, started, close, inventory, inventoryResponse, config, configResponse] = sideNames.map(name=>schemas[name]);
   requestFields(fork,['threadId','cwd','ephemeral','excludeTurns','sandbox','approvalPolicy','config','developerInstructions']);
   checkType(fork,'threadId','string');
@@ -78,9 +84,10 @@ function checkType(root, path, type, { required = true, nullable = false, enums,
 function requestFields(root, allowed) {
   for (const node of variants(root, root)) if ((node.required ?? []).some(field => !allowed.includes(field))) throw fail("unknown_request_requirement");
 }
-function verify(schemas) {
+function verify(schemas, { loadedOnly = false } = {}) {
   if (Buffer.byteLength(JSON.stringify(schemas)) > MAX) throw fail("protocol_probe_unavailable");
-  for (const name of names) if (!schemas[name] || typeof schemas[name] !== "object") throw fail("missing_schema");
+  const requiredSchemas = loadedOnly ? names.filter(name=>!/^Thread(?:List|Resume)/.test(name)) : names;
+  for (const name of requiredSchemas) if (!schemas[name] || typeof schemas[name] !== "object") throw fail("missing_schema");
   const checks = [];
   const typed = (name, path, type, options) => { checkType(schemas[name], path, type, options); checks.push({ name, path, type, options: options ?? {} }); };
   const optional = { required: false, nullable: true };
@@ -89,12 +96,14 @@ function verify(schemas) {
     ThreadQueueAddParams: ["threadId", "clientUserMessageId", "input"], ThreadQueueListParams: ["threadId", "cursor", "limit"],
     ThreadQueueDeleteParams: ["threadId", "queuedSubmissionId"], ThreadTurnsListParams: ["threadId", "limit", "itemsView"], ThreadResumeParams: ["threadId"],
   };
-  for (const [name, fields] of Object.entries(requests)) requestFields(schemas[name], fields);
-  for (const name of ["ThreadReadParams", "ThreadQueueAddParams", "ThreadQueueListParams", "ThreadQueueDeleteParams", "ThreadTurnsListParams", "ThreadResumeParams"]) typed(name, "threadId", "string");
+  for (const [name, fields] of Object.entries(requests)) if(requiredSchemas.includes(name)) requestFields(schemas[name], fields);
+  for (const name of ["ThreadReadParams", "ThreadQueueAddParams", "ThreadQueueListParams", "ThreadQueueDeleteParams", "ThreadTurnsListParams", "ThreadResumeParams"]) if(requiredSchemas.includes(name))typed(name, "threadId", "string");
   typed("ThreadReadParams", "includeTurns", "boolean", { required: false });
+  if(!loadedOnly){
   for (const [path, type] of [["archived", "boolean"], ["cursor", "string"], ["limit", "integer"], ["sourceKinds", "array"]]) typed("ThreadListParams", path, type, optional);
   typed("ThreadListParams", "cwd", "string", { ...optional, alternatives: ["array"] });
   typed("ThreadListParams", "sourceKinds.[]", "string", { required: false, enums: ["cli", "vscode", "exec", "appServer", "subAgent", "subAgentReview", "subAgentCompact", "subAgentThreadSpawn", "subAgentOther", "unknown"] });
+  }
   for (const name of ["ThreadQueueListParams", "ThreadTurnsListParams"]) typed(name, "limit", "integer", optional);
   typed("ThreadQueueListParams", "cursor", "string", optional);
   typed("ThreadTurnsListParams", "itemsView", "string", { ...optional, enums: ["full", "summary"] });
@@ -115,11 +124,12 @@ function verify(schemas) {
   typed("ThreadTurnsListResponse", "data.[].items.[].@userMessage.content", "array");
   typed("ThreadTurnsListResponse", "data.[].items.[].@userMessage.content.[].@text.text", "string");
   typed("ThreadTurnsListResponse", "data.[].items.[].@agentMessage.text", "string");
-  for (const name of ["ThreadReadResponse", "ThreadResumeResponse"]) {
+  for (const name of (loadedOnly ? ["ThreadReadResponse"] : ["ThreadReadResponse", "ThreadResumeResponse"])) {
     typed(name, "thread", "object"); typed(name, "thread.id", "string"); typed(name, "thread.cwd", "string");
     typed(name, "thread.status", "object");
     typed(name, "thread.status.@idle.type", "string", { enums: ["idle"] }); typed(name, "thread.status.@notLoaded.type", "string", { enums: ["notLoaded"] });
   }
+  if(loadedOnly)return true;
   typed("ThreadListResponse", "data", "array"); typed("ThreadListResponse", "data.[].id", "string"); typed("ThreadListResponse", "data.[].cwd", "string");
   typed("ThreadListResponse", "data.[].updatedAt", "integer"); typed("ThreadListResponse", "data.[].cliVersion", "string");
   typed("ThreadResumeResponse", "cwd", "string");
@@ -172,38 +182,72 @@ function run(spawnProcess, command, args, input = "", capture = false) {
     } catch { finish(true); }
   });
 }
+async function collectRunning({ host, version, spawnProcess }) {
+  const script = nativePathPrelude + `
+    import * as fs from 'node:fs';
+    import * as path from 'node:path';
+    import { execFileSync } from 'node:child_process';
+    import { tmpdir } from 'node:os';
+    const resolveExecutable = ${runningCodexExecutable.toString()};
+    const target = resolveExecutable(${JSON.stringify(version)}, {
+      platform:process.platform,uid:process.getuid?.(),fs,path,execFileSync,
+    });
+    const root=fs.mkdtempSync(path.join(tmpdir(),'agentspaces-protocol-'));
+    try {
+      execFileSync(target.binary,['app-server','generate-json-schema','--experimental','--out',root],
+        {timeout:10000,stdio:'ignore',windowsHide:true});
+      target.recheck();
+      const schemas={};
+      for (const name of ${JSON.stringify([...names,...optionalNames])}) {
+        const file=path.join(root,'v2',name+'.json');
+        if (!fs.existsSync(file)) continue;
+        if (fs.statSync(file).size>${MAX}) throw Error('oversized schema');
+        schemas[name]=JSON.parse(fs.readFileSync(file,'utf8'));
+      }
+      const text=JSON.stringify(schemas);
+      if (Buffer.byteLength(text)>${MAX}) throw Error('oversized schemas');
+      process.stdout.write(text);
+    } finally { fs.rmSync(root,{recursive:true,force:true}); }`;
+  const local = executesHere(host);
+  return JSON.parse(await run(spawnProcess,local?process.execPath:'ssh',
+    local?['--input-type=module','-']:[sshAliasForHost(host),'node --input-type=module -'],script,true));
+}
 async function collect({ host, spawnProcess }) {
-  if (host === REMOTE_HOST) {
-    const script = "import{spawn}from'node:child_process';import{mkdtemp,readFile,rm}from'node:fs/promises';import{tmpdir}from'node:os';import{join,resolve,dirname,basename}from'node:path';const root=await mkdtemp(join(tmpdir(),'agentspaces-protocol-'));try{await new Promise((yes,no)=>{const c=spawn('codex',['app-server','generate-json-schema','--experimental','--out',root],{stdio:['ignore','ignore','ignore']});const t=setTimeout(()=>{c.kill();no(new Error())},18000);c.on('error',()=>{clearTimeout(t);no(new Error())});c.on('close',n=>{clearTimeout(t);n===0?yes():no(new Error())})});const names=" + JSON.stringify([...names,...optionalNames]) + ";const schemas={};for(const n of names){try{schemas[n]=JSON.parse(await readFile(join(root,'v2',n+'.json'),'utf8'))}catch{if(!"+JSON.stringify(optionalNames)+".includes(n))throw new Error()}};const text=JSON.stringify(schemas);if(Buffer.byteLength(text)>2097152)throw new Error();process.stdout.write(text)}finally{if(dirname(resolve(root))!==resolve(tmpdir())||!/^agentspaces-protocol-[A-Za-z0-9_-]+$/.test(basename(root)))throw new Error();await rm(root,{recursive:true,force:true})}";
-    try { return JSON.parse(await run(spawnProcess, "ssh", [SSH_ALIAS, "node --input-type=module -"], script, true)); } catch { throw fail("protocol_probe_unavailable"); }
+  if (!executesHere(host)) {
+    const script = nativePathPrelude + "import{spawn}from'node:child_process';import{mkdtemp,readFile,rm}from'node:fs/promises';import{tmpdir}from'node:os';import{join,resolve,dirname,basename}from'node:path';const root=await mkdtemp(join(tmpdir(),'agentspaces-protocol-'));try{await new Promise((yes,no)=>{const c=spawn('codex',['app-server','generate-json-schema','--experimental','--out',root],{stdio:['ignore','ignore','ignore']});const t=setTimeout(()=>{c.kill();no(new Error())},18000);c.on('error',()=>{clearTimeout(t);no(new Error())});c.on('close',n=>{clearTimeout(t);n===0?yes():no(new Error())})});const names=" + JSON.stringify([...names,...optionalNames]) + ";const schemas={};for(const n of names){try{schemas[n]=JSON.parse(await readFile(join(root,'v2',n+'.json'),'utf8'))}catch{if(!"+JSON.stringify([...optionalNames,...names.filter(n=>/^Thread(?:List|Resume)/.test(n))])+".includes(n))throw new Error()}};const text=JSON.stringify(schemas);if(Buffer.byteLength(text)>2097152)throw new Error();process.stdout.write(text)}finally{if(dirname(resolve(root))!==resolve(tmpdir())||!/^agentspaces-protocol-[A-Za-z0-9_-]+$/.test(basename(root)))throw new Error();await rm(root,{recursive:true,force:true})}";
+    try { return JSON.parse(await run(spawnProcess, "ssh", [sshAliasForHost(host), "node --input-type=module -"], script, true)); } catch { throw fail("protocol_probe_unavailable"); }
   }
   const folder = await mkdtemp(join(tmpdir(), "agentspaces-protocol-"));
   try {
     await run(spawnProcess, "codex", ["app-server", "generate-json-schema", "--experimental", "--out", folder]);
     const schemas = {};
-    for (const name of [...names,...optionalNames]) { try{const text = await readFile(join(folder, "v2", name + ".json"), "utf8"); if (Buffer.byteLength(text) > MAX) throw fail("protocol_probe_unavailable"); schemas[name] = JSON.parse(text);}catch(error){if(!optionalNames.includes(name))throw error;} }
+    for (const name of [...names,...optionalNames]) { try{const text = await readFile(join(folder, "v2", name + ".json"), "utf8"); if (Buffer.byteLength(text) > MAX) throw fail("protocol_probe_unavailable"); schemas[name] = JSON.parse(text);}catch(error){if(!optionalNames.includes(name)&&!/^Thread(?:List|Resume)/.test(name))throw error;} }
     return schemas;
   } catch { throw fail("protocol_probe_unavailable"); }
   finally { await cleanup(folder); }
 }
-export async function checkCodexProtocol(host, { version, spawnProcess = spawn, collectSchemas = collect } = {}) {
+export async function checkCodexProtocol(host, { version, spawnProcess = spawn, collectSchemas, runningDaemon = false } = {}) {
   const safeVersion = typeof version === "string" && /^[A-Za-z0-9. +_-]{1,100}$/.test(version) ? version : null;
   if (!["local", REMOTE_HOST].includes(host) || !safeVersion) return { compatible: false, status: "protocol-probe-unavailable", version: safeVersion, reason: "protocol_probe_unavailable", contractHash: null, checkedAt: new Date().toISOString() };
-  const key = host + "\0" + safeVersion, old = cache.get(key);
-  if (old && old.expiresAt > Date.now()) return { ...old.verdict };
+  const key = host + "\0" + (runningDaemon?'daemon':'cli') + "\0" + safeVersion, old = cache.get(key);
+  if (!runningDaemon && old && old.expiresAt > Date.now()) return { ...old.verdict };
   if (pending.has(key)) return pending.get(key);
   const operation = (async () => {
-    let verdict;
+    let verdict, partial;
     try {
-      const schemas = await collectSchemas({ host, version: safeVersion, spawnProcess });
+      const schemas = await (collectSchemas ?? (runningDaemon?collectRunning:collect))({ host, version: safeVersion, spawnProcess });
+      if(Buffer.byteLength(JSON.stringify(schemas))>MAX)throw fail('protocol_probe_unavailable');
+      let loadedQueue=false;
+      try{loadedQueue=verify(schemas,{loadedOnly:true});}catch{/* Features can fail independently. */}
+      partial={loadedQueue,steering:steeringContract(schemas),sideChat:sideContract(schemas)};
       const contractHash = verify(schemas);
-      verdict = { compatible: true, status: "protocol-compatible", version: safeVersion, reason: "contract_subset_verified", contractHash, steering:steeringContract(schemas), sideChat:sideContract(schemas), checkedAt: new Date().toISOString() };
+      verdict = { compatible: true, status: "protocol-compatible", version: safeVersion, reason: "contract_subset_verified", contractHash, ...partial, checkedAt: new Date().toISOString() };
     } catch (error) {
       const reason = ["missing_schema", "required_field_changed", "type_changed", "unknown_request_requirement", "method_contract_changed"].includes(error.reason) ? error.reason : "protocol_probe_unavailable";
-      verdict = { compatible: false, status: reason === "protocol_probe_unavailable" ? "protocol-probe-unavailable" : "protocol-incompatible", version: safeVersion, reason, contractHash: null, checkedAt: new Date().toISOString() };
+      verdict = { compatible: false, status: reason === "protocol_probe_unavailable" ? "protocol-probe-unavailable" : "protocol-incompatible", version: safeVersion, reason, contractHash: null, ...partial, checkedAt: new Date().toISOString() };
     }
-    cache.delete(key); cache.set(key, { verdict, expiresAt: Date.now() + (verdict.compatible ? 600000 : 30000) });
-    while (cache.size > 16) cache.delete(cache.keys().next().value);
+    if (!runningDaemon) { cache.delete(key); cache.set(key, { verdict, expiresAt: Date.now() + (verdict.compatible ? 600000 : 30000) });
+    while (cache.size > 16) cache.delete(cache.keys().next().value); }
     return { ...verdict };
   })();
   pending.set(key, operation);

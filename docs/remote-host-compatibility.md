@@ -1,6 +1,8 @@
 # Retaining a configured remote host across upgrades
 
-AgentSpaces supports this device and one configured SSH host. A host's **identity**
+Native routing supports this device and one configured SSH host. [Read-only app inventory](provider-inventory.md) supports up to 16 additional computers without adding native delivery routes.
+
+A host's **identity**
 is part of saved source IDs, room membership, grants, registration bindings and
 native delivery receipts. The **SSH alias** selects an existing SSH configuration
 entry. They can differ. Neither setting creates SSH credentials or connects an

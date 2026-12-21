@@ -5,14 +5,16 @@ import { pathToFileURL } from "node:url";
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const fail = (code, details) => Object.assign(new Error(code), { code, ...(details ? { details } : {}) });
+const publicMachineErrors=new Set(['machine_configuration_required','machine_unavailable','machine_host_mismatch','machine_request_conflict','machine_request_unavailable','machine_waiting','machine_busy','machine_reconciliation_required']);
+const publicWorkErrors=new Set(['work_board_busy', 'work_item_unavailable', 'work_item_completed', 'work_item_expired', 'work_paths_conflict', 'work_claim_expired', 'work_claim_not_holder', 'work_claim_conflict']);
 const publicPageErrors = new Set(["discussion_page_invalid", "discussion_cursor_invalid", "discussion_cursor_stale", "discussion_page_record_too_large", "discussion_message_unavailable", "discussion_message_changed"]);
-const COMMAND_OPTIONS = { "workstream-brief":["entry-id"], "fabric-observations": ["query", "limit"], "provider-status": [], "availability-report": [], "handoff-preview": [], "handoff-request": [], "ensure-connection": [], "job-request": [], jobs: [], subscriptions: ["discussion"], subscribe: [], digest: [], continuations: [], lanes: [], artifacts: [], "artifact-read": [], "artifact-drop": [], decisions: [], "decision-change": [], "verify-approval": [], machines: [], "machine-change": [], board: ["entry-id"], "board-change": [], info: [], capabilities: [], discover: ["query"], joinable: ["query"], join: ["discussion"], invite: ["discussion", "source-id"], create: [], "new-thread": [], message: [], broadcast: [], read: ["discussion", "message", "sha256", "limit", "cursor"], work: ["query"], finding: ["source-id"], contribute: ["discussion", "turn", "delivery", "reply-to"] };
+const COMMAND_OPTIONS = { "workstream-brief":["entry-id"], "fabric-observations": ["query", "limit"], "provider-status": [], "availability-report": [], "handoff-preview": [], "handoff-request": [], "ensure-connection": [], "job-request": [], jobs: [], subscriptions: ["discussion"], subscribe: [], digest: [], continuations: [], lanes: ["query","provider","host","limit","cursor"], artifacts: [], "artifact-read": [], "artifact-drop": [], decisions: [], "decision-change": [], "verify-approval": [], machines: [], "machine-change": [], board: ["entry-id"], "board-change": [], info: [], capabilities: [], discover: ["query"], joinable: ["query"], join: ["discussion"], invite: ["discussion", "source-id"], create: [], "new-thread": [], message: [], broadcast: [], read: ["discussion", "message", "sha256", "limit", "cursor"], work: ["query"], finding: ["source-id"], contribute: ["discussion", "turn", "delivery", "reply-to", "destination"] };
 const COMMANDS = Object.keys(COMMAND_OPTIONS);
 const string = (maxLength, extra = {}) => ({ type: "string", minLength: 1, maxLength, ...extra });
 const uuid = { type: "string", pattern: UUID.source.replaceAll("a-f", "a-fA-F") };
 const delivery = string(100, { minLength: 8, pattern: "^[a-zA-Z0-9-]{8,100}$" });
 const objectSchema = (properties, required, extra = {}) => ({ type: "object", properties, required, additionalProperties: false, ...extra });
-const MESSAGE_PROPERTIES = { text: string(8000, { pattern: "\\S" }), nativeTurnId: string(200), deliveryId: delivery };
+const MESSAGE_PROPERTIES = { destination:{type:'string',enum:['side','main']}, text: string(8000, { pattern: "\\S" }), nativeTurnId: string(200), deliveryId: delivery };
 const handoffFields = {workEntryId:string(100),workHash:string(64,{minLength:64,pattern:"^[a-f0-9]{64}$"}),worktreeId:string(100),targetSessionId:string(300)};
 const STDIN_SCHEMAS = {
   "job-request": objectSchema({deliveryId:delivery,provider:{enum:['codex','claude']},host:{enum:['local']},cwd:string(4096),workEntryId:string(100),discussionId:uuid,messageId:uuid,briefText:string(8000),budget:objectSchema({observationMs:{type:'integer',minimum:1000,maximum:900000},maxTurns:{type:'integer',minimum:1,maximum:100},maxCostUsd:{type:'number',exclusiveMinimum:0,maximum:50}},['observationMs','maxTurns','maxCostUsd'])},['deliveryId','provider','cwd','workEntryId','briefText','budget']),
@@ -24,8 +26,8 @@ const STDIN_SCHEMAS = {
   "handoff-request": objectSchema({...handoffFields,proposalHash:string(64,{minLength:64,pattern:"^[a-f0-9]{64}$"}),deliveryId:delivery},[...Object.keys(handoffFields),"proposalHash","deliveryId"]),
   subscribe: objectSchema({id:uuid,mode:{enum:["wake","digest","off"]},topics:{type:"array",minItems:0,maxItems:12,items:string(80)},workEntryId:string(100)},["id","mode","topics"]),
   digest: objectSchema({since:string(40),query:string(200,{minLength:0}),limit:{type:"integer",minimum:1,maximum:200},discussionId:uuid},[]),
-  message: objectSchema({ ...MESSAGE_PROPERTIES, sessionId: string(300), nativeThreadId: uuid, host: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$" }, provider: { enum: ["codex", "claude", "grok"] }, title: string(80, { pattern: "\\S" }) }, Object.keys(MESSAGE_PROPERTIES), { oneOf: [{ required: ["sessionId"] }, { required: ["nativeThreadId"] }] }),
-  broadcast: objectSchema({ ...MESSAGE_PROPERTIES, query: string(500, { minLength: 0 }), activeWithinDays: { type: "integer", minimum: 1, maximum: 3650 }, sessionIds: { type: "array", minItems: 1, maxItems: 200, items: string(300) }, nativeThreadIds: { type: "array", minItems: 1, maxItems: 200, items: uuid }, discussionId: uuid }, Object.keys(MESSAGE_PROPERTIES)),
+  message: objectSchema({ ...MESSAGE_PROPERTIES, sessionId: string(300), nativeThreadId: uuid, host: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$" }, provider: { enum: ["codex", "claude", "grok"] }, title: string(80, { pattern: "\\S" }) }, ['text','nativeTurnId','deliveryId'], { oneOf: [{ required: ["sessionId"] }, { required: ["nativeThreadId"] }] }),
+  broadcast: objectSchema({ ...MESSAGE_PROPERTIES, query: string(500, { minLength: 0 }), activeWithinDays: { type: "integer", minimum: 1, maximum: 3650 }, sessionIds: { type: "array", minItems: 1, maxItems: 200, items: string(300) }, nativeThreadIds: { type: "array", minItems: 1, maxItems: 200, items: uuid }, discussionId: uuid }, ['text','nativeTurnId','deliveryId']),
   "verify-approval": objectSchema({ entryId: string(100), requestHash: string(64, { minLength: 64, pattern: "^[a-f0-9]{64}$" }), receiptId: string(100) }, ["entryId", "requestHash", "receiptId"]),
 };
 function helpFor(command) {
@@ -38,6 +40,7 @@ function helpFor(command) {
   if (command === "continuations") notes.push("Read explicit pending steps, standing grant status and native idle observations. No force-resume, cancellation or model polling; only owner-enabled scoped wakes may execute.");
   if (["provider-status","availability-report","handoff-preview","handoff-request"].includes(command)) notes.push("Observed metrics and reported availability are not provider quota/billing. Preview/request handoff preserves the existing claim and starts no native work; owner decision and native approvals remain required.");
   if (["subscribe","subscriptions","digest"].includes(command)) notes.push("Delivery preferences do not authorize work. Explicit mentions remain honored; plain replies stay quiet. Digests are bounded persisted evidence; since is inclusive ISO time and discussionId filters only messages.");
+  if (["message","broadcast","contribute"].includes(command)) notes.push("Side delivery is the default and side answers are read-only. Explicit destination main requests queued input to the original work thread, under native permissions. No turn is cancelled. Room posting, native acknowledgement, an answer and work actually starting are separate. Unsupported side routes stay room-only; use a new delivery ID for a deliberate main request.");
   if (command === "board-change") notes.push("Provide a work mutation as JSON on stdin. Create optionally accepts workflow research-build-review. After completing a stage, send action handoff with the completed entryId and a stable deliveryId. Read its evidence with board --entry-id ID.");
   if (command === "read") notes.push("Use --message UUID with optional --sha256 HASH to read one exact message; do not combine with --limit/--cursor. Reuse matching content already in current context. Returns the latest 50 messages by default (limit 1–100), bounded to 512 KiB. Pass result.page.nextCursor as --cursor for older pages. Each page is chronological; prepend older pages. Cursors freeze the message-count snapshot; start without a cursor to see new arrivals. Grants are rechecked; no history is deleted.");
   if (command === "verify-approval") notes.push("Verifies the exact receipt against current expiry, revocation and authenticated target source; records an audit receipt. Native owner delegation and client permissions remain authoritative.");
@@ -73,7 +76,7 @@ function argumentsOf(args) {
     const value = args[i];
     if (value === "--help" || value === "-h") { help = true; continue; }
     if (COMMANDS.includes(value) && !command) { command = value; continue; }
-    if (!/^--(config|source|query|discussion|message|sha256|source-id|entry-id|turn|delivery|reply-to|limit|cursor)$/.test(value) || i + 1 >= args.length || args[i + 1].startsWith("--")) throw fail("invalid_arguments");
+    if (!/^--(config|source|query|discussion|message|sha256|source-id|entry-id|turn|delivery|reply-to|limit|cursor|provider|host)$/.test(value) || i + 1 >= args.length || args[i + 1].startsWith("--")) throw fail("invalid_arguments");
     const key = value.slice(2);
     if (key in options) throw fail("duplicate_argument");
     options[key] = args[++i];
@@ -157,7 +160,7 @@ export async function runParticipantCli(args, { input, requestImpl = request, re
     if(!options['entry-id']||options['entry-id'].length>100)throw fail('exact_work_entry_required',{help:'workstream-brief --entry-id ID'});
     path='/api/coordinator/workstream';body={entryId:options['entry-id']};
   }
-  else if (command === 'lanes') { path = '/api/lanes/list'; body = {limit:200}; }
+  else if (command === 'lanes') { path = '/api/lanes/list'; body = {limit:options.limit===undefined?200:Number(options.limit),...(options.query!==undefined?{query:options.query}:{}),...(options.provider!==undefined?{provider:options.provider}:{}),...(options.host!==undefined?{host:options.host}:{}),...(options.cursor!==undefined?{cursor:options.cursor}:{})}; }
   else if (['artifacts','artifact-read','artifact-drop'].includes(command)) { path = command === 'artifact-drop' ? '/api/artifacts/create' : '/api/artifacts/list'; body = validateStdin(command, await inputJson(input), 'bounded_artifact_request_required'); }
   else if (command === 'capabilities') { path = '/api/agent/capabilities'; body = {}; }
   else if (command === 'fabric-observations') {
@@ -231,7 +234,7 @@ export async function runParticipantCli(args, { input, requestImpl = request, re
     }
     if (command === "contribute") {
       if (!options.turn || options.turn.length > 200 || !/^[a-zA-Z0-9-]{8,100}$/.test(options.delivery ?? "") || (options["reply-to"] && !UUID.test(options["reply-to"]))) throw fail("stable_contribution_identifiers_required");
-      body = { ...body, text: await inputText(input), nativeTurnId: options.turn, deliveryId: options.delivery, ...(options["reply-to"] ? { replyTo: options["reply-to"] } : {}) };
+      body = { ...body, text: await inputText(input), nativeTurnId: options.turn, deliveryId: options.delivery, ...(options.destination ? {destination:options.destination} : {}), ...(options["reply-to"] ? { replyTo: options["reply-to"] } : {}) };
     }
   }
   let response; try { response = await requestImpl({ address: config.address, authority: config.authority, token: config.token, path, body, ...(requestTimeoutMs === undefined ? {} : {requestTimeoutMs}) }); } catch (error) { throw transportError(error); }
@@ -241,7 +244,7 @@ export async function runParticipantCli(args, { input, requestImpl = request, re
       const raw = typeof response.body === "string" ? response.body : JSON.stringify(response.body);
       if (Buffer.byteLength(raw) <= 1048576) code = JSON.parse(raw).code;
     } catch {}
-    throw fail(publicPageErrors.has(code) ? code : response.statusCode === 401 || response.statusCode === 403 ? "scoped_access_denied" : "scoped_request_refused");
+    throw fail(publicPageErrors.has(code) || [400,409].includes(response.statusCode)&&(path==='/api/work-board/change'&&publicWorkErrors.has(code)||path==='/api/machines/change'&&publicMachineErrors.has(code)) ? code : response.statusCode === 401 || response.statusCode === 403 ? "scoped_access_denied" : "scoped_request_refused");
   }
   let result;
   try { const raw = typeof response.body === "string" ? response.body : JSON.stringify(response.body); if (Buffer.byteLength(raw) > 1048576) throw new Error(); result = JSON.parse(raw.replaceAll(config.token, "[redacted]")); } catch { throw fail("invalid_scoped_response"); }

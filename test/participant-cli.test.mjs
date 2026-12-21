@@ -160,11 +160,13 @@ test('decision and machine CLI commands keep source binding and route bounded JS
 });
 
 test('Linux machine runner uses exact participant identity and SSH bridge authority end to end',{skip:process.platform!=='linux'},async t=>{
- let lock;
- const f=await setup(t,r=>({status:200,body:r.body.action==='machine_request'?{entryId:'synthetic-request'}:r.body.action==='machine_acquire'?{entryId:'synthetic-request',status:'reserved',host:'remote',lockPaths:[lock],gateCommand:[],minutes:1,deadline:Date.now()+5000}:{status:'released'}}));
- lock=join(f.root,'machine.lock');
- await promisify(execFile)('python3',[resolveRunner(),'--config',f.path,'--source',SOURCE,'--machine','synthetic-machine','--title','Synthetic smoke','--minutes','1','--','python3','-c','pass'],{timeout:12000});
- assert.deepEqual(f.requests.map(r=>r.body.action),['machine_request','machine_acquire','machine_release']);
+ let admission;
+ const f=await setup(t,r=>({status:200,body:r.body.action==='machine_request'?{entryId:'synthetic-request'}:r.body.action==='machine_acquire'?admission:r.body.action==='machine_release'?{status:'released'}:{requests:[{entryId:'synthetic-request',state:'reserved',admission}]}}));
+ admission={entryId:'synthetic-request',actor:SOURCE,slotIds:['slot'],status:'reserved',host:'remote',lockPaths:[join(f.root,'machine.lock')],gateCommand:[],minutes:1,deadline:Date.now()+5000};
+ await promisify(execFile)('python3',[resolveRunner(),'--config',f.path,'--source',SOURCE,'--machine','synthetic-machine','--title','Synthetic smoke','--minutes','1','--','python3','-c','pass'],{timeout:12000,env:{...process.env,HOME:f.root}});
+ assert.deepEqual(f.requests.map(r=>r.body.action),['machine_request','machine_acquire',undefined,'machine_release']);
+ assert.equal(f.requests[2].path,'/api/machines/list');
+ assert.deepEqual(f.requests[2].body,{entryId:'synthetic-request'});
  assert(f.requests.every(r=>r.host==='127.0.0.1:43127'&&r.auth==='Bearer '+TOKEN));
 });
 function resolveRunner(){return new URL('../scripts/machine-run.py',import.meta.url).pathname;}
@@ -288,6 +290,27 @@ test('Room read forwards bounded pagination without fetching extra pages automat
   const help=await runParticipantCli(['read','--help']);
   assert(help.options.includes('cursor'));assert(help.options.includes('limit'));
   assert.match(help.notes.join(' '),/nextCursor/);
+});
+test('lane CLI forwards search and cursor without reading the entire catalog',async t=>{
+ const f=await setup(t);await runParticipantCli(f.args('lanes','--query','sensor trust','--provider','codex','--host','remote','--limit','20','--cursor','opaque-next-page'));
+ assert.equal(f.requests[0].path,'/api/lanes/list');assert.deepEqual(f.requests[0].body,{query:'sensor trust',provider:'codex',host:'remote',limit:20,cursor:'opaque-next-page'});
+});
+
+test('work-board CLI returns typed ownership failures and still masks unknown diagnostics',async t=>{
+ let code='work_paths_conflict',status=400;const f=await setup(t,()=>({status,body:{code,error:'private internal detail'}}));
+ const body=JSON.stringify({action:'claim',entryId:GROUP,deliveryId:'work-error-cli-0001'});
+ await assert.rejects(runParticipantCli(f.args('board-change'),{input:body}),{code:'work_paths_conflict'});
+ code='work_claim_expired';await assert.rejects(runParticipantCli(f.args('board-change'),{input:body}),{code:'work_claim_expired'});
+ status=401;await assert.rejects(runParticipantCli(f.args('board-change'),{input:body}),{code:'scoped_access_denied'});status=400;
+ code='private_secret';await assert.rejects(runParticipantCli(f.args('board-change'),{input:body}),{code:'scoped_request_refused'});
+});
+
+test('machine CLI distinguishes missing setup from access denial',async t=>{
+ let status=400,code='machine_configuration_required';const f=await setup(t,()=>({status,body:{code,error:'private host details'}}));
+ const input=JSON.stringify({action:'machine_request',machineId:'example-host',title:'Check',deliveryId:'machine-cli-0001'});
+ await assert.rejects(runParticipantCli(f.args('machine-change'),{input}),{code});
+ status=403;await assert.rejects(runParticipantCli(f.args('machine-change'),{input}),{code:'scoped_access_denied'});status=400;
+ code='private_unknown';await assert.rejects(runParticipantCli(f.args('machine-change'),{input}),{code:'scoped_request_refused'});
 });
 
 test('workstream brief uses the issued source, exact entry and a read-only route',async t=>{

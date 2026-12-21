@@ -129,7 +129,15 @@ test("Undiscovered native agent self-registers, discovers peers, joins and creat
   assert.equal(created.policy.agentInitiation, true); assert.equal(created.policy.selfRegistration, true);
   assert.equal((await call("create_group_discussion", args)).id, created.id);
   const broadcastArgs = { discussionId: created.id, text: '@all Please report your evidence.', nativeTurnId: 'synthetic-broadcast-turn', deliveryId: 'fixture-broadcast-http-0001' };
+  const allowDispatch = f.engine.dispatchAllowed;
+  f.engine.dispatchAllowed = () => false;
   const broadcast = await call('message_agents', broadcastArgs);
+  assert.equal(broadcast.routingPending, true);
+  assert.equal(broadcast.batches[0].posting.notificationStatus, 'delivery-pending');
+  const persisted = Object.values(new Store(f.root).data.agentBroadcastReceipts).find(receipt => receipt.deliveryId === broadcastArgs.deliveryId);
+  assert.equal(persisted.state, 'posted');
+  assert.equal(persisted.nextRouteBatch, 0);
+  assert.equal(persisted.batches[0].messageId, broadcast.batches[0].messageId);
   assert.deepEqual(broadcast.selectedSourceIds, [f.source.id]);
   assert.equal(broadcast.batches[0].discussionId, created.id);
   const repeated = await call('message_agents', broadcastArgs);
@@ -138,6 +146,14 @@ test("Undiscovered native agent self-registers, discovers peers, joins and creat
   assert.equal(saved.messages.length, 1);
   assert.equal(saved.messages[0].source.sessionId, registered.sessionId);
   assert.deepEqual(saved.messages[0].targets.map(target => target.sessionId), [f.source.id]);
+  assert.equal(saved.messages[0].targets[0].routingAttempted, undefined);
+  f.engine.dispatchAllowed = allowDispatch;
+  const deadline = Date.now() + 1000;
+  while (!saved.messages[0].targets[0].routingAttempted && Date.now() < deadline)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(saved.messages[0].targets[0].routingAttempted, true);
+  assert.equal((await call('message_agents', broadcastArgs)).routingPending, false);
+  assert.equal(saved.messages.length, 1);
   const literal = await call('contribute_to_discussion', { id: created.id, text: '@all Please update the shared table.', nativeTurnId: 'synthetic-literal-turn', deliveryId: 'fixture-literal-http-0001' });
   assert.deepEqual(literal.selectedSourceIds, [f.source.id]);
   assert.equal(saved.messages.length, 2);

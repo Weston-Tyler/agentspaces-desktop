@@ -4,13 +4,23 @@ const { join } = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 module.exports = async context => {
-  const resources = join(context.appOutDir, "resources"), app = join(resources, "app");
+  const resources = context.electronPlatformName === "darwin"
+    ? join(context.appOutDir, "AgentSpaces Desktop.app", "Contents", "Resources")
+    : join(context.appOutDir, "resources");
+  const app = join(resources, "app");
+  const publicPolicy = context.packager?.config?.extraResources?.find?.(row => row?.to === "update-policy.json");
+  const packagedPolicy = join(resources, "update-policy.json");
+  if (publicPolicy && !readFileSync(publicPolicy.from).equals(readFileSync(packagedPolicy)))
+    throw new Error("Packaged update policy differs from signed release input");
+  if (!publicPolicy && existsSync(packagedPolicy)) throw new Error("Unexpected update policy in preview build");
   const runtime = join(resources, "runtime"), binary = join(runtime, process.platform === "win32" ? "node.exe" : "node");
   assertRuntimeContents(runtime, context.electronPlatformName);
   const manifest = JSON.parse(readFileSync(join(runtime, "build-manifest.json"), "utf8"));
   if (manifest.platform !== context.electronPlatformName || manifest.architecture !== process.arch)
     throw new Error("Bundled worker runtime does not match the package target");
   if (!manifest.sourceFiles?.["scripts/machine-run.py"]) throw new Error("Application source manifest must include the machine runner");
+  for (const name of ["scripts/business-agent.mjs", "scripts/pair-review-client.mjs", "scripts/antigravity-mcp.mjs"])
+    if (!manifest.sourceFiles?.[name]) throw new Error("Application source manifest must include review client script " + name);
   if (!manifest.sourceFiles?.["app/desktop.mjs"] || createHash("sha256").update(JSON.stringify(manifest.sourceFiles)).digest("hex") !== manifest.sourceSHA256) throw new Error("Application source manifest is absent or inconsistent");
   if (createHash("sha256").update(readFileSync(binary)).digest("hex") !== manifest.nodeSHA256) throw new Error("Bundled Node runtime hash differs from the preparation manifest");
   for (const [relative, expected] of Object.entries(manifest.sourceFiles ?? {})) {
@@ -24,6 +34,23 @@ module.exports = async context => {
   for (const path of [".local", ".state", "sessions", "transcripts", "exports", "logs", ".env", "auth.json", "credentials.json"])
     if (existsSync(join(app, path))) throw new Error("Private state is present in packaged app contents");
   execFileSync(binary, ["--input-type=module", "-e", "await import('@agentspaces/client'); await import('node-pty'); await import('@modelcontextprotocol/sdk/server/mcp.js'); await import('@anthropic-ai/claude-agent-sdk');"], { cwd: app, stdio: "inherit", timeout: 20000 });
+  const jose = join(app, "node_modules", "jose");
+  if (!manifest.sourceFiles["app/business-sealed.mjs"] || !existsSync(join(jose, "LICENSE.md")) ||
+      JSON.parse(readFileSync(join(jose, "package.json"), "utf8")).version !== require("../package.json").dependencies.jose)
+    throw new Error("Missing Business encryption, pinned JOSE dependency or its license");
+  const businessHelp = execFileSync(binary, [join(app, "scripts", "business-agent.mjs"), "--help"],
+    { cwd:app, encoding:"utf8", timeout:15000 });
+  if (!businessHelp.includes("business_inbox")) throw new Error("Packaged Business client did not start");
+  // Exercise the distributed runtime and dependency tree with ephemeral keys.
+  const encryptionProof = [
+    "import {makeKeys,sealContent,openContent,manifest} from './app/business-sealed.mjs';",
+    "const sponsor=await makeKeys(),partner=await makeKeys();",
+    "const context=manifest('https://project.example.invalid','fixture',1,'released','sponsor','sample','demo');",
+    "const envelope=await sealContent(sponsor,context,{sponsor:sponsor.public,partner:partner.public},'packaged round trip');",
+    "if(await openContent(partner,'partner',envelope,context,sponsor.public)!=='packaged round trip')throw Error('Packaged encryption verification failed');",
+    "console.log('Packaged Business client and encrypted two-party round trip verified offline.');"
+  ].join("\n");
+  execFileSync(binary, ["--input-type=module", "-e", encryptionProof], { cwd:app, stdio:"inherit", timeout:15000 });
   const terminalProof = [
     "import pty from 'node-pty';",
     "import {join} from 'node:path';",

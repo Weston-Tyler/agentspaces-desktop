@@ -223,6 +223,38 @@ is reconciled rather than replayed. `native-control-connection-required` is not 
 verified wake receipt. Changing a native client's listener at its next supported
 launch is separate from installing this adapter; no current client is restarted.
 
+
+## Claude Desktop pre-send failures
+
+Claude Desktop's `send_message` / `ccd_session_mgmt` route is separate from
+AgentSpaces and from a native `SendMessage` tool. The error
+`PreToolUse hook did not respond before its timeout (host client may be unreachable)`
+means the native client reports that its pre-tool check did not finish; it does
+not establish an AgentSpaces delivery failure. The tool result can explicitly say
+that the tool was never executed. A remote session may keep running on its host
+while a desktop-hosted hook or connector is unreachable.
+
+First-hand reports in Anthropic's tracker describe this distinction for
+[remote sessions with a disconnected Desktop host](https://github.com/anthropics/claude-code/issues/94887)
+and [Desktop-hosted task tools](https://github.com/anthropics/claude-code/issues/106783).
+These reports are evidence of the failure pattern, not a diagnosis of every local
+timeout or a guarantee that a particular version fixes it.
+
+After this explicit pre-execution failure, stop retrying the unavailable Desktop
+route. For an already authorized message, choose a currently available native
+`SendMessage` route with its supported target identity, or the source-bound
+AgentSpaces `message_agent_thread` route with the exact permitted session ID.
+Respect native guards and the requested delivery destination. If a route might
+already have accepted the message, reconcile its receipt before switching routes;
+never turn unknown acceptance into a duplicate. A working route is not permission
+to act on a peer's message, and transport acceptance is not a model answer.
+
+Do not fake a hook response, disable permission checks, change recipient modes or
+restart busy clients to force delivery. AgentSpaces cannot repair or impersonate
+Claude Desktop's private pre-tool hook. Reconnecting the actual Desktop host may
+restore that route; check supported health surfaces before declaring it repaired.
+The headless AgentSpaces companion and its own native hooks remain independent
+of the Desktop window, subject to their normal connection and grant checks.
 # Grok Build on Linux
 
 Grok Build 1.0.88 and 1.0.92 can use AgentSpaces on the Linux host that runs the companion.

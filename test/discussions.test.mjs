@@ -224,7 +224,9 @@ test("owner room policy is explicit, bounded, persisted and cannot be changed by
   assert.deepEqual(enabled.policy, { agentInitiation: true, selfRegistration: false, destination: "side", maxForwardHops: 8, maxDeliveries: 32 });
   const restored = new Engine(new Store(root), new FabricAdapter({ stateRoot: root })); restored.loadSample();
   assert.equal(restored.discussions.view(restored.discussions.group(id)).agentInitiation, true);
-  const created = engine.discussions.create({ title: "Explicit shared room", sessionIds: ["sample-codex-old"], agentInitiation: true });
+  // Reopening replaced the saved snapshot. Only the current companion may write.
+  assert.throws(() => engine.store.save(), /changed outside this companion/);
+  const created = restored.discussions.create({ title: "Explicit shared room", sessionIds: ["sample-codex-old"], agentInitiation: true });
   assert.equal(created.policy.maxForwardHops, 8); assert.equal(created.policy.maxDeliveries, 32);
 });
 

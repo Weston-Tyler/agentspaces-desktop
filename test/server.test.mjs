@@ -148,7 +148,8 @@ test("real MCP SDK transport retrieves a fixture finding without invoking a mode
     }),
   );
   const tools = await client.listTools();
-  assert.equal(tools.tools.length, 40);
+  assert.equal(tools.tools.length, 42);
+  assert.equal(tools.tools.find(t=>t.name==='search_historical_findings').annotations.readOnlyHint,true);
   assert.equal(tools.tools.find(t=>t.name==="read_workstream_brief").annotations.readOnlyHint,true);
   assert.equal(tools.tools.find(tool=>tool.name==='read_fabric_observations').annotations.readOnlyHint, true);
   assert.equal(tools.tools.find(tool=>tool.name==='request_headless_job').annotations.readOnlyHint, false);
@@ -291,4 +292,30 @@ test('update API defers embedded work, blocks new mutations before dispatch and 
   app.codexAgents.aborters.clear();
   await post('/api/updates/abort',{token:prepared.token});
   assert.equal(app.engine.dispatchAllowed(),true);
+});
+
+test("loopback preview accepts its own origin only on explicitly configured forwarded ports",async t=>{
+ const root=mkdtempSync(join(tmpdir(),"as-forward-")), engine=new Engine(new Store(root),new FabricAdapter({stateRoot:root}));
+ const forwarded=59371, app=await startServer({root,engine,port:0,forwardedLoopbackPorts:[forwarded],backgroundNative:false}); t.after(()=>app.close());
+ const get=(host,headers={})=>new Promise((resolve,reject)=>http.get(app.address,{headers:{Host:host,...headers}},r=>{r.resume();resolve(r.statusCode)}).on("error",reject));
+ assert.equal(await get("localhost:"+forwarded,{Origin:"http://localhost:"+forwarded}),200);
+ assert.equal(await get("localhost:"+new URL(app.address).port),200);
+ assert.equal(await get("localhost:"+(forwarded+1)),403);
+ assert.equal(await get("localhost:"+forwarded,{Origin:app.address}),403);
+ assert.equal(await get("external.invalid:"+forwarded,{"X-Forwarded-Host":"localhost:"+forwarded}),403);
+ assert.equal(await get("localhost:"+forwarded,{"Sec-Fetch-Site":"cross-site"}),403);
+});
+
+test('automatic installation cannot close a running indexer or a board save', async t => {
+  const app=await setup(t);
+  const lease=app.updateGate.prepare({candidate:'b'.repeat(64)});
+  for(const [owner,field,blocker] of [[app.engine.workspace,'running','workspace-indexing'],[app.engine.workBoard,'writing','work-board-saving']]){
+    const before=owner[field];
+    try{
+      owner[field]=true;
+      assert.ok(app.updateGate.status().blockers.includes(blocker));
+      assert.throws(()=>app.updateGate.commit(lease.token),/update_busy/);
+    }finally{owner[field]=before;}
+  }
+  app.updateGate.abort(lease.token);
 });

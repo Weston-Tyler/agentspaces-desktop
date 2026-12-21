@@ -1,3 +1,4 @@
+import {replyFallbackFor} from './reply-fallback.mjs';
 import {formatAgentMessage,contributionReceipt} from './agent-message.mjs';
 import { createHash } from "node:crypto";
 
@@ -5,7 +6,9 @@ const fail = code => Object.assign(new Error(code), { code });
 const boundary = session => ({ account: session.account, project: session.project, scopeId: session.scopeId ?? null, host: session.host ?? "local" });
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 export class ChannelHub {
-  constructor(engine) {
+  constructor(engine, {deliveryTimeoutMs=3000} = {}) {
+    if (!Number.isInteger(deliveryTimeoutMs)||deliveryTimeoutMs<10||deliveryTimeoutMs>10000) throw fail("invalid_channel_delivery_timeout");
+    this.deliveryTimeoutMs=deliveryTimeoutMs;
     this.engine = engine;
     this.connections = new Map(); this.flushing = new Map();
     engine.store.data.channelTransports ??= {};
@@ -86,7 +89,7 @@ export class ChannelHub {
     if (target) target.status = status;
     this.engine.store.save();
   }
-  async deliver({ sessionId, discussionId, messageId, text, requestId }) {
+  async deliver({ sessionId, discussionId, messageId, text, requestId }, {waitForTransport=true} = {}) {
     if (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{8,128}$/.test(requestId) || typeof text !== "string" || !text.trim() || text.length > 8000) throw fail("invalid_channel_delivery");
     const binding = this.connections.get(sessionId)?.binding ?? this.knownBinding(sessionId);
     const session = this.validate(binding, discussionId);
@@ -104,7 +107,11 @@ export class ChannelHub {
     if (message.text !== text) throw fail('channel_message_content_mismatch');
     if (Object.values(receipts).filter(item=>item.status==='waiting-for-native-transport').length >= 1000) throw fail("channel_inbox_capacity_busy");
     receipts[requestId] = receipt; this.engine.store.save();
-    if (this.connections.has(sessionId)) await this.sendPending(receipt);
+    if (this.connections.has(sessionId)) {
+      const delivery=this.sendPending(receipt);
+      if(waitForTransport) await delivery;
+      else void delivery.catch(()=>{}); // The durable receipt owns uncertain acceptance; never replay it.
+    }
     return { ...receipt };
   }
   async sendPending(receipt) {
@@ -124,7 +131,13 @@ export class ChannelHub {
     receipt.transportKind = connection.kind;
     this.update(receipt, 'dispatch-allocated');
     try {
-      await connection.send({ content: formatAgentMessage({group:this.engine.discussions.group(receipt.discussionId),message,requestId:receipt.requestId,replyMode:'channel',maxLength:8000,origin:this.engine.companionAddress}), meta: { request_id: receipt.requestId, discussion_id: receipt.discussionId, message_id: receipt.messageId } });
+      let timer;
+      try {
+        await Promise.race([
+          Promise.resolve(connection.send({ content: formatAgentMessage({group:this.engine.discussions.group(receipt.discussionId),message,requestId:receipt.requestId,replyMode:'channel',maxLength:8000,origin:this.engine.companionAddress,replyFallback:replyFallbackFor(this.engine,this.engine.session(receipt.sessionId),{discussionId:receipt.discussionId,messageId:receipt.messageId,requestId:receipt.requestId})}), meta: { request_id: receipt.requestId, discussion_id: receipt.discussionId, message_id: receipt.messageId } })),
+          new Promise((_,reject)=>{timer=setTimeout(()=>reject(fail('channel_transport_ack_timeout')),this.deliveryTimeoutMs);}),
+        ]);
+      } finally { clearTimeout(timer); }
       this.update(receipt, 'delivered-to-native-transport');
     } catch {
       this.update(receipt, 'uncertain-native-transport');

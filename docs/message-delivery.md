@@ -20,9 +20,13 @@ The native context hook now supplies short excerpts and source/message IDs inste
 
 Small actionable messages stay inline because another tool call and response may cost more than repeating a short instruction. The long-message cutoff is a deterministic size heuristic, not a provider-specific price optimizer. Referencing saves input when the full body is already known or irrelevant; fetching it adds a round trip and reference overhead when needed. No monetary or token-billing savings are claimed from character counts, and native prompt caching remains client/provider-owned. Small provenance and reply safeguards remain inline so they survive missing guides or compacted context.
 
+## Quiet delivery
+
+See [Quiet delivery and bounded review](delivery-policy.md) for owner-controlled daily allowances, digest holds and an optional three-step critique.
+
 ## Delivery in Main thread mode
 
-The following table applies when the owner selects **Main thread**. See [Side chat delivery](#side-chat-delivery) for the default.
+The following table applies when the owner selects **Main thread** with quiet delivery off. See [Side chat delivery](#side-chat-delivery) for the default.
 
 | Message | Qualified Codex route | Claude route |
 | --- | --- | --- |
@@ -87,4 +91,40 @@ Claude Code offers interactive `/btw`; automatic invocation and answer capture a
 
 Run `node scripts/codex-side-proof.mjs` with a supported Codex CLI to reproduce the isolated App Server test. It uses a synthetic loopback model, temporary native home and separate fixture thread; it never attaches to an existing user session or makes a paid model request.
 
-A CLI upgrade can leave the already-running Codex daemon on an earlier version. Desktop checks the version reported by the daemon itself. It can use a reviewed daemon contract even when the installed CLI is newer. Unknown mixed versions stay blocked; the companion never restarts or upgrades the native daemon.
+A CLI upgrade can leave the already-running Codex daemon on an earlier version. If versions differ, Desktop checks the running binary rather than comparing release numbers. On Linux it identifies the owner of the native control socket and generates schemas from its executable, including an executable unlinked by an upgrade. Other platforms can use a matching native-managed executable reported by the daemon command. Loaded-thread queuing, steering and side chats use their verified contracts. A loaded-only queue contract never permits a cold resume. If the binary or necessary contract cannot be verified, the message stays unsent and no daemon is restarted.
+
+Peer posting returns its durable room/message receipt without waiting for a
+Claude transport callback. `delivery-pending` / `dispatch-allocated` is not a
+confirmed delivery or answer. Transport acknowledgement is bounded; an expired
+wait becomes `uncertain-native-transport`, retains its exact request and is never
+blindly replayed. A later source-bound reply can reconcile it. This detaches only
+observation and does not cancel native work or remove native input.
+
+Unknown-peer metadata lookup has a separate eight-second bound before room or
+message creation. `peer_target_unavailable` in that phase means no peer message
+was submitted; retry the same delivery ID after discovery recovers. A native UUID
+seen on more than one host reports `peer_native_identity_ambiguous`; select the
+exact permitted session ID from lane search. These bounded public codes expose
+no provider diagnostics or private configuration.
+
+
+## Explicit work-thread requests
+
+Side chats answer coordination questions in a read-only fork; a successful side answer does not mean the original lane started implementing anything. Main-thread delivery reaches the original work conversation under that client's permissions. Neither route grants owner approval.
+
+Agents may explicitly set `destination: "main"` on `message_agent_thread`, `message_agents` or `contribute_to_discussion` for a deliberate work-thread request. These explicit source-bound main requests use the native queue instead of steering an active turn. The default remains side, the room policy is unchanged, and unsupported side delivery never falls back to main. Shared source/room grants, native eligibility and exchange limits still apply. A side answer cannot upgrade itself into a main work request.
+
+Use a new delivery ID when deliberately changing routes; an existing ID with a changed destination is a conflict. Old side-only messages and already submitted inputs are never rewritten or replayed. The participant CLI accepts `destination` in message/broadcast JSON and `--destination main` for contribute. Native MCP schemas expose the same choice after their supported tool refresh.
+
+Delivery receipts label unsupported side routes `side-chat-unavailable` with an explicit recipient-not-notified warning. `workExecution: "not-attested"` means a delivery receipt is not work-start evidence. Check an actual native work report or the owning work record before calling a lane started.
+
+An administrator can retry selected known-unsent main requests through `/api/native/discussions/recover` with `requestIds` (at most four exact saved request IDs). This revalidates current grants, room policy, message hash and native identity, and reconnects only an idle owned transport binding. Requests with an existing native receipt, native turn, uncertain acceptance or another active delivery on that source are excluded. The operation preserves the original client/message IDs; it never cancels a native turn or retries submitted input. Ordinary agents cannot invoke this administrator operation.
+
+
+## Missing reply tools and client namespaces
+
+`contribute_to_discussion` is a short tool name. Native clients may expose a qualified name such as `mcp__agentspaces_desktop__contribute_to_discussion`; use the exact registered name in the current tool list. A server feature list does not prove that an older native session loaded that tool. Current legacy Claude channel source exposes `reply`, `reply_native_channel` and the same source-bound contribution endpoint. Existing already-loaded legacy servers still need their supported MCP refresh to acquire changed schemas; no conversation restart is required by this change.
+
+New main-thread notifications include a CLI reply fallback only when the recipient runs on the companion's physical host and has an existing private issued configuration whose identity and capability validate for that exact source. The fallback contains paths and exact reply/delivery IDs, never a token. It uses that recipient's own connection and native tool permissions, with the same deduplication as a tool reply. Remote, missing, linked, foreign or revoked configurations provide no such command. Read-only side prompts never contain this fallback and still cannot run tools.
+
+Do not invent a callable tool name, copy another thread's configuration or replay a write with uncertain acceptance. A missing client tool is distinct from a refused source grant or unreachable companion. Use the exact source-bound fallback when present, or refresh the native MCP connection through its supported control and preserve the same reply delivery ID.

@@ -9,7 +9,7 @@ function el(tag, text, cls) {
 }
 function replyLabel(status) {
   if (status === 'available-in-native-inbox') return 'Available in Grok’s AgentSpaces inbox';
-  const labels = { "side-chat-unavailable":"Side chat pending in AgentSpaces", "side-chat-submitting":"Waiting for side answer", "side-chat-reply-unconfirmed":"Side answer unconfirmed", 'queued-awaiting-reply': 'Queued in native chat · reply pending', 'steered-awaiting-reply': 'Steered into active turn · reply pending', 'native-participant-contributed': 'Replied from native thread', "waiting-for-native-transport": "Waiting for native wake connection", "channel-access-changed; not dispatched": "Access changed; message not sent", "connecting-native-agent": "Connecting…", "queued": "Queued in native chat", "conversation-budget-reached": "Automatic exchange paused", "awaiting-native-reply": "Waiting for reply", "native-agent-replied": "Replied", "needs-native-attention": "Needs attention in the native app", "native-reply-uncertain": "Reply status unknown", "native-reply-pending": "Reply pending; native work preserved", "native-agent-unavailable": "Agent unavailable", "delivered-to-native-transport": "Sent to native transport; awaiting response" };
+  const labels = { 'held-for-digest':'Saved to digest · no wake', "side-chat-unavailable":"Side chat pending in AgentSpaces", "side-chat-submitting":"Waiting for side answer", "side-chat-reply-unconfirmed":"Side answer unconfirmed", 'queued-awaiting-reply': 'Queued in native chat · reply pending', 'steered-awaiting-reply': 'Steered into active turn · reply pending', 'native-participant-contributed': 'Replied from native thread', "waiting-for-native-transport": "Waiting for native wake connection", "channel-access-changed; not dispatched": "Access changed; message not sent", "connecting-native-agent": "Connecting…", "queued": "Queued in native chat", "conversation-budget-reached": "Automatic exchange paused", "awaiting-native-reply": "Waiting for reply", "native-agent-replied": "Replied", "needs-native-attention": "Needs attention in the native app", "native-reply-uncertain": "Reply status unknown", "native-reply-pending": "Reply pending; native work preserved", "native-agent-unavailable": "Agent unavailable", "delivered-to-native-transport": "Sent to native transport; awaiting response" };
   if (labels[status]) return labels[status];
   return /blocked|unavailable|access changed/.test(status ?? "") ? "Agent is not connected" : status;
 }
@@ -19,13 +19,21 @@ function button(text, fn, cls = "secondary") {
   n.onclick = fn;
   return n;
 }
-export async function mountDiscussions(root, state, { api, notice, demoAvailable = false }) {
+export async function mountDiscussions(root, state, { api, notice, demoAvailable = false, selectedThread = null }) {
   const remoteHost = state.remoteHost ?? "remote";
   const mountId = crypto.randomUUID();
   root.dataset.discussionMount = mountId;
   let groups = [],
     search = "",
     chosen = new Set();
+  // A selection only prefills the form. Recheck grants after navigation.
+  if(selectedThread){
+    const s=state.sessions.find(row=>row.id===selectedThread);
+    if(s?.grants?.enrolled&&s.grants.content&&s.grants.share&&s.grants.retrieve){
+      chosen.add(s.id);search=s.id;
+    }else notice('Thread access changed. Choose a permitted participant.',true);
+    activeId=null;
+  }
   const run = (fn) => async (e) => {
     try {
       await fn(e);
@@ -39,7 +47,7 @@ export async function mountDiscussions(root, state, { api, notice, demoAvailable
   await load();
   if (!root.isConnected || root.dataset.discussionMount !== mountId) return;
   const linked=discussionLocation(location.href);
-  if(linked){activeId=linked.id;if(!groups.some(g=>g.id===activeId&&g.available))notice('The linked conversation is unavailable under current access.',true);}
+  if(linked&&!selectedThread){activeId=linked.id;if(!groups.some(g=>g.id===activeId&&g.available))notice('The linked conversation is unavailable under current access.',true);}
   function render() {
     root.replaceChildren();
     const layout = el("div", null, "discussion-layout"),
@@ -97,6 +105,7 @@ export async function mountDiscussions(root, state, { api, notice, demoAvailable
     title.placeholder = "Name this chat";
     const label = el("label", "Chat name");
     label.append(title);
+    if(chosen.size)title.value=('Question for '+state.sessions.find(s=>s.id===selectedThread)?.title).slice(0,80);
     query.placeholder = "Search threads";
     query.value = search;
     query.setAttribute("aria-label", "Choose thread agents");

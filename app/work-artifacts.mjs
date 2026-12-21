@@ -60,3 +60,14 @@ export async function artifactChange(b,input,binding,actor,agent){
  const entryId=b.peer.writeEntry(SPACE,TYPES.finding,value,'worker',TTL,agent);
  return {entryId,version,digest:value.artifact.digest,bytes:value.artifact.bytes};
 }
+
+// Internal owner projection over the already refreshed, verified replica.
+// Author permissions and room bindings apply to each record on every read.
+export function workArtifactSnapshot(b,workId) {
+ b.access(null);const visible=[];
+ for(const row of rows(b)){
+  if(row.value.workEntryId!==workId)continue;
+  try{readable(b,row,null);visible.push(row);}catch{/* Omit revoked or expired evidence. */}
+ }
+ return visible.sort((a,c)=>c.value.createdAt-a.value.createdAt||a.entryId.localeCompare(c.entryId));
+}

@@ -6,8 +6,8 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-if (!["win32", "linux"].includes(process.platform) || process.arch !== "x64" || process.versions.node.split(".")[0] !== "24" || process.versions.electron)
-  throw new Error("Build on the target Windows/Linux x64 host using Node.js 24. Cross-platform native addon packaging is not supported.");
+if (!["win32", "linux", "darwin"].includes(process.platform) || !(process.arch === "x64" || process.platform === "darwin" && process.arch === "arm64") || process.versions.node.split(".")[0] !== "24" || process.versions.electron)
+  throw new Error("Build on the target Windows/Linux x64 or macOS x64/arm64 host using Node.js 24. Cross-platform native addon packaging is not supported.");
 execFileSync(process.execPath, ["--input-type=module", "-e", "await import('@agentspaces/client'); await import('node-pty'); await import('@modelcontextprotocol/sdk/server/mcp.js');"], { cwd: root, stdio: "inherit", timeout: 15000 });
 const destination = join(root, "build", "runtime");
 mkdirSync(destination, { recursive: true });
@@ -42,7 +42,8 @@ function observe(relative) {
   if (stat.isDirectory()) for (const name of readdirSync(absolute).sort()) observe(relative + "/" + name);
   else if (stat.isFile()) sourceFiles[relative] = createHash("sha256").update(readFileSync(absolute)).digest("hex");
 }
-for (const relative of ["app", "ui", "assets", "package.json", "package-lock.json", "README.md", "LICENSE", "NOTICE", "docs/installer.md", "scripts/install-linux.mjs", "scripts/machine-run.py"]) observe(relative);
+for (const relative of ["app", "ui", "assets", "package.json", "package-lock.json", "README.md", "LICENSE", "NOTICE", "docs/installer.md", "docs/automatic-updates.md", "docs/signed-installers.md", "scripts/install-linux.mjs", "scripts/machine-run.py",
+  "scripts/business-agent.mjs", "scripts/pair-review-client.mjs", "scripts/antigravity-mcp.mjs", "docs/provider-inventory.md", "docs/review-clients.md", "docs/partner-spaces.md", "docs/business-agent.md", "docs/delivery-policy.md"]) observe(relative);
 const manifest = { schema: 1, version: JSON.parse(readFileSync(join(root, "package.json"))).version,
   platform: process.platform, architecture: process.arch, nodeVersion: process.versions.node, nodeModuleABI: process.versions.modules,
   nodeSHA256: createHash("sha256").update(readFileSync(process.execPath)).digest("hex"), nodeLicenseSource: licenseSource,

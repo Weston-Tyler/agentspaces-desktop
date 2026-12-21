@@ -35,6 +35,29 @@ test('subscriptions require current membership; source cannot edit a peer and in
   assert.throws(()=>subscribe(f,{workEntryId:'missing'}),/work item/);
   assert.equal(f.service.list({id:f.group.id},f.bindings[1]).items[0].topics[0],'recipe');
 });
+test('room-wide digest needs no topic and stays quiet for owner and peer status; addressed questions still deliver',async t=>{
+  const f=fixture(t);
+  for(const source of f.sources.slice(0,2))f.service.change({id:f.group.id,sessionId:source.id,mode:'digest',topics:[]});
+  const before=f.group.subscriptions.map(item=>({...item}));
+  const historical=contribution(f,'Earlier status','quiet-history-001');
+  await routeConversation(f.engine,f.transports,f.group,historical);
+  f.engine.discussions.post({id:f.group.id,text:'Owner status: evidence saved',deliveryId:'quiet-owner-001'});
+  await routeConversation(f.engine,f.transports,f.group,f.group.messages.at(-1));
+  await routeConversation(f.engine,f.transports,f.group,contribution(f,'Peer status: report available','quiet-peer-001'));
+  assert.equal(f.delivered.length,0);
+  const digest=f.service.digest({discussionId:f.group.id},f.bindings[1]);
+  assert.equal(digest.items.filter(item=>item.kind==='message').length,3);
+  assert.equal(digest.modelCalls,0);
+  assert.equal(f.delivered.length,0);
+  f.service.change({id:f.group.id,mode:'digest',topics:[]},f.bindings[1]);
+  assert.deepEqual(f.group.subscriptions,before);
+  assert.equal(new Store(f.engine.store.root).data.discussions[0].subscriptions[1].mode,'digest');
+  await routeConversation(f.engine,f.transports,f.group,contribution(f,'@codex2 Which report contains the evidence?','quiet-question-001'));
+  assert.equal(f.delivered.length,1);
+  assert.equal(f.delivered[0].destination,'side');
+  assert.throws(()=>f.service.change({id:f.group.id,mode:'wake',topics:[]},f.bindings[1]),/topic|brief/);
+  assert.throws(()=>f.service.change({id:f.group.id,sessionId:f.sources[0].id,mode:'digest',topics:[]},f.bindings[1]),/own/);
+});
 test('matching opt-in opening wakes once; unmatched posts and all implicit replies stay quiet; explicit mentions prevail',async t=>{
   const f=fixture(t);subscribe(f);
   for(const [text,id] of [['unrelated result','unrelated-001'],['Recipe result','matching-001']])await routeConversation(f.engine,f.transports,f.group,contribution(f,text,id));
@@ -101,7 +124,7 @@ test('HTTP exposes headless scoped preferences and digest, denying foreign membe
   t.after(()=>app.close());
   const connector=f.engine.issueConnector(f.sources[1].id),headers={Authorization:'Bearer '+connector.token,'Content-Type':'application/json'};
   const post=(path,data)=>fetch(app.address+path,{method:'POST',headers,body:JSON.stringify(data)});
-  const body={id:f.group.id,mode:'digest',topics:['recipe']};
+  const body={id:f.group.id,mode:'digest',topics:[]};
   assert.equal((await post('/api/discussions/subscription',body)).status,200);
   const listed=await post('/api/discussions/subscriptions',{id:f.group.id});assert.equal(listed.status,200);assert.equal((await listed.json()).items[0].mode,'digest');
   assert.equal((await post('/api/digest',{})).status,200);

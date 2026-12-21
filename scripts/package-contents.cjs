@@ -4,7 +4,7 @@ const { join } = require('node:path');
 // Reject rather than deleting unexpected files: a build must never scoop up
 // old private material or follow a link while preparing redistributable bytes.
 function assertRuntimeContents(directory, platform, { complete = true } = {}) {
-  if (!['linux', 'win32'].includes(platform)) throw new Error('Unsupported bundled runtime platform');
+  if (!['linux', 'win32', 'darwin'].includes(platform)) throw new Error('Unsupported bundled runtime platform');
   const root = lstatSync(directory);
   if (root.isSymbolicLink() || !root.isDirectory()) throw new Error('Bundled runtime must be a real directory');
   const expected = new Set([platform === 'win32' ? 'node.exe' : 'node', 'NODE-LICENSE.txt', 'build-manifest.json']);

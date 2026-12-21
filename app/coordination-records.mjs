@@ -5,6 +5,13 @@ import { createHash } from 'node:crypto';
 export const COORD = Object.freeze({decision:'agentspaces.desktop.Decision#v1',answer:'agentspaces.desktop.DecisionAnswer#v1',revocation:'agentspaces.desktop.DecisionRevocation#v1',verification:'agentspaces.desktop.DecisionVerification#v1',machine:'agentspaces.desktop.Machine#v1',reservation:'agentspaces.desktop.MachineReservation#v1',receipt:'agentspaces.desktop.MachineReceipt#v1'});
 export const COORD_SPACE = 'desktop-coordination', TTL = 30 * 86400000;
 export const text = (v,n,name) => { if(typeof v !== 'string'||!v.trim()||v.length>n) throw Error(`Invalid ${name}`);return v.trim(); };
+// A local denial must survive replacement of the shared board with an older
+// valid snapshot. A denial can never supply an approval or a signed receipt.
+const denyKey=(b,row)=>createHash('sha256').update(JSON.stringify([b.group,row.entryId,row.hash])).digest('hex');
+function localDeny(b,row) {
+ const at=b.engine.store.data.approvalDenials?.[denyKey(b,row)];
+ return at===undefined?null:{localOnly:true,value:{at}};
+}
 export function records(board,type) {
  const space=spaceIdLocal(`${board.group}/${COORD_SPACE}`),rows=[];
  for(const [entryId,state] of board.peer.states) {
@@ -30,7 +37,7 @@ export function decisionView(b,binding,options={}) {
  const answers=records(b,COORD.answer),now=b.engine.clock();
  const revoked=records(b,COORD.revocation),checks=records(b,COORD.verification);
  const all=records(b,COORD.decision).filter(r=>entryId===undefined||r.entryId===entryId).map(r=>{
-  const answer=answers.find(a=>a.value.decisionId===r.entryId),revocation=revoked.find(a=>a.value.decisionId===r.entryId);
+  const answer=answers.find(a=>a.value.decisionId===r.entryId),revocation=revoked.find(a=>a.value.decisionId===r.entryId)??localDeny(b,r);
   let approvalDelivery=null,authorization=null;
   if(r.value.approval) {
    const value=answer?.value;
@@ -64,7 +71,7 @@ export function approvalCheck(b,binding,input,{refresh=true}={}) {
  if(refresh)row=decisionView(b,binding,{entryId:input.entryId}).items[0];
  else {
   const request=find(b,COORD.decision,input.entryId),answer=records(b,COORD.answer).find(r=>r.value.decisionId===input.entryId),revocation=records(b,COORD.revocation).find(r=>r.value.decisionId===input.entryId);
-  row={...request,answer,revocation};
+  row={...request,answer,revocation:revocation??localDeny(b,request)};
  }
  if(!row?.value.approval||!binding?.sessionId||binding.sessionId!==row.value.approval.targetSessionId)throw Error('Approval verification requires the exact target source');
  if(row.hash!==input.requestHash)throw Error('Approval request hash mismatch');
@@ -109,8 +116,13 @@ export async function decisionChange(b,input,binding,actor,agent,ownerProof) {
    if(!records(b,COORD.answer).some(r=>r.value.decisionId===row.entryId&&r.value.verification))throw Error('No verified approval to revoke');
    if(records(b,COORD.revocation).some(r=>r.value.decisionId===row.entryId))throw Error('Approval already revoked');
    const resultEntryId=write(b,COORD.revocation,{decisionId:row.entryId,requestHash:row.hash,rationale:text(input.rationale,8000,'rationale'),verification,actor,at:now},agent);
+   // Save denial before publishing the replica. If its write fails, the
+   // owner may repeat the revocation. A partial write always fails closed.
+   (b.engine.store.data.approvalDenials??={})[denyKey(b,row)]=now;
+   b.engine.store.save();
    return {entryId:row.entryId,resultEntryId,status:'revoked'};
   }
+  if(localDeny(b,row))throw Error('Approval already revoked');
   if(row.completed||row.expiresAt<=now)throw Error('Decision is closed or expired');
   if(input.requestHash!==row.hash)throw Error('Approval request hash changed');
   if(!['approve','decline','approve_with_limits'].includes(input.outcome))throw Error('Invalid approval outcome');

@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const require = createRequire(import.meta.url);
 const verifyPackage = require('../scripts/verify-package.cjs');
 const hash = value => createHash('sha256').update(value).digest('hex');
-function fixture(t, { runnerInManifest = true } = {}) {
+function fixture(t, { runnerInManifest = true, omitted } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'as-package-contents-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const runtime = join(root, 'resources', 'runtime'), app = join(root, 'resources', 'app');
@@ -19,11 +19,12 @@ function fixture(t, { runnerInManifest = true } = {}) {
   const binaryName = platform === 'win32' ? 'node.exe' : 'node';
   writeFileSync(join(runtime, binaryName), 'synthetic runtime');
   writeFileSync(join(runtime, 'NODE-LICENSE.txt'), 'Synthetic license');
-  const sources = { 'app/desktop.mjs': 'synthetic desktop', 'ui/index.html': 'synthetic UI', 'assets/agentspaces.png': 'synthetic image', LICENSE: 'synthetic license', NOTICE: 'synthetic notice', 'scripts/machine-run.py': 'synthetic machine runner' };
+  const sources = { 'app/desktop.mjs': 'synthetic desktop', 'ui/index.html': 'synthetic UI', 'assets/agentspaces.png': 'synthetic image', LICENSE: 'synthetic license', NOTICE: 'synthetic notice', 'scripts/machine-run.py': 'synthetic machine runner',
+    'scripts/business-agent.mjs': 'synthetic partner connector', 'scripts/pair-review-client.mjs': 'synthetic owner pairing', 'scripts/antigravity-mcp.mjs': 'synthetic adapter' };
   const sourceFiles = {};
   for (const [path, content] of Object.entries(sources)) {
     const file = join(app, path); mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, content);
-    if (path !== 'scripts/machine-run.py' || runnerInManifest) sourceFiles[path] = hash(content);
+    if (path !== omitted && (path !== 'scripts/machine-run.py' || runnerInManifest)) sourceFiles[path] = hash(content);
   }
   writeFileSync(join(runtime, 'build-manifest.json'), JSON.stringify({ platform, architecture: process.arch, sourceFiles, sourceSHA256: hash(JSON.stringify(sourceFiles)), nodeSHA256: hash('synthetic runtime') }));
   return { root, runtime, app, binaryName, context: { appOutDir: root, electronPlatformName: platform } };
@@ -95,4 +96,18 @@ test('preparation refuses leftover state before copying or following any runtime
   assert.equal(run.status, 1); assert.match(run.stderr, /runtime.*unexpected entry/i);
   assert.doesNotMatch(run.stderr, /unexpected_runtime_copy|unexpected_network/);
   assert.equal(readFileSync(forbidden, 'utf8'), 'SYNTHETIC CONTENT MUST BE PRESERVED');
+});
+
+test('both reviewed client scripts are shipped, covered by the manifest and verified before launch', async t => {
+  const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  const preparation = readFileSync(new URL('../scripts/prepare-package.mjs', import.meta.url), 'utf8');
+  for (const name of ['scripts/business-agent.mjs','scripts/pair-review-client.mjs','scripts/antigravity-mcp.mjs']) {
+    assert.ok(pkg.build.files.includes(name), name);
+    assert.ok(preparation.includes(JSON.stringify(name)), name);
+    const missing = fixture(t, { omitted:name });
+    await assert.rejects(verifyPackage(missing.context), /manifest.*review client/i);
+    const changed = fixture(t);
+    writeFileSync(join(changed.app, name), 'modified adapter');
+    await assert.rejects(verifyPackage(changed.context), /Packaged source changed/);
+  }
 });

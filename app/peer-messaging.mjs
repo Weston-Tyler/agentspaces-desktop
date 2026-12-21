@@ -1,3 +1,4 @@
+import {validDestination} from './agent-message.mjs';
 import { REMOTE_HOST } from "./remote-host.mjs";
 import { createHash } from "node:crypto";
 
@@ -10,9 +11,10 @@ const canonical = source => source && !source.fixture && ["codex", "claude", "gr
   && source.id === source.provider + "@" + source.host + ":" + source.nativeThreadId;
 
 export class PeerMessaging {
-  constructor(engine, { resolveTarget } = {}) {
+  constructor(engine, { resolveTarget, targetTimeoutMs=8000 } = {}) {
     if (!engine?.discussions || !engine?.store || resolveTarget !== undefined && typeof resolveTarget !== "function") throw fail("invalid_peer_messaging_configuration");
-    Object.assign(this, { engine, resolveTarget });
+    if(!Number.isInteger(targetTimeoutMs)||targetTimeoutMs<10||targetTimeoutMs>9000)throw fail("invalid_peer_target_timeout");
+    Object.assign(this, { engine, resolveTarget, targetTimeoutMs });
     // Private effect receipts protect group/post identity across crashes. They
     // carry no work claims, scheduler state, message text or credentials.
     engine.store.data.peerMessageReceipts ??= {};
@@ -21,7 +23,8 @@ export class PeerMessaging {
   }
   validate(input) {
     if (!input || typeof input !== "object" || Array.isArray(input)
-      || Object.keys(input).some(key => !["sessionId", "nativeThreadId", "host", "provider", "text", "nativeTurnId", "deliveryId", "title"].includes(key))
+      || Object.keys(input).some(key => !["sessionId", "nativeThreadId", "host", "provider", "text", "nativeTurnId", "deliveryId", "title", "destination"].includes(key))
+      || !validDestination(input.destination)
       || (input.sessionId !== undefined) === (input.nativeThreadId !== undefined)
       || input.sessionId !== undefined && (typeof input.sessionId !== "string" || !input.sessionId || input.sessionId.length > 300)
       || input.nativeThreadId !== undefined && !UUID.test(input.nativeThreadId ?? "")
@@ -33,6 +36,7 @@ export class PeerMessaging {
       || input.title !== undefined && (typeof input.title !== "string" || !input.title.trim() || input.title.length > 80)) throw fail("bounded_peer_message_required");
     return { ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : { nativeThreadId: input.nativeThreadId.toLowerCase() }),
       ...(input.host !== undefined ? { host: input.host } : {}), ...(input.provider !== undefined ? { provider: input.provider } : {}),
+      ...(input.destination ? {destination:input.destination} : {}),
       text: input.text, nativeTurnId: input.nativeTurnId, deliveryId: input.deliveryId,
       title: input.title?.trim() ?? "Peer conversation" };
   }
@@ -55,8 +59,13 @@ export class PeerMessaging {
         if (!this.resolveTarget) throw fail("peer_target_unavailable");
         const host = input.host ?? caller.host, provider = input.provider ?? caller.provider;
         let observed;
-        try { observed = await this.resolveTarget({ nativeThreadId: input.nativeThreadId, host, provider }); }
+        let timer;
+        try { observed = await Promise.race([
+          Promise.resolve().then(()=>this.resolveTarget({nativeThreadId:input.nativeThreadId,host,provider})),
+          new Promise((_,reject)=>{timer=setTimeout(()=>reject(fail('peer_target_unavailable')),this.targetTimeoutMs);}),
+        ]); }
         catch { throw fail("peer_target_unavailable"); }
+        finally {clearTimeout(timer);}
         const id = typeof observed === "string" ? observed : observed?.sessionId;
         if (typeof id !== "string") throw fail("peer_target_unavailable");
         target = this.engine.session(id);
@@ -117,11 +126,11 @@ export class PeerMessaging {
     // append() persists the new message before contribute() adds its input hash.
     // The durable receipt and exact fields make that narrow crash recoverable.
     if (existing && !existing.inputHash) {
-      if (existing.source?.sessionId !== caller.id || existing.text !== request.text || existing.turnId !== request.nativeTurnId || existing.replyTo !== null) throw fail("peer_delivery_id_conflict");
-      existing.inputHash = hash({ text: request.text, nativeTurnId: request.nativeTurnId, replyTo: null, sessionId: caller.id });
+      if (existing.source?.sessionId !== caller.id || existing.text !== request.text || existing.turnId !== request.nativeTurnId || existing.replyTo !== null || existing.destination !== request.destination) throw fail("peer_delivery_id_conflict");
+      existing.inputHash = hash({ text: request.text, nativeTurnId: request.nativeTurnId, replyTo: null, sessionId: caller.id, ...(request.destination?{destination:request.destination}:{}) });
       this.engine.store.save();
     }
-    this.engine.discussions.contribute({ id: group.id, text: request.text, nativeTurnId: request.nativeTurnId, deliveryId: receipt.messageDeliveryId }, binding);
+    this.engine.discussions.contribute({ id: group.id, text: request.text, nativeTurnId: request.nativeTurnId, deliveryId: receipt.messageDeliveryId, destination:request.destination }, binding);
     const message = group.messages.find(item => item.deliveryId === receipt.messageDeliveryId);
     if (!message.routing) {
       const member = group.members.find(item => item.sessionId === target.id);

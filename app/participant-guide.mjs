@@ -39,7 +39,7 @@ export function participantGuide(input) {
     "| info | Confirm the exact bound source and supported CLI commands |",
     "| job-request | File exact local launch JSON in the owner decision inbox; does not launch or spend |",
     "| jobs | Inspect scoped owner-launched jobs and final artifact IDs; launch/logs require owner |",
-    "| lanes | Read derived lane status with exact evidence; no model calls |",
+    "| lanes | Search with --query, --provider or --host; newest activity first. Use --limit and --cursor for further pages; includes separate wake readiness |",
     "| artifacts | Stdin JSON {} or workEntryId/discussionId filters; list report metadata |",
     "| artifact-read | Stdin JSON with exact entryId; read a permitted hashed report |",
     "| artifact-drop | Stdin JSON deliveryId, name, text, workEntryId and/or discussionId+messageId; optional mediaType/previousEntryId. Text maximum 16 KiB; name is not a path |",

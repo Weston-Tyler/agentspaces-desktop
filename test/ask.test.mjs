@@ -303,3 +303,18 @@ test("cached answer refuses changed file bytes even when the derived index hash 
     undefined,
   );
 });
+
+test("a direct API answer requires per-send billing and separate work sharing consent", async () => {
+  const {ask,count} = setup();
+  const args=input({provider:'openai-api',host:'companion'});
+  await assert.rejects(ask.answer(args), /API billing/);
+  const approved={...args,apiConsent:{provider:args.provider,model:'fixture-model',billing:true,shareWork:false}};
+  await assert.rejects(ask.answer(approved), /work excerpts/);
+  await assert.rejects(ask.answer({...approved,host:'remote'}), /Unsupported/);
+  assert.equal(count(),0);
+  approved.apiConsent.shareWork=true;
+  const result=await ask.answer(approved);
+  assert.equal(result.provider,'openai-api');assert.equal(count(),1);
+  assert.equal((await ask.answer(approved)).duplicate,true);assert.equal(count(),1);
+  await assert.rejects(ask.answer({...approved,apiConsent:{...approved.apiConsent,model:'another'}}),/different content/);
+});

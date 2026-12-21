@@ -1,4 +1,4 @@
-import { REMOTE_HOST, SSH_ALIAS } from "./remote-host.mjs";
+import { REMOTE_HOST, SSH_ALIAS, executesHere, sshAliasForHost } from "./remote-host.mjs";
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import {
@@ -14,7 +14,7 @@ export class WorkspaceAdapter {
     this.abort = new AbortController();
   }
   async call(request) {
-    if (this.host === "local")
+    if (executesHere(this.host))
       return request.action === "compare"
         ? compareWorktrees(request)
         : request.action === "inspect"
@@ -32,7 +32,7 @@ export class WorkspaceAdapter {
     return new Promise((yes, no) => {
       const child = spawn(
         "ssh",
-        [SSH_ALIAS, "node", "--input-type=module", "-"],
+        [sshAliasForHost(this.host), "node", "--input-type=module", "-"],
         { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] },
       );
       this.child = child;

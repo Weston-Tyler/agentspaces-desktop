@@ -50,7 +50,7 @@ export class FabricAdapter {
     return this._status;
   }
   set status(value) { this._status = value; }
-  async connect({ host, port, groupId, scheme = 'tcp', seedPeerId }) {
+  async connect({ host, port, groupId, scheme = 'tcp', seedPeerId, signedFounding }) {
     if (!['tcp', 'tls'].includes(scheme))
       throw new Error('Desktop uses loopback TCP or pinned TLS. DTLS/QUIC belong on the Java gateway links.');
     if (scheme === 'tls' && (typeof seedPeerId !== 'string' || !/^z[1-9A-HJ-NP-Za-km-z]{40,46}$/.test(seedPeerId)))
@@ -67,6 +67,14 @@ export class FabricAdapter {
       !groupId
     )
       throw new Error("Invalid seed configuration.");
+    let supplied;
+    if (signedFounding !== undefined) {
+      if (scheme !== 'tls' || typeof signedFounding !== 'string' || signedFounding.length > 16384)
+        throw Error('An embedded group requires bounded, pinned TLS metadata');
+      supplied = cbor.loads(Buffer.from(signedFounding, 'base64'));
+      if (verifySignedGroupAd(supplied) !== groupId || supplied.advertisement.issuer !== seedPeerId)
+        throw Error('Embedded founding differs from the pinned group or seed');
+    }
     protectStateDirectory(this.stateRoot);
     this.close();
     const identity = loadOrCreateIdentity(`${this.stateRoot}/fabric-keys`);
@@ -90,15 +98,19 @@ export class FabricAdapter {
     try {
       const path = join(this.stateRoot, "founding.cbor");
       const saved = existsSync(path) ? cbor.loads(readFileSync(path)) : null;
-      if (saved && verifySignedGroupAd(saved) === groupId) {
+      if (supplied && saved && verifySignedGroupAd(saved) !== groupId)
+        throw Error('A different group is already saved. Reconcile membership explicitly.');
+      if (supplied || (saved && verifySignedGroupAd(saved) === groupId)) {
         // A verified cached founding document is the existing configured-group contract.
         // Reconnect need not bootstrap while a seed still holds the old member route.
-        this.peer.founding = saved;
+        this.peer.founding = supplied ?? saved;
         await this.peer.connect(host, port, scheme);
       } else {
         await this.peer.joinByGroupId(host, port, groupId, 10000);
+      }
+      if (!saved || verifySignedGroupAd(saved) !== groupId) {
         const temp = path + ".tmp";
-        writeFileSync(temp, cbor.dumps(this.peer.founding), { mode: 0o600 });
+        writeFileSync(temp, cbor.dumps(this.peer.founding), { mode: 0o600, flush:true });
         renameSync(temp, path);
       }
       this.peer.pullAds();

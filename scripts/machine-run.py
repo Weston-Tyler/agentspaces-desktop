@@ -2,6 +2,7 @@
 """Run an explicitly supplied Linux command through the companion's fair queue.
 No credentials are printed. Existing machine locks remain the execution fence.
 """
+import hashlib, sqlite3
 import argparse, fcntl, json, os, re, signal, stat, subprocess, sys, time, urllib.request, urllib.error, uuid
 
 class ApiError(Exception): pass
@@ -33,9 +34,56 @@ def stop_group(process):
         if pause: time.sleep(pause)
     process.wait()
 
-def run_locked(admission, command, gate=None):
+def fence_path():
+    return os.path.expanduser('~/.local/share/agentspaces-desktop-runner/executions.sqlite')
+
+def revalidate(config, admission):
+    response = request(config, 'machines/list', {'entryId': admission['entryId']})
+    rows = [r for r in response['requests'] if r['entryId'] == admission['entryId']]
+    fields = ('actor', 'host', 'deadline', 'minutes', 'slotIds', 'lockPaths', 'gateCommand')
+    if (len(rows) != 1 or rows[0]['state'] != 'reserved'
+            or any((rows[0].get('admission') or {}).get(k) != admission.get(k) for k in fields)
+            or not admission.get('actor') or not admission.get('slotIds')
+            or admission['host'] != config.get('host') or admission['deadline'] <= time.time()*1000):
+        raise ApiError('Reservation is missing, retired or changed; no command started')
+
+def execution_fence(config, admission):
+    """Consume one current reservation locally. No command or participant data is journaled."""
+    revalidate(config, admission)
+    path = fence_path()
+    directory = os.path.dirname(path)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    info = os.lstat(directory)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ApiError('Private runner state directory required')
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_nlink != 1:
+            raise ApiError('Private execution journal required')
+    finally:
+        os.close(fd)
+    db = sqlite3.connect(path, timeout=3)
+    try:
+        if db.execute('PRAGMA journal_mode=WAL').fetchone()[0] != 'wal':
+            raise ApiError('Execution journal does not support durable local locking')
+        db.execute('PRAGMA synchronous=FULL')
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('CREATE TABLE IF NOT EXISTS executions (fence INTEGER PRIMARY KEY AUTOINCREMENT, ticket BLOB UNIQUE NOT NULL, started INTEGER NOT NULL, finished INTEGER)')
+            ticket = hashlib.sha256(admission['entryId'].encode()).digest()
+            cursor = db.execute('INSERT INTO executions(ticket, started) VALUES (?, ?)', (ticket, int(time.time())))
+        return db, cursor.lastrowid
+    except sqlite3.IntegrityError:
+        db.close()
+        raise ApiError('Reservation already consumed; inspect its receipt before requesting another') from None
+    except BaseException:
+        db.close()
+        raise
+
+def run_locked(admission, command, gate=None, *, config=None):
     deadline = time.monotonic() + max(0, min(admission['minutes'] * 60, (admission['deadline'] / 1000) - time.time()))
-    locks, process = [], None
+    locks, process, journal = [], None, None
     try:
         while time.monotonic() < deadline:
             try:
@@ -51,18 +99,30 @@ def run_locked(admission, command, gate=None):
         if len(locks) != len(admission['lockPaths']): raise ApiError('Actual machine locks unavailable before reservation deadline')
         # Run the existing hold/memory admission check after taking the actual locks.
         if gate:
+            if config is not None: revalidate(config, admission)
             process = subprocess.Popen(gate, start_new_session=True, pass_fds=tuple(locks))
             try: code = process.wait(timeout=max(.01, min(15, deadline-time.monotonic())))
             finally: stop_group(process)
             process = None
             if code: raise ApiError('Existing host admission gate refused this run')
         if time.monotonic() >= deadline: raise ApiError('Reservation deadline passed before execution')
-        process = subprocess.Popen(command, start_new_session=True, pass_fds=tuple(locks))
+        env = os.environ.copy()
+        if config is not None:
+            journal, fence = execution_fence(config, admission)
+            env['AGENTSPACES_FENCE'] = str(fence)
+            if time.monotonic() >= deadline: raise ApiError('Reservation expired while checking its current state')
+        process = subprocess.Popen(command, start_new_session=True, pass_fds=tuple(locks), env=env)
         try: return process.wait(timeout=max(.01, deadline-time.monotonic()))
         except subprocess.TimeoutExpired: return 124
     finally:
-        if process: stop_group(process)
-        for fd in locks: os.close(fd)
+        try:
+            if process: stop_group(process)
+            if journal is not None:
+                with journal:
+                    journal.execute('UPDATE executions SET finished=? WHERE fence=?', (int(time.time()), fence))
+        finally:
+            if journal is not None: journal.close()
+            for fd in locks: os.close(fd)
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -98,7 +158,8 @@ def main():
             time.sleep(5)
         if not admitted: raise ApiError('Queue wait deadline reached')
         if admission['host']!=config.get('host'): raise ApiError('Reservation host differs from participant host')
-        result=run_locked(admission,command,admission.get('gateCommand'))
+        if admission.get('entryId') != entry: raise ApiError('Admission differs from the requested reservation')
+        result=run_locked(admission,command,admission.get('gateCommand'),config=config)
         return result
     finally:
         if entry:
@@ -106,5 +167,5 @@ def main():
             except ApiError: print('Queue cleanup unconfirmed; inspect reservation before retrying.',file=sys.stderr)
 if __name__=='__main__':
     try: sys.exit(main())
-    except (ApiError,KeyboardInterrupt) as error:
+    except (ApiError,KeyboardInterrupt,sqlite3.Error) as error:
         print(str(error) or 'Runner interrupted',file=sys.stderr);sys.exit(1)

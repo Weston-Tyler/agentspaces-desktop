@@ -1,18 +1,21 @@
+import {replyFallbackFor} from './reply-fallback.mjs';
 import {deliveryState} from "./delivery-review.mjs";
 import {answerCodexSide} from './codex-side-chat.mjs';
-import {deliveryIntent,formatAgentMessage} from './agent-message.mjs';
+import {clearPreviousDeliveryFailure,deliveryIntent,formatAgentMessage} from './agent-message.mjs';
 import { REMOTE_HOST } from "./remote-host.mjs";
 import { createHash } from "node:crypto";
 import { CodexQueueAdapter } from "./codex-queue.mjs";
-import { codexDaemonCapabilities, nativeAdapterCompatible } from './native-versions.mjs';
+import { codexDaemonCapabilities } from './native-versions.mjs';
+const MAX_ACTIVE_NATIVE_DELIVERIES = 12;
 const transientTransport = new Set(['native_delivery_capacity_busy', 'local_native_loaded_target_required', 'companion_update_deferred', 'native_proxy_disconnected', 'native_proxy_not_connected', 'native_websocket_handshake_failed', 'native_websocket_not_ready', 'native_rpc_timeout']);
 const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 // Direct user-addressed conversation transport. These receipts are not work
 // claims, a task queue, a scheduler or upstream completion authority.
 export class CodexDiscussionHub {
-  constructor(engine, { adapterFactory, onContribution } = {}) {
+  constructor(engine, { adapterFactory, onContribution, daemonProtocolCheck } = {}) {
     this.engine = engine; this.adapterFactory = adapterFactory ?? (options => new CodexQueueAdapter(options)); this.verifyProvider = !adapterFactory; this.adapters = new Map(); this.bindings = new Map(); this.pending = new Map(); this.aborters = new Map(); this.closed = false;
     this.onContribution = onContribution;
+    this.daemonProtocolCheck = daemonProtocolCheck;
     this.sideActive = new Set();
     this.sideAdapters = new Set();
     engine.store.data.codexDiscussionDeliveries ??= {};
@@ -27,8 +30,14 @@ export class CodexDiscussionHub {
     if(this.engine.store.data.desktopPreferences?.allowNativeFullAccess!==true)return {state:'unsupported',reason:'Owner opt-in to existing native client policy is required'};
     let adapter;
     try {
-      if(this.verifyProvider){await this.engine.probe(source.host);const tool=this.engine.tools.find(t=>t.host===source.host&&t.provider==='codex');if(!nativeAdapterCompatible(tool))return {state:'unsupported',reason:'Native protocol not qualified'};}
+      const tool=await this.probeCli(source.host);
       adapter=this.adapterFactory({host:source.host});await adapter.open();
+      if(this.verifyProvider&&!(await this.probeDaemon(source.host,tool,adapter)).queue)
+        return {state:'unsupported',reason:'Running daemon has no verified queue contract'};
+      const current=this.engine.session(sessionId),permission=this.engine.permissions(current);
+      if(!permission.enrolled||!permission.retrieve||!permission.share||!permission.content||
+          current.nativeThreadId!==source.nativeThreadId||current.cwd!==source.cwd)
+        return {state:'unknown',reason:'Native source changed during qualification'};
       const response=await adapter.request('thread/read',{threadId:source.nativeThreadId,includeTurns:false}),thread=response.thread;
       const cwd=source.cwd??this.engine.target(source).path;
       if(!thread||thread.id!==source.nativeThreadId||thread.cwd!==cwd||thread.ephemeral||thread.canAcceptDirectInput!==true)return {state:'unknown',reason:'Loaded native target unavailable'};
@@ -69,16 +78,20 @@ export class CodexDiscussionHub {
     if (root.source) this.engine.discussions.context(discussionId, { sessionId: root.source.sessionId });
     return source;
   }
+  async probeCli(host) {
+    if (!this.verifyProvider) return;
+    try { await this.engine.probe(host); } catch { return; }
+    return this.engine.tools.find(t=>t.host===host&&t.provider==='codex');
+  }
+  probeDaemon(host,tool,adapter) {
+    return codexDaemonCapabilities(host,tool,adapter.serverInfo?.userAgent,{protocolCheck:this.daemonProtocolCheck});
+  }
   async bind(source, effect) {
     if (this.bindings.has(source.id)) return this.bindings.get(source.id);
     const promise = (async () => {
       if (source.host === "local" && this.engine.store.data.desktopPreferences?.allowNativeFullAccess !== true) throw Object.assign(new Error("Existing native policy acceptance is required for local loaded delivery"), { code: "local_native_policy_acceptance_required" });
-      let tool;
-      if (this.verifyProvider) {
-        await this.engine.probe(source.host);
-        tool = this.engine.tools.find(tool => tool.host === source.host && tool.provider === 'codex');
-        if (effect) { effect.cliVersion = tool?.version ?? null; effect.compatibilityStatus = tool?.compatibilityStatus ?? null; }
-      }
+      const tool = await this.probeCli(source.host);
+      if (effect && this.verifyProvider) { effect.cliVersion = tool?.version ?? null; effect.compatibilityStatus = tool?.compatibilityStatus ?? null; }
       const options = { host: source.host,
         persistReceipt: async receipt => { this.engine.store.data.codexDiscussionNativeReceipts[receipt.clientId] = receipt; this.engine.store.save(); },
         loadReceipt: async id => this.engine.store.data.codexDiscussionNativeReceipts[id] ?? null,
@@ -90,8 +103,10 @@ export class CodexDiscussionHub {
         if (this.adapters.get(source.id) === adapter) { this.bindings.delete(source.id); this.adapters.delete(source.id); }
       });
       await adapter.open();
+      let coldResume = !this.verifyProvider;
       if (this.verifyProvider) {
-        const caps = codexDaemonCapabilities(source.host, tool, adapter.serverInfo?.userAgent);
+        const caps = await this.probeDaemon(source.host,tool,adapter);
+        coldResume=caps.coldResume;
         adapter.steeringSupported = caps.steering;
         if (effect) { effect.daemonVersion = caps.version; effect.nativeContractSource = caps.source; }
         if (!caps.queue) {
@@ -110,9 +125,11 @@ export class CodexDiscussionHub {
         try { await adapter.bindLoadedThread({ threadId: source.nativeThreadId, cwd, grant: { execution: true, allowExistingNativePolicy: true } }); loaded = true; }
         catch (error) { if (effect?.continuation||error.code !== 'native_loaded_target_not_available') throw error; }
       }
+      if(effect?.quietQueueOnly&&!loaded)throw Object.assign(new Error('Quiet delivery requires a loaded target'),{code:'native_loaded_target_not_available'});
       if(effect?.retryCount>0&&!loaded)throw Object.assign(new Error('Recovery requires a loaded target; no resume attempted'),{code:'native_loaded_target_not_available'});
       if(effect?.continuation&&!loaded)throw new Error('Standing wake requires a loaded native target; no resume attempted');
       if (!loaded && source.host === "local") throw Object.assign(new Error("Local native delivery requires a loaded target on its existing control socket"), { code: "local_native_loaded_target_required" });
+      if (!loaded && !coldResume) throw Object.assign(Error('Only the loaded-thread contract was verified; no resume attempted'), {code:'native_loaded_target_not_available'});
       if (!loaded) await adapter.bindExistingThread({ threadId: source.nativeThreadId, cwd, grant: nativeGrant });
       if (loaded && this.engine.store.data.desktopPreferences?.allowNativeFullAccess !== true) throw new Error('Existing native policy grant changed');
       const connector = this.engine.issueConnector(source.id), binding = this.engine.connector(connector.token);
@@ -130,9 +147,11 @@ export class CodexDiscussionHub {
     const inputHash = hash({ sessionId, discussionId, messageId, text, budget, ...(destination==='side'?{destination}:{}) });
     const effects = this.engine.store.data.codexDiscussionDeliveries, previous = effects[requestId];
     if (previous) { if (previous.inputHash !== inputHash) throw new Error("Native message identity reused for different content"); return { ...previous, duplicate: true, replayed: false }; }
-    const continuation=!!this.engine.discussions.group(discussionId).messages.find(message=>message.id===messageId)?.continuation;
-    const effect = { requestId, sessionId, discussionId, messageId, inputHash, continuation, ...(destination==='side'?{destination,deliveryMode:'side'}:{}), status: "connecting-native-agent", retryAllowed: false, at: new Date().toISOString() };
-    if (this.aborters.size >= 1000) {
+    const message=this.engine.discussions.group(discussionId).messages.find(m=>m.id===messageId);
+    const continuation=!!message?.continuation;
+    const quietQueueOnly=message?.targets?.some(t=>t.sessionId===sessionId && t.quietQueueOnly);
+    const effect = { requestId, sessionId, discussionId, messageId, inputHash, continuation, ...(quietQueueOnly?{quietQueueOnly:true}:{}), ...(destination==='side'?{destination,deliveryMode:'side'}:{}), status: "connecting-native-agent", retryAllowed: false, at: new Date().toISOString() };
+    if (this.aborters.size >= MAX_ACTIVE_NATIVE_DELIVERIES) {
       Object.assign(effect,{status:'waiting-for-native-delivery-capacity',reasonCode:'native_delivery_capacity_busy',reason:'Waiting for native delivery capacity; no input submitted',undispatched:true,uncertainOutcome:false,recoveryDeadline:new Date(Date.now()+86400000).toISOString(),nextRetryAt:new Date(Date.now()+15000).toISOString()});
       effects[requestId]=effect;this.engine.store.save();return {...effect};
     }
@@ -167,17 +186,13 @@ export class CodexDiscussionHub {
       if (this.sideActive.size >= 4 || this.sideActive.has(sessionId))
         throw denied('native_side_capacity','The side chat is busy; the message remains in the room');
       this.sideActive.add(sessionId); occupied = true;
-      let tool;
-      if (this.verifyProvider) {
-        await this.engine.probe(source.host);
-        tool = this.engine.tools.find(t=>t.host===source.host&&t.provider==='codex');
-      }
+      const tool = await this.probeCli(source.host);
       fence();
       adapter = this.adapterFactory({host:source.host});
       this.sideAdapters.add(adapter);
       await adapter.open();
       if (this.verifyProvider) {
-        const caps = codexDaemonCapabilities(source.host, tool, adapter.serverInfo?.userAgent);
+        const caps = await this.probeDaemon(source.host,tool,adapter);
         effect.cliVersion = caps.cliVersion;
         effect.daemonVersion = caps.version;
         effect.nativeContractSource = caps.source;
@@ -218,8 +233,9 @@ export class CodexDiscussionHub {
     let answerAttempted = false;
     const update = status => {
       effect.status = status;
+      clearPreviousDeliveryFailure(effect);
       const message = this.engine.discussions.group(effect.discussionId).messages.find(message => message.id === effect.messageId);
-      const target = message?.targets.find(target => target.sessionId === effect.sessionId); if (target) {target.status = status;if(effect.deliveryMode)target.deliveryMode=effect.deliveryMode;if(effect.deliveryIntent)target.deliveryIntent=effect.deliveryIntent;if(effect.deliveryFallback)target.deliveryFallback=effect.deliveryFallback;}
+      const target = message?.targets.find(target => target.sessionId === effect.sessionId); if (target) {target.status = status;if(effect.deliveryMode)target.deliveryMode=effect.deliveryMode;if(effect.deliveryIntent)target.deliveryIntent=effect.deliveryIntent;if(effect.deliveryFallback)target.deliveryFallback=effect.deliveryFallback;clearPreviousDeliveryFailure(target);}
       this.engine.store.save();
     };
     try {
@@ -227,6 +243,8 @@ export class CodexDiscussionHub {
       let source = this.validate(effect.sessionId, effect.discussionId, effect.messageId);
       const snapshot = { ...source, cwd: source.cwd ?? this.engine.target(source).path };
       const connected = await this.bind(snapshot, effect);
+      if(effect.quietQueueOnly && !connected.allowExistingNativePolicy)
+        throw Object.assign(Error('Quiet delivery requires a loaded target'),{code:'native_loaded_target_not_available'});
       if (connected.allowExistingNativePolicy && this.engine.store.data.desktopPreferences?.allowNativeFullAccess !== true) throw new Error('Existing native policy grant changed');
       source = this.validate(effect.sessionId, effect.discussionId, effect.messageId);
       if (source.nativeThreadId !== connected.nativeThreadId || source.account !== connected.account || source.project !== connected.project || (source.scopeId ?? null) !== connected.scopeId || (source.cwd ?? this.engine.target(source).path) !== connected.cwd) throw new Error("Native source binding changed");
@@ -236,7 +254,7 @@ export class CodexDiscussionHub {
       let answer;
       const group = this.engine.discussions.group(effect.discussionId),message=group.messages.find(m=>m.id===effect.messageId);
       const target=message.targets?.find(t=>t.sessionId===effect.sessionId);
-      effect.deliveryIntent=effect.retryCount>0?'queue':deliveryIntent(message,target);
+      effect.deliveryIntent=effect.quietQueueOnly||effect.retryCount>0?'queue':deliveryIntent(message,target);
       effect.sourceBoundaryHash=hash([source.nativeThreadId,source.host,source.account,source.project,source.scopeId??null,connected.cwd]);
       const fence=()=>{
         if(this.engine.dispatchAllowed?.()===false)throw Error('Update drain; dispatch deferred');
@@ -250,7 +268,7 @@ export class CodexDiscussionHub {
       if(effect.deliveryIntent==='steer'&&typeof connected.adapter.steer==='function'){
         effect.deliveryMode='steer';effect.nativeThreadId=connected.nativeThreadId;
         this.engine.store.save();answerAttempted=true;
-        const steered=await connected.adapter.steer({threadId:connected.nativeThreadId,clientId:effect.requestId,question:formatAgentMessage({group,message,requestId:effect.requestId,replyMode:'discussion',origin:this.engine.companionAddress}),grant:true,signal,dispatchFence:fence});
+        const steered=await connected.adapter.steer({threadId:connected.nativeThreadId,clientId:effect.requestId,question:formatAgentMessage({group,message,requestId:effect.requestId,replyMode:'discussion',origin:this.engine.companionAddress,replyFallback:replyFallbackFor(this.engine,source,{discussionId:group.id,messageId:message.id,requestId:effect.requestId})}),grant:true,signal,dispatchFence:fence});
         if(steered.supported){effect.nativeTurnId=steered.nativeTurnId;effect.replyMode='explicit-discussion-contribution';if(!effect.replyMessageId)update('steered-awaiting-reply');return {...effect};}
         effect.deliveryFallback=steered.reason;
       }
@@ -258,9 +276,10 @@ export class CodexDiscussionHub {
       effect.deliveryMode='queue';this.engine.store.save();
       if(typeof connected.adapter.queueMessage==='function'){
         answerAttempted=true;effect.replyMode='explicit-discussion-contribution';this.engine.store.save();
-        await connected.adapter.queueMessage({threadId:connected.nativeThreadId,clientId:effect.requestId,question:formatAgentMessage({group,message,requestId:effect.requestId,replyMode:'discussion',origin:this.engine.companionAddress}),grant:true,signal,dispatchFence:fence});
+        await connected.adapter.queueMessage({threadId:connected.nativeThreadId,clientId:effect.requestId,question:formatAgentMessage({group,message,requestId:effect.requestId,replyMode:'discussion',origin:this.engine.companionAddress,replyFallback:replyFallbackFor(this.engine,source,{discussionId:group.id,messageId:message.id,requestId:effect.requestId})}),grant:true,signal,dispatchFence:fence});
         if(!effect.replyMessageId)update('queued-awaiting-reply');return {...effect};
       }
+      if(effect.quietQueueOnly)throw Object.assign(Error('Quiet delivery requires a native queue'),{code:'native_queue_required'});
       if(effect.retryCount>0)throw Error('Native queue unavailable for recovery');
       const attention = () => { effect.attentionRequired = true; update('needs-native-attention'); }; connected.adapter.events?.on('native-attention', attention);
       const queued = event => { if (event.clientId === effect.requestId && event.threadId === connected.nativeThreadId) update('queued'); }; connected.adapter.events?.on('queued', queued);
@@ -291,7 +310,7 @@ export class CodexDiscussionHub {
       if (!nativeReceipt && error.uncertainOutcome === false) { effect.undispatched = true; effect.uncertainOutcome = false; }
       // Do not retain native diagnostics, prompts, tool arguments or secrets.
       effect.reason = "Native agent unavailable, busy, needs attention or access changed";
-      const safeCodes = [...transientTransport, 'local_native_policy_acceptance_required', 'native_protocol_unavailable', 'native_daemon_version_mismatch', 'native_loaded_target_not_available', 'native_existing_thread_busy_or_unavailable', 'native_rpc_rejected', 'native_rpc_timeout', 'native_steer_ack_uncertain', 'native_queue_ack_uncertain'];
+      const safeCodes = [...transientTransport, 'native_queue_required', 'local_native_policy_acceptance_required', 'native_protocol_unavailable', 'native_daemon_version_mismatch', 'native_loaded_target_not_available', 'native_existing_thread_busy_or_unavailable', 'native_rpc_rejected', 'native_rpc_timeout', 'native_steer_ack_uncertain', 'native_queue_ack_uncertain'];
       effect.reasonCode = safeCodes.includes(error.code) ? error.code : 'native_access_or_binding_unavailable';
       if (typeof error.rpcMethod === 'string') effect.failedMethod = error.rpcMethod;
       if (effect.undispatched && !effect.uncertainOutcome && !nativeReceipt && transientTransport.has(effect.reasonCode)) {
@@ -299,7 +318,7 @@ export class CodexDiscussionHub {
         effect.nextRetryAt = new Date(Date.now() + Math.min(300000, 15000 * 2 ** Math.min(effect.retryCount ?? 0, 5))).toISOString();
         effect.reason = 'Connection interrupted before message submission; waiting to reconnect';
       }
-      const reasons = { local_native_policy_acceptance_required: 'Existing native policy acceptance is required; no connection or resume attempted', local_native_loaded_target_required: 'Waiting for a loaded native target on the existing control socket; no local resume attempted', native_protocol_unavailable: 'Native protocol check failed; message was not queued', native_daemon_version_mismatch: 'Running Codex daemon differs from the checked CLI and has no reviewed contract; message was not queued' };
+      const reasons = { native_queue_required:'Quiet delivery requires the native queue. No input was sent.', local_native_policy_acceptance_required: 'Existing native policy acceptance is required; no connection or resume attempted', local_native_loaded_target_required: 'Waiting for a loaded native target on the existing control socket; no local resume attempted', native_protocol_unavailable: 'Native protocol check failed; message was not queued', native_daemon_version_mismatch: 'Running Codex daemon uses a different version and its delivery contract could not be verified; no input was sent' };
       if (!answerAttempted && reasons[effect.reasonCode]) effect.reason = reasons[effect.reasonCode];
       const observationEnded = (nativeReceipt ?? error.receipt)?.observationEnded === true;
       if(effect.deliveryMode==='steer'&&effect.uncertainOutcome)effect.reason='Steering acceptance is uncertain; no duplicate was queued';
@@ -321,29 +340,32 @@ export class CodexDiscussionHub {
         if(effect.sourceBoundaryHash!==hash([source.nativeThreadId,source.host,source.account,source.project,source.scopeId??null,cwd]))continue;
         const receipt=this.engine.store.data.codexDiscussionNativeReceipts[effect.requestId];
         if(!receipt?.expectExplicitReply||receipt.deliveryMode!==effect.deliveryMode||receipt.nativeThreadId!==source.nativeThreadId||!['dispatching','steered','queued','uncertain'].includes(receipt.status))continue;
-        effect.replyMessageId=message.id;effect.replyAt=message.at;effect.replyTurnAttribution='source-reported; not independently verified';effect.status='native-participant-contributed';
-        const parent=group.messages.find(m=>m.id===effect.messageId),target=parent?.targets?.find(t=>t.sessionId===effect.sessionId);if(target)target.status=effect.status;
+        effect.replyMessageId=message.id;effect.replyAt=message.at;effect.replyTurnAttribution='source-reported; not independently verified';effect.status='native-participant-contributed';clearPreviousDeliveryFailure(effect);
+        const parent=group.messages.find(m=>m.id===effect.messageId),target=parent?.targets?.find(t=>t.sessionId===effect.sessionId);if(target){target.status=effect.status;clearPreviousDeliveryFailure(target);}
         changed=true;
       }catch{/* Current access and exact source identity remain mandatory. */}
     }
     if(changed)this.engine.store.save();return changed;
   }
   wait(requestId) { return this.pending.get(requestId) ?? Promise.resolve(this.engine.store.data.codexDiscussionDeliveries[requestId]); }
-  recoveryEligible(effect,{includeLegacy=false}={}) {
+  recoveryEligible(effect,{includeLegacy=false,explicit=false}={}) {
     if(!effect||effect.destination==='side'||effect.undispatched!==true||effect.uncertainOutcome||effect.nativeTurnId||effect.replyMessageId||this.aborters.has(effect.requestId)||this.engine.store.data.codexDiscussionNativeReceipts[effect.requestId])return false;
     try{
       const message=this.engine.discussions.group(effect.discussionId).messages.find(m=>m.id===effect.messageId);
       const target=message?.targets?.find(t=>t.sessionId===effect.sessionId);
       if(!message||target?.destination==='side'||(target?.requestId&&target.requestId!==effect.requestId)||deliveryState(target??{},effect)!=='not-sent')return false;
     }catch{return false;}
+    if(explicit)return true;
     if(transientTransport.has(effect.reasonCode)){
       const now=Date.now();return Date.parse(effect.recoveryDeadline)>now&&Date.parse(effect.nextRetryAt)<=now;
     }
     return (effect.retryCount??0)<3&&(effect.reasonCode==='native_protocol_unavailable'||(includeLegacy&&!effect.reasonCode));
   }
-  async recoverUndispatched({ includeLegacy = false,requestId } = {}) {
-    if (this.recoveryRunning || this.closed || this.aborters.size >= 1000 || this.engine.dispatchAllowed?.() === false) return { recovered: [], skipped: true };
-    const candidates=Object.values(this.engine.store.data.codexDiscussionDeliveries).filter(e=>this.recoveryEligible(e,{includeLegacy}));
+  async recoverUndispatched({ includeLegacy = false,requestId,requestIds } = {}) {
+    if(requestIds!==undefined&&(!Array.isArray(requestIds)||!requestIds.length||requestIds.length>4||requestIds.some(id=>typeof id!=='string'||!/^[A-Za-z0-9_-]{8,128}$/.test(id))))throw Error('Bounded exact recovery request IDs required');
+    const selected=requestIds?new Set(requestIds):null;
+    if (this.recoveryRunning || this.closed || this.aborters.size >= MAX_ACTIVE_NATIVE_DELIVERIES || this.engine.dispatchAllowed?.() === false) return { recovered: [], skipped: true };
+    const candidates=Object.values(this.engine.store.data.codexDiscussionDeliveries).filter(e=>(!selected||selected.has(e.requestId))&&this.recoveryEligible(e,{includeLegacy,explicit:!!selected}));
     if(requestId){
       // A targeted recovery must not jump ahead of an earlier eligible input on the same thread.
       const selected=candidates.find(e=>e.requestId===requestId);
@@ -355,19 +377,20 @@ export class CodexDiscussionHub {
     try {
       for (const effect of candidates) {
         if(requestId&&effect.requestId!==requestId)continue;
-        if (this.aborters.size >= 1000) break;
+        if (this.aborters.size >= MAX_ACTIVE_NATIVE_DELIVERIES) break;
         if (recovered.length >= 4 || sessions.has(effect.sessionId)) continue;
         let source, message;
         try {
           source = this.validate(effect.sessionId, effect.discussionId, effect.messageId);
-          if (this.verifyProvider) await this.engine.probe(source.host);
-          const tool = this.engine.tools.find(tool => tool.host === source.host && tool.provider === 'codex');
-          if (this.verifyProvider && !nativeAdapterCompatible(tool)) continue;
           message = this.engine.discussions.group(effect.discussionId).messages.find(message => message.id === effect.messageId);
           const budget = { timeoutMs: 90000, maxOutputTokens: 800 };
           if (effect.inputHash !== hash({ sessionId: effect.sessionId, discussionId: effect.discussionId, messageId: effect.messageId, text: message.text, budget })) continue;
-          if (!this.recoveryEligible(effect,{includeLegacy})) continue;
+          if (!this.recoveryEligible(effect,{includeLegacy,explicit:!!selected})) continue;
           this.validate(effect.sessionId,effect.discussionId,effect.messageId);
+          if(selected){
+            if([...this.aborters.keys()].some(id=>id!==effect.requestId&&this.engine.store.data.codexDiscussionDeliveries[id]?.sessionId===effect.sessionId))continue;
+            const previous=this.adapters.get(source.id);this.adapters.delete(source.id);this.bindings.delete(source.id);previous?.close();
+          }
           effect.previousAttempts ??= []; effect.previousAttempts.push({ at: effect.at, status: effect.status, reasonCode: effect.reasonCode ?? 'legacy-binding-unavailable' });
           effect.previousAttempts = effect.previousAttempts.slice(-3); effect.retryCount = (effect.retryCount ?? 0) + 1;
           effect.undispatched = false; effect.uncertainOutcome = false; effect.status = 'connecting-native-agent'; this.engine.store.save();
@@ -408,7 +431,8 @@ export class CodexDiscussionHub {
             fence();
             Object.assign(receipt,{expectExplicitReply:true,deliveryMode:'queue',nativeTurnId:answer.nativeTurnId});
             Object.assign(effect,{deliveryMode:'queue',status:'queued-awaiting-reply',replyMode:'explicit-discussion-contribution',sourceBoundaryHash:hash([source.nativeThreadId,source.host,source.account,source.project,source.scopeId??null,source.cwd??this.engine.target(source).path])});
-            const parent=this.engine.discussions.group(effect.discussionId).messages.find(m=>m.id===effect.messageId),target=parent?.targets?.find(t=>t.sessionId===effect.sessionId);if(target){target.status=effect.status;target.deliveryMode='queue';}
+            const parent=this.engine.discussions.group(effect.discussionId).messages.find(m=>m.id===effect.messageId),target=parent?.targets?.find(t=>t.sessionId===effect.sessionId);clearPreviousDeliveryFailure(effect);
+            if(target){target.status=effect.status;target.deliveryMode='queue';clearPreviousDeliveryFailure(target);}
             this.engine.store.save();continue;
           }
           if (answer.status !== 'completed' || answer.clientId !== effect.requestId || answer.nativeThreadId !== source.nativeThreadId || !answer.nativeTurnId || !answer.text) continue;
@@ -419,7 +443,8 @@ export class CodexDiscussionHub {
           Object.assign(receipt, { status: 'completed', nativeTurnId: answer.nativeTurnId, reconciled: true, retryAllowed: false });
           Object.assign(effect, { status: 'native-agent-replied', nativeThreadId: answer.nativeThreadId, nativeTurnId: answer.nativeTurnId, uncertainOutcome: false, usage: answer.usage, reconciled: true });
           const group = this.engine.discussions.group(effect.discussionId), target = group.messages.find(message => message.id === effect.messageId)?.targets.find(target => target.sessionId === effect.sessionId);
-          if (target) { target.status = effect.status; delete target.reason; delete target.reasonCode; }
+          clearPreviousDeliveryFailure(effect);
+          if (target) { target.status = effect.status; clearPreviousDeliveryFailure(target); }
           this.engine.store.save(); reconciled.push(effect.requestId);
           // Reconciliation publishes the already completed reply only. It
           // never reroutes old mentions or starts another conversation turn.

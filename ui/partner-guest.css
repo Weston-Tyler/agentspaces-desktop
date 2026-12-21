@@ -1,0 +1,36 @@
+*{box-sizing:border-box}
+body{margin:0;background:#f5f5f7;color:#17171a;font:16px/1.55 Inter,"Segoe UI",system-ui,sans-serif}
+main{width:min(760px,100%);margin:auto;padding:clamp(18px,5vw,42px)}
+header,header b,.heading,.receipt{display:flex;align-items:center;gap:10px}
+header,.heading,.receipt{justify-content:space-between;flex-wrap:wrap}
+header{padding-bottom:22px;border-bottom:1px solid #d8dee8}
+.mark{display:grid;grid-template-columns:repeat(2,9px);gap:3px}
+.mark i{width:9px;height:9px;border:1px solid currentColor;border-radius:3px}
+.mark i:first-child,.mark i:last-child{background:currentColor}
+header{margin-top:6px;padding:21px 24px;border:0;border-radius:19px;background:#0a0a0c;color:white}
+header b{letter-spacing:-.045em;font-size:19px}
+header span{color:#d2d2da;font-size:14px}
+header .mark{color:white}
+#welcome{border:1px solid #dedee4;background:white;border-radius:22px;padding:clamp(22px,5vw,42px)}
+#welcome h1{margin-bottom:20px}
+#welcome button{margin-top:10px}
+#access{color:#3255b5;font-size:14px}
+h1{font-size:clamp(28px,5vw,42px);letter-spacing:-.045em;line-height:1.17;margin:0}
+h2{font-size:19px;margin:30px 0 6px;letter-spacing:-.02em}
+.heading,#welcome{margin:34px 0 14px}
+#title{flex:1 1 220px;min-width:0}
+p,h1,b{white-space:pre-wrap;overflow-wrap:anywhere}
+p{margin:8px 0 16px;color:#51515b}
+article{background:white;padding:16px 20px;margin-top:12px;border:1px solid #dfe5ed;border-radius:14px}
+button,textarea{font:inherit;padding:11px 16px;border-radius:10px}
+button{border-radius:999px;cursor:pointer;background:#17171a;color:white;border:1px solid transparent;font-weight:600}
+button:hover{background:#38383d}
+button:disabled{cursor:wait;opacity:.6}
+button.secondary{background:white;color:#202026;border-color:#cdd8ed;padding:8px 14px;font-size:14px}
+button.secondary:hover{background:#eef3ff}
+button:focus-visible,textarea:focus-visible{outline:3px solid #668ade;outline-offset:3px}
+textarea{display:block;width:100%;resize:vertical;border:1px solid #b7c1d2;margin-bottom:12px}
+small,.detail,[role=status]{font-size:14px;color:#52607a}
+#updated,[role=status]{margin-top:24px}
+#updated:empty,[role=status]:empty{margin:0}
+#receipts{margin-top:18px}

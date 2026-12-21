@@ -136,3 +136,17 @@ test('steering is independently qualified with exact turn and stable client iden
   const s=steeringFixture();change(s);const r=await probe('fixture-steer-'+version,s);assert.equal(r.compatible,true);assert.equal(r.steering.compatible,false);
  }
 });
+
+test('live-daemon probe is independent of a cached CLI and permits loaded-only contracts', async()=>{
+ const version='0.901.2';
+ await probe(version,fixture());
+ const live=fixture();
+ delete live.ThreadResumeResponse;
+ delete live.ThreadListParams;
+ const result=await checkCodexProtocol('local',{version,runningDaemon:true,collectSchemas:async()=>live});
+ assert.equal(result.compatible,false);
+ assert.equal(result.loadedQueue,true);
+ delete live.ThreadQueueAddResponse;
+ const changed=await checkCodexProtocol('local',{version,runningDaemon:true,collectSchemas:async()=>live});
+ assert.equal(changed.loadedQueue,false);
+});

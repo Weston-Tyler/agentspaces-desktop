@@ -1,4 +1,4 @@
-import { REMOTE_HOST, assertSavedHostIdentity } from "./remote-host.mjs";
+import { REMOTE_HOST, COMPANION_SOURCE_HOST, assertSavedHostIdentity } from "./remote-host.mjs";
 import { readFileSync, existsSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -20,7 +20,7 @@ function previousHostGraph(index, host) {
 export function scopePathExcluded(path, host, exclusions = []) {
   if (
     typeof path !== "string" ||
-    /(?:^|[\\/])patent[ _-]?foundations(?:[\\/]|$)/i.test(path)
+    /(?:^|[\\/])(?:patent[ _-]?foundations|\.agentspaces-desktop(?:-native)?)(?:[\\/]|$)/i.test(path)
   )
     return true;
   const norm = (p) => normalizeHostPath(p, host);
@@ -239,7 +239,9 @@ export class WorkspaceMap {
           throw new Error(
             "Workspace roots/exclusions must be absolute on their host",
           );
+    if(input.projectOnly===true && (hosts.length!==1||hosts[0]!=="local"||roots.local?.length!==1))throw Error("Project-only mode needs one local project folder.");
     return {
+      ...(input.projectOnly===true?{projectOnly:true}:{}),
       id: this.index?.profile?.id ?? "scope-" + randomUUID(),
       hosts: [...new Set(hosts)],
       providers: [...new Set(providers)],
@@ -251,7 +253,20 @@ export class WorkspaceMap {
       active: true,
     };
   }
-  async scan(input, { continuePages = false, catalogOnly = false } = {}) {
+  refreshRecent({ preferredHost } = {}) {
+    const now=this.engine.clock?.() ?? Date.now();
+    if (!this.index?.profile?.active || this.index.fixture) return {status:'scope-unavailable',modelCalls:0};
+    if (this.running) return {status:'refreshing',observedAt:this.index.recentMetadataObservedAt??null,modelCalls:0};
+    if (this.recentRefreshAt!==undefined && now-this.recentRefreshAt<30000) return {...this.recentRefreshState,modelCalls:0};
+    this.recentRefreshAt=now;
+    this.recentRefreshState={status:'refreshing',observedAt:this.index.recentMetadataObservedAt??null};
+    this.recentRefreshPromise=this.scan(this.index.profile,{catalogOnly:true,recentOnly:true,preferredHost}).then(()=>{
+      this.recentRefreshState={status:'observed',observedAt:this.index.recentMetadataObservedAt};
+    }).catch(()=>{this.recentRefreshState={status:'unavailable',observedAt:this.index?.recentMetadataObservedAt??null};});
+    return {...this.recentRefreshState,modelCalls:0};
+  }
+  async scan(input, { continuePages = false, catalogOnly = false, recentOnly = false, preferredHost } = {}) {
+    if (recentOnly && !catalogOnly) throw new Error('Recent discovery is metadata-only');
     if (continuePages && this.index?.fixture)
       throw new Error(
         "Fixture metadata never triggers a native discovery pass",
@@ -267,14 +282,15 @@ export class WorkspaceMap {
       errors = [],
       cursors = {},
       collected = new Map();
-    if (continuePages && this.index?.profile.id === profile.id)
+    if (!profile.projectOnly && continuePages && this.index?.profile.id === profile.id)
       for (const s of this.index.sessions ?? []) collected.set(s.id, s);
     const started = Date.now();
     try {
-      for (const host of profile.hosts) {
+      for (const host of [...profile.hosts].sort((a,b)=>Number(b===preferredHost)-Number(a===preferredHost))) {
         if (this.cancelled)
           throw new Error("Inventory cancelled; previous index preserved");
-        await e.probe(host);
+        if(profile.projectOnly)continue;
+        if (!recentOnly) await e.probe(host);
         for (const provider of profile.providers) {
           if (provider === "grok") continue; // Grok registers from its live MCP session.
           const tool = e.tools.find(
@@ -289,7 +305,7 @@ export class WorkspaceMap {
             });
             continue;
           }
-          const archives = provider === "codex" ? [false, true] : [false];
+          const archives = provider === "codex" && !recentOnly ? [false, true] : [false];
           for (const archived of archives) {
             const key = host + ":" + provider + ":" + archived;
             let cursor = continuePages
@@ -359,7 +375,7 @@ export class WorkspaceMap {
                 cursor = next;
               } while (
                 cursor !== null &&
-                pages < 20 &&
+                pages < (recentOnly ? 1 : 20) &&
                 Date.now() - started < 120000
               );
               cursors[key] = cursor;
@@ -384,7 +400,7 @@ export class WorkspaceMap {
         if (this.cancelled)
           throw new Error("Inventory cancelled; previous index preserved");
         if (catalogOnly) {
-          const retain = this.index?.profile?.active && !this.index.fixture && this.index.profile.account === profile.account && JSON.stringify(this.index.profile.roots) === JSON.stringify(profile.roots);
+          const retain = !profile.projectOnly && this.index?.profile?.active && !this.index.fixture && this.index.profile.account === profile.account && JSON.stringify(this.index.profile.roots) === JSON.stringify(profile.roots);
           const prior = retain ? previousHostGraph(this.index, host) : { nodes: [], edges: [] };
           const nodes = prior.nodes.filter(node => !node.path || !scopePathExcluded(node.path, host, profile.exclusions[host] ?? [])), ids = new Set(nodes.map(node => node.id));
           graphs.push({ host, nodes, edges: prior.edges.filter(edge => ids.has(edge.from) && ids.has(edge.to)), cursor: retain ? this.index.filesystemCursors?.[host] ?? null : null, coverage: { roots: [], directories: 0, files: 0, excluded: 0, errors: [], limits: [nodes.length ? "Native metadata refreshed; file index retains its prior captured revisions" : "Thread catalog only; repository and file inventory has not run"] } });
@@ -456,15 +472,15 @@ export class WorkspaceMap {
       // Carry that opt-in forward only if it happened during this scan and the
       // committed workspace still covers the original scope and host.
       const currentScope = this.index?.profile;
-      if (!grokEnabledAtStart && currentScope?.active && currentScope.id === profile.id &&
+      if (!profile.projectOnly && !grokEnabledAtStart && currentScope?.active && currentScope.id === profile.id &&
           currentScope.account === profile.account && currentScope.providers.includes('grok') &&
-          profile.hosts.includes('local') && !profile.providers.includes('grok')) {
+          profile.hosts.includes(COMPANION_SOURCE_HOST) && !profile.providers.includes('grok')) {
         profile.providers.push('grok');
       }
       // Registration can complete during any awaited discovery call. A paginated
       // catalog snapshot is not a revocation of that durable source binding.
       // Reconcile at commit, retaining only the current owning profile boundary.
-      for (const record of Object.values(e.store.data.nativeSourceBindings ?? {})) {
+      for (const record of Object.values(profile.projectOnly?{}:e.store.data.nativeSourceBindings ?? {})) {
         const identity = record.identity, connector = e.store.data.connectors[record.connectorKey];
         if (!identity || !connector || connector.sessionId !== identity.sessionId ||
           identity.scopeId !== profile.id || identity.account !== profile.account ||
@@ -484,6 +500,19 @@ export class WorkspaceMap {
           registrationProvenance:{metadataObserved:true,retained:true,executionState:'unknown'} };
         if (source.scopeId !== profile.id || source.account !== profile.account) continue;
         collected.set(identity.sessionId,source);
+      }
+      // Discovery pages and offline hosts are observations, not revocations.
+      // Keep dated metadata under the current owning scope; never retain an
+      // activity assertion or bypass a newly narrowed host/provider/path scope.
+      let retainedMetadata = false;
+      if (this.index?.profile?.active && this.index.profile.id === profile.id && this.index.profile.account === profile.account && !this.index.fixture) {
+        for (const prior of this.index.sessions ?? []) {
+          if (collected.has(prior.id) || prior.fixture || prior.scopeId !== profile.id || prior.account !== profile.account ||
+              !profile.hosts.includes(prior.host) || !profile.providers.includes(prior.provider) ||
+              (prior.cwd ? scopePathExcluded(prior.cwd,prior.host,profile.exclusions[prior.host] ?? []) : profile.exclusions[prior.host]?.length)) continue;
+          collected.set(prior.id,{...prior,status:'unknown',metadataStale:true});
+          retainedMetadata = true;
+        }
       }
       const sessions = [...collected.values()].filter(
           (s) =>
@@ -506,8 +535,9 @@ export class WorkspaceMap {
           edges: graphs.flatMap((g) => g.edges),
           coverage: graphs.map((g) => ({ host: g.host, ...g.coverage })),
           errors,
-          cursors,
-          stale: false,
+          cursors: recentOnly ? this.index?.cursors ?? {} : cursors,
+          ...(recentOnly ? {recentMetadataObservedAt:new Date().toISOString()} : {}),
+          stale: retainedMetadata || [...collected.values()].some(source => source.metadataStale === true),
           modelCalls: 0,
         };
       for (const host of profile.hosts)
@@ -637,7 +667,7 @@ export class WorkspaceMap {
   sessionAllowed(session) {
     const p = this.index?.profile;
     return !!(
-      p?.active &&
+      p?.active && !p.projectOnly &&
       session.scopeId === p.id &&
       session.account === p.account &&
       p.hosts.includes(session.host) &&

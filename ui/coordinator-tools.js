@@ -7,7 +7,7 @@ export const roleBriefs={
   operations:'Check machine availability, reservations and delivery receipts. Ask before changing a running workload.',
   analyst:'Compare measured results with the saved target. Identify missing coverage before declaring the objective met.'
 };
-const stateLabel={waiting:'Waiting for the native connection · already queued for delivery',replied:'Recipient replied',accepted:'Transport accepted · reply unconfirmed',inbox:'Available in native inbox',unknown:'Outcome uncertain · do not resend','not-sent':'Not submitted','side-unavailable':'Side chat unavailable',pending:'In progress',unconfirmed:'No confirmed receipt'};
+const stateLabel={digest:'Saved to digest · no wake',waiting:'Waiting for the native connection · already queued for delivery',replied:'Recipient replied',accepted:'Transport accepted · reply unconfirmed',inbox:'Available in native inbox',unknown:'Outcome uncertain · do not resend','not-sent':'Not submitted','side-unavailable':'Side chat unavailable',pending:'In progress',unconfirmed:'No confirmed receipt'};
 export function deliveryPanel({section,el,btn,get,alive}){
   const box=section('Needs delivery'), rows=el('div');
   let attentionOnly=true;

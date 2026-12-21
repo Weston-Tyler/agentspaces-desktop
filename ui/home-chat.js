@@ -1,4 +1,4 @@
-import { checkAnswerRoute } from "./answer-connection.js";
+import { checkAnswerRoute, directApiChoices, externalApi, apiDisclosure } from "./answer-connection.js";
 const el = (tag, text, cls) => {
   const element = document.createElement(tag);
   if (text !== undefined && text !== null) element.textContent = text;
@@ -35,17 +35,31 @@ export function mountHomeChat(root, { api, notice, preferredHost, state = {}, dr
     for(const [key,name] of choices){const option=el("option",name);option.value=key;select.append(option);}
     select.value=initial; wrapper.append(select); return [wrapper,select];
   };
-  const [serviceLabel,provider]=pick("Answering service",[["codex","Codex · native login"],["claude","Claude Code · Anthropic API billing"]],"codex");
+  const [serviceLabel,provider]=pick("Answering service",[["codex","Codex · native login"],["claude","Claude Code · Anthropic API billing"],...directApiChoices],"codex");
   const [machineLabel,machine]=pick("Run on computer",hosts.map(h=>[h,h==="local"?"This computer":h+(sourceHosts.includes(h)?"":" · answer here only")]),hosts.includes(preferredHost)?preferredHost:sourceHosts.includes("local")?"local":sourceHosts[0]??"");
   const priceLabel=el("label","Maximum USD for this Claude answer"),price=el("input");
   Object.assign(price,{type:"number",min:"0.01",max:"5",step:"0.01",placeholder:"Enter a limit"});
   priceLabel.append(price);
   const check=el("button","Check connection","secondary");check.type="button";
   const details=el("fieldset",null,"answer-route"), explanation=el("p",null,"fineprint"),contextLabel=el("label","Include matching permitted work excerpts"),include=el("input");include.type="checkbox";include.checked=!draft;contextLabel.append(include);
-  details.append(el("legend","Answer connection"),serviceLabel,machineLabel,priceLabel,contextLabel,explanation,check);
+  const billingLabel=el("label","Allow API billing for this question"),billing=el("input");
+  billing.type="checkbox";billing.setAttribute("aria-label","Allow API billing for this question");billingLabel.append(billing);
+  let checkedModel;
+  const selectedHost=()=>externalApi(provider.value)?"companion":machine.value;
+  details.append(el("legend","Answer connection"),serviceLabel,machineLabel,priceLabel,contextLabel,explanation,billingLabel,check);
   const describe=()=>{priceLabel.hidden=price.disabled=provider.value!=="claude";price.required=!price.disabled;
-    explanation.textContent="Send uses "+(provider.value==="claude"?"your Anthropic API account":"your Codex login")+" on "+(machine.value||"no selected computer")+". "+(include.checked?"Matching permitted work may be sent with your question.":"Only your question is sent.")+" The board works without a model.";};
-  provider.onchange=machine.onchange=include.onchange=()=>{describe();status.textContent="Connection selection changed.";};describe();
+    const direct=externalApi(provider.value);
+    billingLabel.hidden=!direct;billing.disabled=!direct||!checkedModel;
+    machineLabel.hidden=machine.disabled=direct;
+    explanation.textContent=direct?(checkedModel?checkedModel+" · ":"")+apiDisclosure(include.checked):"Send uses "+(provider.value==="claude"?"your Anthropic API account":"your Codex login")+" on "+(machine.value||"no selected computer")+". "+(include.checked?"Matching permitted work may be sent with your question.":"Only your question is sent.")+" The board works without a model.";};
+  machine.onchange=include.onchange=()=>{billing.checked=false;describe();status.textContent="Connection selection changed.";};
+  provider.onchange=()=>{
+    checkedModel=undefined;
+    if(externalApi(provider.value))include.checked=false;
+    machine.onchange();
+    if(externalApi(provider.value))return check.onclick();
+  };
+  describe();
   form.append(label, details, actions, status); root.replaceChildren(history, messages, form);
   let running = false, disposed = false, deliveryId = null, dispatched = false,
     cancelled = false;
@@ -88,13 +102,14 @@ export function mountHomeChat(root, { api, notice, preferredHost, state = {}, dr
   const ensureActive = () => {
     if (cancelled || !current()) throw new Error("Question cancelled before inference");
   };
-  const findService = () => checkAnswerRoute({api,hosts,provider:provider.value,host:machine.value,ensureActive});
+  const findService = () => checkAnswerRoute({api,hosts,provider:provider.value,host:selectedHost(),ensureActive});
   check.onclick=async()=>{
     if(running)return;
-    const chosen={host:machine.value,provider:provider.value};details.disabled=submit.disabled=true;
-    try{await checkAnswerRoute({api,hosts,...chosen});showStatus(chosen.provider+" on "+chosen.host+" passed the availability check. No question was sent.");}
+    const chosen={host:selectedHost(),provider:provider.value};details.disabled=submit.disabled=true;
+    checkedModel=undefined;billing.checked=false;
+    try{const route=await checkAnswerRoute({api,hosts,...chosen});checkedModel=route.model;showStatus(route.model?"Configured for "+route.model+". No question was sent.":chosen.provider+" on "+chosen.host+" passed the availability check. No question was sent.");}
     catch(error){showStatus(error.message);}
-    finally{if(current()){details.disabled=submit.disabled=false;}}
+    finally{if(current()){describe();details.disabled=submit.disabled=false;}}
   };
   function renderAnswer(answer, search, selected, destination = messages, restored = false) {
     const card = el("article", null, "card home-chat-answer"),
@@ -116,7 +131,7 @@ export function mountHomeChat(root, { api, notice, preferredHost, state = {}, dr
       row.append(el("strong", citation.id ?? "Source"), el("p", citation.title ?? citation.path ?? citation.threadId ?? citation.nativeThreadId ?? citation.sourceId ?? citation.nodeId), el("small", [citation.provider, citation.host, citation.version, citation.digest ?? citation.sha256].filter(Boolean).join(" · ")));
       sources.append(row);
     }
-    sources.append(el("p", [answer.provider, answer.host, answer.nativeThreadId ? "Native thread " + answer.nativeThreadId : "", answer.nativeTurnId ? "Turn " + answer.nativeTurnId : ""].filter(Boolean).join(" · "), "fineprint"));
+    sources.append(el("p", [answer.provider, answer.model, answer.host, answer.nativeThreadId ? "Native thread " + answer.nativeThreadId : "", answer.nativeTurnId ? "Turn " + answer.nativeTurnId : ""].filter(Boolean).join(" · "), "fineprint"));
     for (const limitation of answer.limitations ?? []) sources.append(el("p", limitation, "fineprint"));
     card.append(sources); destination.append(card);
   }
@@ -164,6 +179,8 @@ export function mountHomeChat(root, { api, notice, preferredHost, state = {}, dr
       notice("That question has an uncertain native outcome. It will not be automatically retried; inspect it in Settings before another submission.", true);
       return;
     }
+    const direct=externalApi(provider.value);
+    if(direct&&(!checkedModel||!billing.checked)){notice("Confirm API billing for this question first.",true);return;}
     const useContext=include.checked, maxCostUsd=Number(price.value);
     if(provider.value==="claude" && (!Number.isFinite(maxCostUsd)||maxCostUsd<0.01||maxCostUsd>5)){notice("Enter a Claude API cost limit between USD 0.01 and 5.",true);return;}
     details.disabled=true;
@@ -173,8 +190,9 @@ export function mountHomeChat(root, { api, notice, preferredHost, state = {}, dr
     submit.disabled = true; question.disabled = true; cancel.hidden = false;
     const owner = el("article", null, "card home-chat-question"); owner.append(el("h3", "You"), el("p", input)); messages.append(owner);
     try {
-      showStatus("Finding your native connection…");
+      showStatus("Checking your answer connection…");
       const service = await findService(); ensureActive();
+      if(direct&&service.model!==checkedModel)throw Error("The configured model changed. Check connection and confirm billing again.");
       showStatus("Finding relevant work…");
       const search = useContext ? await api("ask/search", { question: input, mode: "work", ...service }) : { sessions: [], work: [] };
       ensureActive();
@@ -193,6 +211,7 @@ export function mountHomeChat(root, { api, notice, preferredHost, state = {}, dr
         question: input, mode: selected ? "work" : "general", ...service,
         sourceIds: sessions.map((s) => s.id), nodeIds: nodes.map((n) => n.id),
         executionGranted: true, deliveryId,
+        ...(direct?{apiConsent:{provider:service.provider,model:service.model,billing:true,shareWork:useContext}}:{}),
         budget: { ...(service.provider==="claude"?{maxCostUsd}:{}), timeoutMs: 90000, maxOutputTokens: 800, inputChars: 24000, outputChars: 12000 },
       });
       if (!current()) return;
@@ -203,11 +222,12 @@ export function mountHomeChat(root, { api, notice, preferredHost, state = {}, dr
       else api("ask/history", { record: { deliveryId, question: input, status: "failed" } }).catch(() => {});
       if (current()) {
         const failure = el("article", null, "card home-chat-error");
-        failure.append(el("p", error.message), el("p", dispatched ? "The question was not retried. Native acceptance may be uncertain." : "No answering request was sent.", "fineprint"));
+        failure.append(el("p", error.message), el("p", dispatched ? "The question was not retried. Provider acceptance may be uncertain." : "No answering request was sent.", "fineprint"));
         messages.append(failure); showStatus(error.message); notice(error.message, true);
       }
     } finally {
       running = false;
+      if(direct){billing.checked=false;include.checked=false;describe();}
       if (current()) { details.disabled=false; submit.disabled = false; question.disabled = false; cancel.hidden = true; question.focus(); }
     }
   };

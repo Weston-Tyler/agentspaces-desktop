@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,copyFileSync,rmSync,writeFileSync,realpathSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,copyFileSync,rmSync,readFileSync,writeFileSync,realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -29,10 +29,29 @@ test('Windows setup refuses a live bundled companion without terminating it', {s
  const runtime=join(root,'resources','runtime');mkdirSync(runtime,{recursive:true});
  const binary=join(runtime,'node.exe');copyFileSync(process.execPath,binary);
  const shell=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');
- const script=fileURLToPath(new URL('../assets/windows-install-guard.ps1',import.meta.url));
+ const production=fileURLToPath(new URL('../assets/windows-install-guard.ps1',import.meta.url));
+ let script=production;
  const check=async(installRoot,installerPid=process.pid,guardScript=script)=>{
   try{await exec(shell,['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',guardScript],{env:{...process.env,AGENTSPACES_INSTALL_ROOT:installRoot,AGENTSPACES_INSTALLER_PID:String(installerPid)},timeout:20000,windowsHide:true});return 0;}catch(error){return error.code;}
  };
+ // The production guard also rejects a live listener anywhere on this host.
+ // Verify that independently before isolating the path checks in a disposable
+ // test copy. The installer script and every running companion stay untouched.
+ const ports=await exec(shell,['-NoProfile','-NonInteractive','-Command',
+   'Get-NetTCPConnection -State Listen -ErrorAction Stop | Select-Object -ExpandProperty LocalPort'],
+   {windowsHide:true,timeout:20000});
+ const listening=ports.stdout.trim().split(/\s+/).map(Number);
+ assert.ok(listening.length && listening.every(n=>Number.isInteger(n)&&n>0));
+ if(listening.includes(43127)||listening.includes(Number(process.env.AGENTSPACES_PORT))){
+   assert.equal(await check(root),10,'the shipping guard protects a listening companion');
+   t.diagnostic('Verified the live port guard. Testing process paths separately.');
+   const raw=readFileSync(production,'utf8');
+   const first=raw.indexOf('  $ports = @(43127)');
+   const last=raw.indexOf('  $listeners =',first);
+   assert.ok(first>=0&&last>first,'locate the port block in the test copy');
+   script=join(root,'path-check-only.ps1');
+   writeFileSync(script,raw.slice(0,first)+'  $ports = @()\n'+raw.slice(last));
+ }
  assert.equal(await check(root),0);
  const installedGuard=join(root,'installer-guard.ps1');copyFileSync(script,installedGuard);
  assert.equal(await check(root,process.pid,installedGuard),0,'the inspection process does not block its own uninstall');

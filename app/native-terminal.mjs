@@ -1,4 +1,4 @@
-import { REMOTE_HOST, SSH_ALIAS } from "./remote-host.mjs";
+import { REMOTE_HOST, SSH_ALIAS, executesHere } from "./remote-host.mjs";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -29,6 +29,7 @@ export function terminalLaunch({ provider, host = "local", cwd, intent = "chat" 
   const nativeArgs = intent === "login"
     ? provider === "codex" ? ["login", ...(host === REMOTE_HOST ? ["--device-auth"] : [])] : ["auth", "login"]
     : trustedArgs;
+  if (host === "local" && !executesHere(host)) throw new Error("Interactive terminal must be opened on its native host");
   if (host === "local") return { file: provider + (process.platform === "win32" ? ".exe" : ""), args: nativeArgs, cwd: cwd ?? process.cwd() };
   const command = (cwd ? "cd -- " + quote(cwd) + " && " : "") + "exec " + provider +
     (nativeArgs.length ? " " + nativeArgs.map(quote).join(" ") : "");

@@ -182,3 +182,31 @@ test("first-run local connection preserves the draft and grants no native execut
   assert.equal(d.find("textarea").value, "Keep this draft");
   assert.equal(calls.filter(call => call.path.startsWith("ask/") && call.path !== "ask/history").length, 0);
 });
+
+test("direct API is opt-in, starts without work excerpts and resets approval after one send",async t=>{
+ const d=dom(t),calls=[],notices=[];
+ const dispose=mountHomeChat(d.root,{notice:text=>notices.push(text),api:async(path,body)=>{
+  calls.push({path,body});
+  if(path==='ask/history')return {entries:[]};
+  if(path==='ask/providers')return [{provider:'openai-api',model:'fixture-model',available:true}];
+  if(path==='ask/answer')return {text:'Example',citations:[]};
+  throw Error('Unexpected request');
+ }});
+ t.after(dispose);await flush();
+ const select=d.find('select'); assert.equal(select.value,'codex');
+ select.value='openai-api';await select.onchange();
+ const inputs=[];
+ function walk(el){if(el.type==='checkbox')inputs.push(el);el.children.forEach(walk);}
+ walk(d.root);
+ const billing=inputs.find(input=>input['aria-label']==='Allow API billing for this question');
+ assert.ok(billing);assert.ok(inputs.every(input=>!input.checked));
+ d.find('textarea').value='Question';
+ const send=()=>d.find('form').onsubmit({preventDefault(){}});
+ await send();assert.equal(calls.filter(c=>c.path==='ask/answer').length,0);
+ billing.checked=true;await send();
+ const answer=calls.find(c=>c.path==='ask/answer').body;
+ assert.equal(answer.host,'companion');
+ assert.deepEqual(answer.apiConsent,{provider:'openai-api',model:'fixture-model',billing:true,shareWork:false});
+ assert.equal(billing.checked,false);
+ assert.ok(!calls.some(c=>c.path==='ask/search'));
+});

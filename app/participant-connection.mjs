@@ -1,4 +1,5 @@
-import { REMOTE_HOST, SSH_ALIAS } from "./remote-host.mjs";
+import { createServer, createConnection } from "node:net";
+import { REMOTE_HOST, SSH_ALIAS, executesHere } from "./remote-host.mjs";
 import { randomUUID, randomInt, createHash } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync, lstatSync } from "node:fs";
 import { join, isAbsolute } from "node:path";
@@ -23,7 +24,19 @@ function runPrivateProcess(command, args, { input = "", timeoutMs = 20000 } = {}
     child.stdin.on("error", () => finish(error("Participant connection transfer unavailable"))); child.stdin.end(input);
   });
 }
-function createTunnel({ remotePort, localPort, host }) {
+export async function createTunnel({ remotePort, localPort, host }) {
+  if (executesHere(host)) {
+    if (![remotePort,localPort].every(port => Number.isInteger(port) && port > 1023 && port < 65536) || remotePort === localPort) throw error('Invalid local participant bridge');
+    const sockets = new Set();
+    const server = createServer(client => {
+      const upstream = createConnection({host:'127.0.0.1',port:localPort});
+      for (const socket of [client,upstream]) { sockets.add(socket); socket.on('close',()=>sockets.delete(socket)); socket.on('error',()=>{client.destroy();upstream.destroy();}); }
+      client.pipe(upstream).pipe(client);
+    });
+    await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(remotePort,'127.0.0.1',resolve);});
+    let exited=false;server.on('error',()=>{exited=true;});server.on('close',()=>{exited=true;});
+    return {get exited(){return exited;},close(){server.close();for(const socket of sockets)socket.destroy();}};
+  }
   const child = spawn("ssh", ["-N", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3", "-R", "127.0.0.1:" + remotePort + ":127.0.0.1:" + localPort, SSH_ALIAS], { windowsHide: true, shell: false, stdio: ["ignore", "ignore", process.platform === "win32" ? "overlapped" : "pipe"] });
   child.stderr.on("data", () => {});
   let exited = false; child.on("error", () => { exited = true; }); child.on("close", () => { exited = true; });
@@ -50,7 +63,7 @@ const dir=join(base,'connections',p.connectionId);assertUnlinkedParents(dir);mkd
 const usageGuidePath=join(dir,'USE.md');writeFileSync(usageGuidePath,participantGuide({...p.provenance,cliPath,configPath,nodeBinary:process.execPath,shell:'bash',sessionId:p.config.sessionId,nativeThreadId:p.config.nativeThreadId,provider:p.config.provider,host:p.config.host}),{flag:'wx',mode:0o600});
 let verified=false;const deadline=Date.now()+12000;while(Date.now()<deadline){const check=spawnSync(process.execPath,[cliPath,'--config',configPath,'--source',p.config.nativeThreadId,'discover'],{encoding:'utf8',timeout:2000,maxBuffer:65536});if(check.status===0){try{const result=JSON.parse(check.stdout);if(result.nativeThreadId===p.config.nativeThreadId&&Array.isArray(result.result)){verified=true;break;}}catch{}}await new Promise(resolve=>setTimeout(resolve,250));}
 if(!verified)throw Error('Participant discovery unavailable');console.log(JSON.stringify({configPath,cliPath,usageGuidePath,transportStatus:'verified-http-200'}));`;
-  const result = await runPrivateProcess("ssh", [SSH_ALIAS, "node --input-type=module -"], { input: script, timeoutMs: 30000 });
+  const result = await runPrivateProcess(executesHere(REMOTE_HOST) ? process.execPath : "ssh", executesHere(REMOTE_HOST) ? ["--input-type=module", "-"] : [SSH_ALIAS, "node --input-type=module -"], { input: script, timeoutMs: 30000 });
   if (typeof result.configPath !== "string" || !result.configPath.endsWith("/connections/" + connectionId + "/participant.json") || result.usageGuidePath !== result.configPath.slice(0, -"participant.json".length) + "USE.md" || typeof result.cliPath !== "string" || !/\/participant-runtime\/participant-cli-[a-f0-9]{64}\.mjs$/.test(result.cliPath) || result.transportStatus !== "verified-http-200") throw error("Participant installation result was not verified");
   return result;
 }
