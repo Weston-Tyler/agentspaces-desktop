@@ -291,7 +291,7 @@ async function stageDraft(file,pair,args){
     }finally{await prior.close()}
   }
   try{
-    if(process.platform==='win32')windowsPrivacy(path);
+    if(process.platform==='win32')windowsPrivacy(path,{create:true});
     await handle.writeFile(JSON.stringify([statement,signature]));
     await handle.sync();
   }finally{await handle.close()}
