@@ -1,3 +1,11 @@
+import { isDirectApi, directApiStatus } from './api-answer.mjs';
+import { scopedEvidence } from './agent-evidence.mjs';
+import {createProviderInventory} from './provider-inventory.mjs';
+import {connectionOverview,inspectConnection} from './connection-overview.mjs';
+import {deliveryPolicy,changeDeliveryPolicy} from './delivery-policy.mjs';
+import {createPartnerRooms} from './partner-rooms.mjs';
+import * as antigravity from './antigravity-reviews.mjs';
+import {COMPANION_ROLE,COMPANION_SOURCE_HOST,executesHere} from './remote-host.mjs';
 import { contributionReceipt } from './agent-message.mjs';
 import { createBridgeHealth, probeRemoteBridge } from './bridge-health.mjs';
 import { observedFleet } from './observed-fleet.mjs';
@@ -49,6 +57,15 @@ import { resolveNativeSourceMetadata } from './native-source-metadata.mjs';
 import { NativeAutoInstaller } from './native-auto-install.mjs';
 const ui = fileURLToPath(new URL("../ui/", import.meta.url));
 const staticFiles = {
+  "/shell.js": "shell.js",
+  "/product.css": "product.css",
+  "/inter-latin.woff2": "inter-latin.woff2",
+  "/optical-bridge.webp": "optical-bridge.webp",
+  "/ecosystem.js": "ecosystem.js",
+  "/space-surface.js": "space-surface.js",
+  "/outbox-reply.js": "outbox-reply.js",
+  "/shared-folder.js": "shared-folder.js",
+  "/ecosystem.css": "ecosystem.css",
   "/": "index.html",
   "/style.css": "style.css",
   "/app.js": "app.js",
@@ -60,8 +77,11 @@ const staticFiles = {
   "/checkpoint-note.js": "checkpoint-note.js",
   "/work-board.js": "work-board.js",
   "/digest.js": "digest.js",
+  "/historical-recovery.js": "historical-recovery.js",
   "/provider-routing.js": "provider-routing.js",
   "/coordination.js": "coordination.js",
+  "/handoff-inbox.js": "handoff-inbox.js",
+  "/review-handoff.js": "review-handoff.js",
   "/workspace.js": "workspace.js",
   "/discussions.js": "discussions.js",
   "/discussion-link.js": "discussion-link.js",
@@ -78,6 +98,8 @@ const vendorFiles = {
 export async function startServer({
   root = resolve(".local"),
   port = 43127,
+  forwardedLoopbackPorts = [],
+  claudeReviewPeer = null,
   engine: provided,
   terminals: providedTerminals,
   remoteInstall,
@@ -94,12 +116,23 @@ export async function startServer({
   nativeThreadAdapterFactory,
   headlessJobOptions,
 } = {}) {
+  if (COMPANION_ROLE === 'client') throw new Error('This device is configured as a companion client; no independent primary was started');
+  if(!Array.isArray(forwardedLoopbackPorts)||forwardedLoopbackPorts.length>16||!forwardedLoopbackPorts.every(p=>Number.isInteger(p)&&p>=1&&p<=65535))throw Error("Invalid forwarded loopback ports");
+  const forwarded = new Set(forwardedLoopbackPorts);
+  // Only literal loopback authorities at the listener or a locally configured SSH forward.
+  // Validate the browser Origin against the exact accepted Host for HTTP and WebSocket.
+  const allowedHost = (host,port) => {
+    for(const p of [port,...forwarded])if(host==="127.0.0.1:"+p || host==="localhost:"+p)return true;
+    return false;
+  };
   const store = provided?.store ?? new Store(root),
     fabric = provided?.fabric ?? new FabricAdapter({ stateRoot: root }),
     engine = provided ?? new Engine(store, fabric);
   protectStateDirectory(root);
   if (!provided) addNativeToolPaths();
   if (!provided) await engine.initialize();
+  const inventory=createProviderInventory({engine,background:desktopDiscovery&&backgroundNative,onChange:({host})=>refreshMetadata(host)});
+  const partners=createPartnerRooms(engine,{canWrite:()=>!closing&&!updateGate.draining});
   const desktopStartup = desktopDiscovery ? ensureDesktopDiscovery(engine) : null;
   let connectedWork = null;
   // A restart already has the owner's saved workspace. Reconnect using it
@@ -123,6 +156,8 @@ export async function startServer({
   const updateGate = new UpdateGate({ blockers: () => {
     const blockers = [];
     if (activeMutations) blockers.push('request-in-progress');
+    if (engine.workspace.running) blockers.push('workspace-indexing');
+    if (engine.workBoard.writing) blockers.push('work-board-saving');
     if (codexAgents.reconciling || continuationWaker.running) blockers.push('native-observation-in-progress');
     if (activeAnswers.size || activeNativeProcessCount() || headlessJobs.activeCount()) blockers.push('embedded-native-process');
     if (terminals.list().some(item => ['starting','running'].includes(item.status))) blockers.push('embedded-native-terminal');
@@ -163,6 +198,32 @@ export async function startServer({
     }
     return {...result,batches};
   };
+  let routingBroadcast = false;
+  const advanceBroadcast = async () => {
+    if (routingBroadcast || !engine.dispatchAllowed()) return;
+    const receipt = Object.values(store.data.agentBroadcastReceipts).find(item =>
+      item.state === 'posted' && !item.routingError && item.nextRouteBatch < item.batches.length);
+    if (!receipt) return;
+    routingBroadcast = true;
+    activeMutations++;
+    try {
+      const batch = receipt.batches[receipt.nextRouteBatch];
+      const group = engine.discussions.group(batch.discussionId);
+      const message = group.messages.find(item => item.id === batch.messageId && item.deliveryId === batch.messageDeliveryId);
+      if (!message || message.source?.sessionId !== receipt.sourceId) throw new Error('Saved broadcast message unavailable');
+      await routeConversation(engine, { codexAgents, channels }, group, message, { maxTargets: 1 });
+      if (message.targets.every(target => target.routingAttempted || target.sessionId === receipt.sourceId)) {
+        receipt.nextRouteBatch++;
+        store.save();
+      }
+    } catch {
+      receipt.routingError = 'saved_broadcast_routing_unavailable';
+      store.save();
+    } finally {
+      activeMutations--;
+      routingBroadcast = false;
+    }
+  };
   const continuationWaker=new ContinuationWaker(engine,{inspect:id=>codexAgents.inspectContinuation(id),route:(group,message)=>routeConversation(engine,{codexAgents,channels},group,message),dispatchAllowed:()=>!closing&&(!engine.dispatchAllowed||engine.dispatchAllowed())});
   let connections, participantConnections, sourceBindings, automaticConnections;
   const terminals = providedTerminals ?? new NativeTerminals({ resolveLaunch: options => connections.resolveLaunch(options) });
@@ -175,8 +236,8 @@ export async function startServer({
     res.end(JSON.stringify(value));
   };
   const server = http.createServer(async (req, res) => {
-    const expected = `127.0.0.1:${server.address().port}`;
-    if (req.headers.host !== expected) {
+    const expected = req.headers.host;
+    if (!allowedHost(expected,server.address().port)) {
       json(res, 403, { error: "Host denied" });
       return;
     }
@@ -211,6 +272,8 @@ export async function startServer({
       const file = staticFiles[url.pathname] ?? vendorFiles[url.pathname];
       res.setHeader(
         "Content-Type",
+        file.endsWith(".woff2") ? "font/woff2" :
+        file.endsWith(".webp") ? "image/webp" :
         file.endsWith(".css")
           ? "text/css"
           : file.endsWith(".js")
@@ -228,6 +291,15 @@ export async function startServer({
     const cookie = /\bas_session=([a-f0-9]+)/.exec(
       req.headers.cookie ?? "",
     )?.[1];
+    if(url.pathname.startsWith('/api/antigravity/reviews/')){
+      if(req.method!=='POST'||updateGate.draining){json(res,503,{error:'Unavailable'});return;}
+      const token=/^Bearer (agreview_[a-f0-9]{64})$/.exec(req.headers.authorization??'')?.[1];
+      try{if(!antigravity.device(engine,token)){json(res,403,{error:'Review device required'});return;}
+        activeMutations++;try{const chunks=[];let n=0;for await(const chunk of req){n+=chunk.length;if(n>16384)throw Error('Too large');chunks.push(chunk);}
+        const result=await antigravity.exchange(engine,token,url.pathname.split('/').at(-1),JSON.parse(Buffer.concat(chunks).toString()||'{}'));
+        json(res,200,result);}finally{activeMutations--;}
+      }catch{json(res,400,{error:'Review unavailable or already answered'});}return;
+    }
     let connector = null, registrationDevice = null;
     if (!isAdmin && !ownerBrowser.valid(cookie)) {
       const token = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
@@ -328,6 +400,8 @@ export async function startServer({
           "/api/providers/handoff/preview",
           "/api/providers/handoff/request",
           "/api/digest",
+          "/api/history/search",
+          "/api/history/status",
           "/api/discussions/subscriptions",
           "/api/discussions/subscription",
           "/api/decisions/list",
@@ -374,7 +448,29 @@ export async function startServer({
       )
         throw new Error("Connector has no granted workspace scope");
       let result;
+      if(url.pathname.startsWith('/api/ecosystem/') && (connector || registrationDevice || (!isAdmin && !ownerBrowser.valid(cookie))))throw Error('Owner access required');
       switch (url.pathname) {
+        case '/api/ecosystem/partners':
+          result=await partners.owner(data);break;
+        case '/api/ecosystem/network':
+        case '/api/ecosystem/refresh':
+          if(url.pathname.endsWith('/refresh')&&desktopDiscovery){
+            await inventory.refresh();refreshMetadata();
+          }
+          result={inventory:inventory.snapshot(),directory:connectionOverview(engine,data),policy:deliveryPolicy(engine),
+            metadata:engine.workspace.recentRefreshState?.status??null};break;
+        case '/api/ecosystem/inspect':
+          if(!engine.dispatchAllowed())throw Error('Live route checks are offline.');
+          result=await inspectConnection(engine,data,id=>codexAgents.inspectContinuation(id));break;
+        case '/api/ecosystem/policy':
+          result=changeDeliveryPolicy(engine,data);break;
+        case '/api/history/search':
+          result=engine.historicalRecovery.search(data,connector);break;
+        case '/api/history/status':
+          result=engine.historicalRecovery.status(data,connector);break;
+        case '/api/history/batch':
+          if(!isAdmin)throw Error('Local administration required for historical backfill');
+          result=await engine.historicalRecovery.batch(data,connector);break;
         case '/api/approvals/status':
           result=ownerApprovals.status();break;
         case '/api/approvals/configure':
@@ -428,7 +524,9 @@ export async function startServer({
         case "/api/headless/log":
           result = headlessJobs.log(connector,data); break;
         case "/api/lanes/list":
-          result = engine.workBoard.lanes(connector, data); break;
+          result = engine.workBoard.lanes(connector, data);
+          if (desktopDiscovery) result.catalogRefresh=engine.workspace.refreshRecent({preferredHost:connector?engine.session(connector.sessionId).host:engine.workspace.index?.profile?.hosts.find(executesHere)});
+          break;
         case "/api/artifacts/list":
           result = engine.workBoard.artifacts(connector, data); break;
         case "/api/artifacts/create":
@@ -437,6 +535,43 @@ export async function startServer({
         case "/api/coordinator/workstream":{
           const {workstreamBrief}=await import("./coordinator.mjs");
           result=workstreamBrief(engine.workBoard,connector,data);break;
+        }
+        case "/api/antigravity/pair-device":
+          if(!isAdmin)throw Error('Local administration required');
+          result={token:antigravity.issue(engine,data.label,data.client)};break;
+        case "/api/antigravity/unpair-device": {
+          if(!isAdmin)throw Error('Local administration required');
+          result=antigravity.revoke(engine,data.deviceId);break;
+        }
+        case "/api/coordinator/antigravity-share":
+          if(connector||registrationDevice||(!isAdmin&&!ownerBrowser.valid(cookie)))throw Error('Owner access required');
+          result=antigravity.changeShare(engine,data);break;
+        case "/api/coordinator/send-review": {
+          if(connector||registrationDevice||(!isAdmin&&!ownerBrowser.valid(cookie)))throw Error("Owner access required");
+          if(activeAnswers.size>=2)throw Error("Two questions are already running.");
+          const {sendForReview}=await import("./handoff-return.mjs");
+          const {NativeAnswerProvider}=await import("./answer-provider.mjs");
+          const peer=data.provider==="claude"?claudeReviewPeer:null;
+          if((data.destination??"local")!==(peer?.label??COMPANION_SOURCE_HOST))throw Error("Review destination changed. Reopen the handoff before sending.");
+          const {destination,critiqueDestination,connect=false,...request}=data;
+          if(data.cycle && (connect || critiqueDestination!==(claudeReviewPeer?.label??COMPANION_SOURCE_HOST)))throw Error('Review route changed. Confirm both destinations again.');
+          if(typeof connect!=="boolean"||(connect&&typeof peer?.connectAndAnswer!=="function"))throw Error("Interactive connection is unavailable for this destination.");
+          const abort=new AbortController(), key=Symbol();activeAnswers.set(key,abort);
+          try {result=await sendForReview(engine.workBoard,request,async args=>args.provider==="claude"&&claudeReviewPeer?claudeReviewPeer[connect?"connectAndAnswer":"answer"]({...args,signal:abort.signal}):new NativeAnswerProvider({provider:args.provider,host:COMPANION_SOURCE_HOST,nativeLoginOnly:true}).answer({...args,signal:abort.signal}));}
+          finally {activeAnswers.delete(key);}
+          break;
+        }
+        case "/api/coordinator/return-queue":
+        case "/api/coordinator/returns":
+        case "/api/coordinator/track":
+        case "/api/coordinator/reply":
+        case "/api/coordinator/decide": {
+          if(connector||registrationDevice||(!isAdmin&&!ownerBrowser.valid(cookie)))throw Error("Owner access required");
+          const {reviewView,reviewAction,reviewQueue}=await import("./handoff-return.mjs");
+          const op=url.pathname.split("/").at(-1);
+          result=op==="return-queue"?reviewQueue(engine.workBoard,data):op==="returns"?reviewView(engine.workBoard,data):await reviewAction(engine.workBoard,op,data);
+          if(op==="returns"){result.antigravityDevices=antigravity.targets(engine);result.destinations={codex:COMPANION_SOURCE_HOST,claude:claudeReviewPeer?.label??COMPANION_SOURCE_HOST};result.connectClaude=typeof claudeReviewPeer?.connectAndAnswer==="function";}
+          break;
         }
         case "/api/coordinator/deliveries":
         case "/api/coordinator/recover-delivery": {
@@ -542,13 +677,13 @@ export async function startServer({
           result = { sourceId: caller.id, host: caller.host, provider: caller.provider,wakeReadiness:engine.nativeWakeReadiness(caller.id),
             groups: { discover: true, create: true, join: true, invite: true, read: true, contribute: true, firstAccessJoinsOpenRoom: true },
             nativeThreads: { provider: 'codex', creationStartsTurn: false, hosts: (profile?.hosts ?? []).map(host => ({ host, available: creationGranted && engine.tools.some(t => t.host === host && t.provider === 'codex' && t.installed && nativeAdapterCompatible(t)), policy: 'inherit-native-configuration' })) },
-            conversationDelivery: {default:'side',ownerRoomOverride:true,ownerMessageOverride:true,mainFallback:false,sideProviders:{codex:'qualified App Server required',claude:'interactive /btw only; automatic capture unavailable'}},
+            conversationDelivery: {default:'side',ownerRoomOverride:true,ownerMessageOverride:true,agentMessageOverride:true,explicitMainRequests:'queue',sideAnswers:'read-only',deliveryReceiptAttestsWork:false,mainFallback:false,sideProviders:{codex:'qualified App Server required',claude:'interactive /btw only; automatic capture unavailable'}},
             workspace: { search: workspaceGranted, inspect: workspaceGranted && !!profile.indexFiles, compare: workspaceGranted && !!profile.indexFiles },
             findings: { discover: true, retrieveShared: true },
             ownerSurfaces: ['account connections', 'source permissions', 'room policy', 'native login/consent', 'service lifecycle', 'model budgets'],
             unsupportedSources: ['unconnected cloud sessions', 'consumer web history'],
             headlessJobs: headlessJobs.capabilities(),
-            availableTools: ['read_provider_status','report_native_availability','preview_provider_handoff','request_provider_handoff','ensure_native_connection','request_headless_job','list_headless_jobs','read_coordination_digest','list_room_subscriptions','change_room_subscription','list_work_continuations','list_agent_lanes','list_shared_artifacts','read_shared_artifact','publish_shared_artifact','read_fabric_observations','verify_owner_approval','list_decisions','change_decision','list_machine_queue','change_machine_request','list_work_items','change_work_item','register_native_source','discover_permitted_work','retrieve_permitted_finding','discover_group_discussions','discover_joinable_discussions','join_group_discussion','create_group_discussion','invite_group_participant','read_group_discussion','contribute_to_discussion','create_native_thread','search_workspace_context','read_workspace_artifact','compare_worktrees','describe_agent_capabilities','message_agent_thread','message_agents'],
+            availableTools: ['search_historical_findings','read_historical_finding','read_provider_status','report_native_availability','preview_provider_handoff','request_provider_handoff','ensure_native_connection','request_headless_job','list_headless_jobs','read_coordination_digest','list_room_subscriptions','change_room_subscription','list_work_continuations','list_agent_lanes','list_shared_artifacts','read_shared_artifact','publish_shared_artifact','read_fabric_observations','verify_owner_approval','list_decisions','change_decision','list_machine_queue','change_machine_request','list_work_items','change_work_item','register_native_source','discover_permitted_work','retrieve_permitted_finding','discover_group_discussions','discover_joinable_discussions','join_group_discussion','create_group_discussion','invite_group_participant','read_group_discussion','contribute_to_discussion','create_native_thread','search_workspace_context','read_workspace_artifact','compare_worktrees','describe_agent_capabilities','message_agent_thread','message_agents'],
             workAuthority: 'AgentSpaces work/claim/lease/result contracts', idleModelPolling: false };
           if (caller.provider === 'grok') result.availableTools.push('read_native_inbox','prepare_native_inbox_monitor');
           break;
@@ -560,11 +695,18 @@ export async function startServer({
           result.posting = messageDelivery(message);
           break;
         }
-        case '/api/agent/broadcast':
-          result = await routeBatches(await broadcasts.send(data, connector));
+        case '/api/agent/broadcast': {
+          const posted = await broadcasts.send(data, connector, { deferRouting: backgroundNative });
+          if (posted.routingPending === undefined) result = await routeBatches(posted);
+          else result = { ...posted, batches: posted.batches.map(batch => {
+            const message = engine.discussions.group(batch.discussionId).messages.find(item => item.id === batch.messageId);
+            return { ...batch, posting: messageDelivery(message) };
+          }) };
           break;
+        }
         case '/api/native/discussions/recover':
-          result = data.reconcileOnly === true ? await codexAgents.reconcileSubmitted() : await codexAgents.recoverUndispatched({ includeLegacy: data.includeLegacy === true });
+          if(data.requestIds!==undefined&&!isAdmin)throw Error('Local administration required for selected native recovery');
+          result = data.reconcileOnly === true ? await codexAgents.reconcileSubmitted() : await codexAgents.recoverUndispatched({ includeLegacy: data.includeLegacy === true, ...(data.requestIds?{requestIds:data.requestIds}:{}) });
           break;
         case "/api/native/terminal/open":
           if (data.connectionId && data.ownerConfirmedAvailable !== true) throw new Error("Confirm that other native controllers are closed before resuming the selected thread");
@@ -596,7 +738,10 @@ export async function startServer({
           result=await checkRemoteReadiness(); break;
         }
         case "/api/ask/providers":
-          result = await detectAnswerProviders({ host: data.host ?? "local" });
+          if (isDirectApi(data.provider)) {
+            if (data.host !== 'companion') throw Error('Direct API requests run only on the companion.');
+            result = [await directApiStatus(data.provider)];
+          } else result = await detectAnswerProviders({ host: data.host ?? "local" });
           break;
         case "/api/ask/search":
           result = engine.ask.search(data);
@@ -823,6 +968,17 @@ export async function startServer({
           json(res, 404, { error: "Not found" });
           return;
       }
+      // readPage adds the boundary before measuring its page byte budget.
+      // Preserve owner, registration and signed approval verification contracts.
+      if (connector && [
+        '/api/discover', '/api/retrieve', '/api/digest', '/api/history/search',
+        '/api/coordinator/workstream', '/api/providers/handoff/preview', '/api/lanes/list',
+        '/api/work-board/list', '/api/work-board/change', '/api/work-board/continuations',
+        '/api/decisions/list', '/api/artifacts/list', '/api/artifacts/create',
+        '/api/workspace/search', '/api/workspace/inspect', '/api/workspace/compare',
+        '/api/discussions/discover', '/api/discussions/joinable', '/api/discussions/contribute',
+        '/api/native/channel/reply', '/api/native/grok/inbox', '/api/agent/message', '/api/agent/broadcast',
+      ].includes(url.pathname)) result = scopedEvidence(result, {route:url.pathname});
       json(res, 200, result);
     } catch (e) {
       json(res, 400, {
@@ -833,9 +989,9 @@ export async function startServer({
     } finally { if (countedMutation) activeMutations--; }
   });
   server.on("upgrade", (req, socket, head) => {
-    const expected = "127.0.0.1:" + server.address().port;
+    const expected = req.headers.host;
     const deny = () => { socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n"); socket.destroy(); };
-    if (closing || req.headers.host !== expected || (req.headers.origin && req.headers.origin !== "http://" + expected) || req.headers["sec-fetch-site"] === "cross-site") return deny();
+    if (closing || !allowedHost(expected,server.address().port) || (req.headers.origin && req.headers.origin !== "http://" + expected) || req.headers["sec-fetch-site"] === "cross-site") return deny();
     const path = new URL(req.url, "http://" + expected).pathname;
     if (path === "/api/native/channel" || path === '/api/native/hook') {
       try {
@@ -877,6 +1033,21 @@ export async function startServer({
   sourceBindings = new SourceBindings(engine, { root, address, resolveMetadata: sourceMetadataResolver });
   automaticConnections = new NativeAutoInstaller(engine, { sourceBindings, participantConnections, address, installLocal: automaticInstallLocal, installRemote: automaticInstallRemote, refreshNative: host => codexAgents.refreshTools(host) });
   if (desktopDiscovery && store.data.desktopPreferences?.nativeAutoSetup) automaticConnections.setup().catch(() => {});
+  // Observe native metadata only in a previously granted workspace. The owning
+  // mapper debounces scans and will not attach, resume, or prompt a thread.
+  function refreshMetadata(preferredHost){
+    const p=engine.workspace.index?.profile;
+    if(!closing && engine.dispatchAllowed() && p?.active && !p.projectOnly && !engine.workspace.index?.fixture && !engine.workspace.running)
+      engine.workspace.refreshRecent({preferredHost});
+  }
+  const liveDiscovery=desktopDiscovery&&backgroundNative;
+  if(liveDiscovery)void inventory.refresh().catch(()=>{});
+  // Avoid a stale directory after a machine has been offline. Only refresh
+  // recent native metadata, leaving the saved file index and grants intact.
+  const startupCheck=liveDiscovery?setTimeout(refreshMetadata,15000):null;
+  startupCheck?.unref();
+  const catalogTimer=liveDiscovery?setInterval(refreshMetadata,120000):null;
+  catalogTimer?.unref();
   const runtimePath = join(root, "runtime.json");
   writeFileSync(
     runtimePath,
@@ -888,8 +1059,14 @@ export async function startServer({
     for (const sessionId of channels.connections.keys()) void channels.flush(sessionId).catch(() => {});
   }, 5000);
   updateResumeTimer.unref?.();
+  const broadcastTimer = backgroundNative ?
+    setInterval(() => { void advanceBroadcast().catch(() => {}); }, 100) : null;
+  broadcastTimer?.unref();
   if (backgroundNative) continuationWaker.start();
   async function close() {
+    closing = true;
+    clearTimeout(startupCheck);clearInterval(catalogTimer);inventory.close();await partners.close();
+    clearInterval(broadcastTimer);
     clearInterval(updateResumeTimer);
     continuationWaker.close();
     await participantConnections.close();

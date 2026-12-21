@@ -222,3 +222,11 @@ test("human append crash recovery retains user attribution and original room mem
   assert.equal(restarted.discussions.group(origin.id).messages.length, 1);
   assert.equal(restarted.discussions.group(origin.id).messages[0].source, null); assert.equal(restarted.modelCalls, 0);
 });
+
+test('explicit main broadcasts preserve destination and queue intent, and cannot change route on retry',async t=>{
+ const f=fixture(t),request={...input,sessionIds:[f.sources[1].id],destination:'main'},result=await f.service.send(request,f.binding);
+ const message=f.engine.discussions.group(result.batches[0].discussionId).messages[0];assert.equal(message.destination,'main');assert.equal(message.deliveryClass,'work-request');
+ const {deliveryIntent}=await import('../app/agent-message.mjs');assert.equal(deliveryIntent(message,{}),'queue');
+ assert.equal(f.engine.discussions.policy(f.engine.discussions.group(result.batches[0].discussionId)).destination,'side');
+ await assert.rejects(f.service.send({...request,destination:'side'},f.binding),/conflict/);
+});

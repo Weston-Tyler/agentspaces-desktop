@@ -1,4 +1,5 @@
-import { app, BrowserWindow, Tray, Menu, nativeImage, session, shell } from "electron";
+import { desktopUpdates } from './update-menu.mjs';
+import { app, dialog, BrowserWindow, Tray, Menu, nativeImage, session, shell } from "electron";
 import { startServer } from "./server.mjs";
 import { resolveSavedCompanion } from "./companion-runtime.mjs";
 import { join, isAbsolute } from "node:path";
@@ -108,12 +109,34 @@ else {
         nativeImage.createFromBitmap(pixels, { width: 32, height: 32 }),
       );
       tray.setToolTip("AgentSpaces Desktop");
-      tray.setContextMenu(
-        Menu.buildFromTemplate([
+      let preparingUpdate = false;
+      const showMessage = message => { void dialog.showMessageBox({type:'info',title:'Software updates',message}); };
+      const updates = desktopUpdates({
+        app, resources:process.resourcesPath, companion, ownedRoot,
+        onChange:()=>setMenu(), showMessage,
+      });
+      // Quitting the tray is explicit. Timers, window close, messages, OS
+      // shutdown and API traffic can never invoke the installer.
+      const quitFromTray = async () => {
+        if (preparingUpdate || quitting) return;
+        if (updates.ready()) {
+          preparingUpdate = true;
+          try { if (!(await updates.prepareExit())) return; }
+          catch { showMessage('The update could not be prepared. Desktop will stay open.'); return; }
+          finally { preparingUpdate = false; }
+        }
+        app.quit();
+      };
+      function setMenu() {
+        tray.setContextMenu(Menu.buildFromTemplate([
           { label: "Open companion", click: show },
-          { label: "Quit", click: () => app.quit() },
-        ]),
-      );
+          updates.menu(),
+          { type: "separator" },
+          { label: updates.ready() ? "Quit and install update" : "Quit", click: quitFromTray },
+        ]));
+      }
+      setMenu();
+      updates.start();
       tray.on("click", show);
       show();
       if (process.env.AGENTSPACES_QA_SCREENSHOT) {
@@ -131,6 +154,8 @@ else {
       app.on("before-quit", (event) => {
         if (quitting) return;
         event.preventDefault();
+        if (preparingUpdate) return;
+        updates.close();
         quitting = true;
         companion.close().finally(() => app.quit());
       });

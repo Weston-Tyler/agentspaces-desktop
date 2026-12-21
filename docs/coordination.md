@@ -141,6 +141,21 @@ program's current hold/memory precheck as the gate; reservations do not override
 program restrictions. Host keys must match the source's connected host metadata.
 Machine configuration stays in private workspace state, not repository files.
 
+Read `list_machine_queue` before requesting a reservation. `setup.status` is
+`not-configured`, `expired` or `ready`; ready means an unexpired definition exists,
+not that a slot is free or a host is online. Use the returned machine **entryId**
+as `machineId`, never a display name or host name. Missing configuration is owner
+setup, not a request to restore a chat's permissions. The queue supplements the
+owning program's existing locks and hold/memory gate; it does not replace them.
+The installer does not invent machines, lock paths or gate commands.
+
+Machine setup and scheduling refusals retain bounded codes through native tools
+and the participant CLI: `machine_configuration_required`, `machine_unavailable`,
+`machine_host_mismatch`, `machine_request_conflict`, `machine_request_unavailable`,
+`machine_waiting`, `machine_busy` and `machine_reconciliation_required`.
+Authentication failures and unknown private diagnostics remain masked. An empty
+queue does not justify editing source grants, bypassing locks or starting a job.
+
 Agents request a named job, maximum runtime of 1–15 minutes and either one slot
 or the whole machine. Each requester has at most one live request per machine.
 Whole-machine work waits for every slot, then reserves all of them. Other jobs

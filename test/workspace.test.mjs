@@ -14,6 +14,7 @@ import {
   parseWorktrees,
   safeRemote,
   sensitiveFileName,
+  excludedPath,
   inspectWorkspaceFile,
   normalizePath,
 } from "../app/workspace-reader.mjs";
@@ -372,4 +373,14 @@ test("filesystem continuation eventually reaches later files while retaining ear
   assert.ok(graph.nodes.some((n) => n.path?.endsWith("research.md")));
   assert.equal(new Set(graph.nodes.map((n) => n.id)).size, graph.nodes.length);
   assert.ok(batches > 1);
+});
+
+test('direct source roots and saved workspace rows cannot expose companion keys',()=>{
+  for (const path of ['/users/fixture/.agentspaces-desktop/ask/openai-api.json',
+      'C:\\Users\\fixture\\.AGENTSPACES-DESKTOP\\ask\\anthropic-api.json',
+      '/home/fixture/.agentspaces-desktop-native/automatic/claude/device.json']) {
+    assert.equal(excludedPath(path),true);
+    assert.equal(scopePathExcluded(path,'remote'),true);
+  }
+  assert.equal(excludedPath('/shared/agentspaces-desktop/docs/overview.md'),false);
 });

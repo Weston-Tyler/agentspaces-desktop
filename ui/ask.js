@@ -1,3 +1,4 @@
+import { directApiChoices, externalApi, apiDisclosure } from './answer-connection.js';
 const node = (tag, text, cls) => {
   const e = document.createElement(tag);
   if (text) e.textContent = text;
@@ -59,11 +60,16 @@ export async function mountAsk(root, { api, notice, remoteHost = "remote" }) {
     provider = select("provider", [
       ["codex", "OpenAI through native Codex"],
       ["claude", "Claude through provider-permitted API"],
+      ...directApiChoices,
     ]),
     host = select("host", [
       [remoteHost, "Another computer / Linux"],
       ["local", "This device"],
     ]);
+  const billing=node("input"), consent=field("Allow API billing for this question",billing), disclosure=node("p","","fineprint");
+  billing.type="checkbox";consent.hidden=disclosure.hidden=true;
+  const selectedHost=()=>externalApi(provider.value)?"companion":host.value;
+  let selectedModel;
   const topic = node("input");
   topic.name = "topic";
   topic.placeholder = "Optional topic keywords, e.g. retry transport";
@@ -120,6 +126,8 @@ export async function mountAsk(root, { api, notice, remoteHost = "remote" }) {
     controls,
     field("Topic filter", topic),
     availability,
+    disclosure,
+    consent,
     search,
     candidates,
     budget,
@@ -133,14 +141,21 @@ export async function mountAsk(root, { api, notice, remoteHost = "remote" }) {
     deliveryId = null,
     running = false;
   async function probe() {
+    const selected=provider.value,direct=externalApi(selected);
+    billing.checked=false;selectedModel=undefined;
+    consent.hidden=disclosure.hidden=!direct;
+    host.disabled=cost.disabled=direct;
+    disclosure.textContent=direct?apiDisclosure(mode.value==="work"):"";
     availability.textContent = "Checking answering services…";
     try {
-      const services = await api("ask/providers", { host: host.value });
+      const services = await api("ask/providers", { host: selectedHost(), provider:selected });
+      if(selected!==provider.value)return;
       if (root.dataset.askMount !== mount) return;
       const available = services.find((s) => s.provider === provider.value);
+      if(direct&&available?.available)selectedModel=available.model;
       availability.textContent = available
         ? (available.available ? "Ready: " : "Unavailable: ") +
-          (available.reason ??
+          (available.model ?? available.reason ??
             available.authentication ??
             available.version ??
             "See setup")
@@ -150,8 +165,14 @@ export async function mountAsk(root, { api, notice, remoteHost = "remote" }) {
     }
   }
   host.onchange = probe;
-  provider.onchange = probe;
+  provider.onchange = () => {
+    selectedNodes.clear();selectedSources.clear();candidates.replaceChildren();searchResult=null;
+    if(externalApi(provider.value)){mode.value="general";mode.onchange();}
+    return probe();
+  };
   mode.onchange = () => {
+    billing.checked=false;
+    if(externalApi(provider.value))disclosure.textContent=apiDisclosure(mode.value==="work");
     search.hidden = mode.value === "general";
     topic.disabled = mode.value === "general";
     candidates.hidden = mode.value === "general";
@@ -166,7 +187,7 @@ export async function mountAsk(root, { api, notice, remoteHost = "remote" }) {
         topic: topic.value,
         mode: mode.value,
         provider: provider.value,
-        host: host.value,
+        host: selectedHost(),
       });
       deliveryId = null;
       selectedSources.clear();
@@ -269,6 +290,7 @@ export async function mountAsk(root, { api, notice, remoteHost = "remote" }) {
     try {
       if (mode.value === "work" && !selectedSources.size && !selectedNodes.size)
         throw new Error("Find and select permitted work first");
+      if(externalApi(provider.value)&&(!selectedModel||!billing.checked))throw Error("Check your API setup and confirm billing for this question.");
       deliveryId ??= crypto.randomUUID();
       running = true;
       submit.disabled = true;
@@ -281,10 +303,11 @@ export async function mountAsk(root, { api, notice, remoteHost = "remote" }) {
         topic: topic.value,
         mode: mode.value,
         provider: provider.value,
-        host: host.value,
+        host: selectedHost(),
         sourceIds: mode.value === "work" ? [...selectedSources] : [],
         nodeIds: mode.value === "work" ? [...selectedNodes] : [],
         executionGranted: true,
+        ...(externalApi(provider.value)?{apiConsent:{provider:provider.value,model:selectedModel,billing:true,shareWork:mode.value==="work"}}:{}),
         deliveryId,
         budget: {
           timeoutMs: Number(seconds.value) * 1000,
@@ -367,6 +390,7 @@ export async function mountAsk(root, { api, notice, remoteHost = "remote" }) {
       results.replaceChildren(node("p", error.message, "card"));
       notice(error.message, true);
     } finally {
+      billing.checked=false;
       running = false;
       submit.disabled = false;
       cancel.hidden = true;

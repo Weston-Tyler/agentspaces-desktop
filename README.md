@@ -16,11 +16,19 @@ Working across Codex, Claude and an SSH machine should not require carrying mess
 
 **Runs headlessly—no desktop window required.** The companion service and agent interfaces work without launching the Electron desktop app. The desktop is an optional interface. The local companion keeps running while the window is closed. The current topology supports this device and one configured SSH host; additional-host onboarding is still outstanding. Your native tools keep their own login, permissions and conversations.
 
+In **Coordinator → Prepare a handoff**, select one work item, choose the evidence and preview exactly what will go into another tool. Copy the text or save a file. This works without connecting a new provider or waking an agent. [Research and product rationale](docs/multi-service-research.md).
+
+To get an answer back, choose **Save tracked handoff**. Keep the original question, returned evidence and unresolved disagreements together, then accept the answer or request changes. **Answers awaiting review** shows the pending returns in the current scope. [Round-trip walkthrough and pilot](docs/roundtrip-pilot.md).
+
 Use your existing native tool logins. AgentSpaces Desktop does not collect provider passwords or copy provider session tokens. Optional API answering is a separate advanced connection.
 
-**Open-source alpha, Apache 2.0.** Windows installer and Linux archive packaging are implemented. Builds are unsigned; native and platform qualification remain explicit. See [release readiness](docs/open-source-readiness.md).
+**Open-source alpha, Apache 2.0.** Existing alpha downloads are unsigned. The source includes [signed packaging](docs/signed-installers.md) for Windows, macOS and Linux, plus [optional software updates](docs/automatic-updates.md) for configured builds. Public release signing and a live update feed still require operator setup. See [release readiness](docs/open-source-readiness.md).
 
 The v0.1.0-alpha.4 preview includes the current setup, coordination and upstream wire-v3 integration. See the release notes for tested behavior and remaining limits.
+
+## Connect your existing tools
+
+Open **Connections** to see [detected apps and registered conversations](docs/provider-inventory.md), limit automatic wakes and inspect a route without sending a message. Use a [review-only MCP connection](docs/review-clients.md) for compatible tools. [Partner spaces](docs/partner-spaces.md) includes a read-only synced-folder view and a private guest rehearsal. Everyday Desktop collaboration does not require a Business account. [Business agent pairing](docs/business-agent.md) connects a client to one company project. The encrypted edition requires two company owners and separate review of each release.
 
 ## The coordinator workspace
 
@@ -140,7 +148,7 @@ The shortcuts launch this source checkout. The [walkthrough](docs/walkthrough.md
 | Wake or queue a recipient | Routes through the supported remote Codex daemon or a native Claude wake hook / opted-in channel | Transport acknowledgment and a completed model answer are separate |
 | Inspect connected work | Native threads, repositories, worktrees, Markdown, artifact hashes and comparisons | Metadata discovery does not grant transcript access |
 | Close and reopen | Saved context, work records and exact delivery receipts; Ask history for 30 days/up to 100 entries | Embedded process migration and unknown native outcomes still need reconciliation |
-| Install normally | Windows setup/uninstaller and Linux menu launcher; staged update preflight and active-work drain | Unsigned alpha; no unattended updater |
+| Install normally | Windows setup/uninstaller and Linux menu launcher; staged update preflight and active-work drain | Current alpha downloads remain unsigned. Opt-in signed updates install on an idle Quit in configured builds. |
 
 **Work board:** shared briefs, expiring ownership claims, progress and evidence-backed completion are available through the UI, MCP and participant CLI. It uses a durable companion-owned AgentSpaces replica and a pinned upstream review dependency. The alpha.4 preview includes these changes. See [work board](docs/work-board.md).
 
@@ -176,6 +184,8 @@ Explore [BadMonkey](https://www.badmonkey.ai/) and its [GitHub projects](https:/
 
 ## Guides and qualification
 
+- [Dormant thread recovery](docs/historical-recovery.md): owner-started, checkpointed historical text extraction and source-bound search without model wakes.
+
 - [Capability matrix](docs/product-capabilities.md): implemented coordination paths, setup and explicit limits.
 
 - [Walkthrough](docs/walkthrough.md): install, ask, create a group and inspect work.
@@ -190,8 +200,12 @@ Explore [BadMonkey](https://www.badmonkey.ai/) and its [GitHub projects](https:/
 - [Open-source readiness](docs/open-source-readiness.md): license, privacy, packaging and qualification gates.
 - [Brand and attribution](docs/brand-and-attribution.md): BadMonkey, AgentSpaces and this standalone companion.
 
-Windows is the observed desktop platform. Linux has been exercised as a remote terminal and adapter target; Linux desktop/provider parity and macOS acceptance remain unqualified. Unconnected cloud/web agents, arbitrary additional-host onboarding and complete native process recovery remain outstanding. Signed distribution, production release qualification and automatic updates are not established by this alpha.
+Windows is the observed desktop platform. Linux has been exercised as a remote terminal and adapter target; Linux desktop/provider parity and macOS acceptance remain unqualified. Unconnected cloud/web agents, arbitrary additional-host onboarding and complete native process recovery remain outstanding. The alpha has no live signed update channel. New packages need independent platform acceptance and company signing credentials.
 
 Topic and brief subscriptions let a room member opt into matching new opening posts while ordinary replies stay quiet. The **Digest** view reads permitted room, work, decision and indexed artifact records with source hashes, without waking agents or calling a model. Both are available headless through scoped API, MCP and CLI. See [delivery preferences and digest limits](docs/topic-subscriptions-and-digests.md).
 
 The **Usage** page separates observed metrics from unknown provider quotas and supports expiring owner availability reports. It can propose an alternate-provider handoff pinned to an existing work brief and worktree, then send the exact proposal to the decision inbox. Claims and native work stay unchanged until the owning workflows authorize the next step. See [provider availability and handoffs](docs/provider-availability-and-handoffs.md).
+
+## Connections and release checks
+
+[Use your own answering provider](docs/answer-connections.md) · [Discover tools on additional computers](docs/provider-inventory.md) · [Try the private test relay](docs/local-relay.md) · [Desktop and Business release checks](docs/desktop-boundaries.md)

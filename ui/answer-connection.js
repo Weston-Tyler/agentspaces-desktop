@@ -17,11 +17,17 @@ export async function findNativeAnswerService({ api, hosts = ['local'], preferre
 
 // The interactive composer names a single destination before probing or sending.
 export async function checkAnswerRoute({api,hosts,host,provider,ensureActive=()=>{}}) {
-  if(!hosts.includes(host) || !['codex','claude'].includes(provider)) throw Error('Choose a selected computer and supported answering service.');
+  const direct=externalApi(provider);
+  if(direct ? host!=='companion' : (!hosts.includes(host) || !['codex','claude'].includes(provider))) throw Error('Choose a selected computer and supported answering service.');
   ensureActive();
-  const providers=await api('ask/providers',{host});
+  const providers=await api('ask/providers',direct?{host,provider}:{host});
   ensureActive();
   const route=providers.find(row=>row.provider===provider);
   if(!route?.available) throw Error(provider+' on '+host+' is unavailable ('+(route?.reason??'unknown')+'). Check the connection or select another route.');
-  return {provider,host};
+  return direct?{provider,host,model:route.model}:{provider,host};
 }
+
+export const directApiChoices = [['openai-api','OpenAI API · own key'],['anthropic-api','Anthropic API · own key']];
+export const externalApi = value => directApiChoices.some(([id])=>id===value);
+export const apiDisclosure = include => 'The companion sends your question'+(include?' and permitted work excerpts':' only')+
+  ' directly to this provider. Its data policy and API charges apply. Token limits do not cap the price.';

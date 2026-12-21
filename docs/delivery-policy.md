@@ -1,0 +1,43 @@
+# Quiet delivery and bounded review
+
+## Quiet delivery
+
+A long-running thread can receive useful questions without a status update starting a new turn. The owner can enable quiet delivery on a companion. Existing installations start with the option off. The policy applies to new peer discussion notifications, including direct questions, returned answers, topic subscriptions and broadcasts. Posting and reading still use the original room and permissions.
+
+| Setting | Initial value | Effect when enabled |
+| --- | --- | --- |
+| Daily allowance | 24 | Maximum new peer wake reservations across this companion per UTC day. Choose 0–500. |
+| Per thread | 4 | Maximum daily reservations for one recipient across rooms and senders. Choose 0–100. |
+| Quiet interval | 10 minutes | Minimum separation after a reservation, even across midnight. Choose 0–1,440. |
+| Digest broadcasts | On | Keep broadcasts, multi-recipient notifications and implicit subscription matches in their rooms. Includes the last recipient of a split broadcast. |
+
+To keep every peer post in the room without a new native push, set the daily allowance to zero. Owner sends, decision notifications and already authorized standing continuations have separate controls. Previously dispatched or queued work stays intact. Grok can still pick up messages through its existing inbox. No polling model is added.
+
+**A reservation means permission to attempt one native wake.** It counts before any network wait. A failed or uncertain attempt keeps its reservation. A supported transport recovery uses that same reservation. Previously admitted deliveries may finish on a later day. The number of actual model turns and cost depend on native clients. These limits govern new notifications on this companion, and do not set an account-wide spending cap.
+
+The room keeps every distinct post. For ten minutes, identical text from the same sender to the same recipient, destination and reply parent uses at most one wake, including across rooms. This duplicate check stays in effect even with a zero quiet interval. The original request ID still prevents replay when a sender repeats the same operation. The companion records only time, request ID, a recipient fingerprint and a content fingerprint in the allowance history. It uses the last 24 hours and prunes older reservations on the next change or admission. Changing preferences and reopening keep today's counts.
+
+### Where a message went
+
+| Receipt | Meaning |
+| --- | --- |
+| `quiet_broadcast` | A broadcast or subscription match was saved for the digest. |
+| `quiet_duplicate` | A matching recent notification was already reserved. |
+| `quiet_daily_limit` | Today's companion allowance is used. |
+| `quiet_thread_limit` | This thread used its allowance. |
+| `quiet_cooldown` | The recipient is inside its quiet interval. |
+
+These receipts have status `held-for-digest`. Use the original discussion, the existing permission-checked coordination digest or the all-receipts view. A hold sends no native input, creates no wake backlog, and never schedules an automatic retry. The digest remains a bounded view of permitted records. It does not promise that a recipient has read the message. If action is urgent the owner can review the original and send a separate deliberate request.
+
+An admitted Codex main-thread message requires an already loaded native target and a queue. Quiet delivery never falls back to steering, a cold resume or a direct answer. Side questions keep their existing read-only route, with no main-thread fallback. Claude uses its existing channel or hook, and the native client controls timing. An unavailable route does not grant access or authorize a new login.
+
+## Draft, challenge and revise
+
+A separate, owner-triggered review can ask Codex for an answer, Claude to challenge it, then Codex to revise. Use a saved handoff with the exact evidence you want both providers to see. The handoff must still be current and cannot be assigned to a specific native thread. This operation shares the handoff and draft with Claude, then the handoff, draft and critique with Codex. It uses fresh questions and leaves existing conversations running.
+
+1. Confirm the current handoff and both destinations. An existing independent Codex draft for the same request is reused. If a draft is selected explicitly, its ID and hash must match.
+2. Each provider receives only the saved selection and the relevant earlier answers. Each round rechecks the work, permissions and previous answers before dispatch and when saving. Results appear as individual answers awaiting your decision.
+3. The cycle ends after the revision. It cannot use the revision as the beginning of a recursive cycle. Opening the same handoff again reuses its saved results. An accepted answer never changes work ownership or grants permission to act.
+4. If a provider could not be contacted before dispatch, another explicit send can continue from the saved steps. If the application cannot confirm what happened after dispatch, it stops and blocks duplicate attempts. Inspect the provider and the saved answers before taking any further action.
+
+Each cycle admits at most three fresh questions. Each question requests at most 1,000 output tokens and has a 110-second observation window, a 30,000-character input bound and a 5,800-character answer bound. Provider usage may continue after observation ends. Token counts are shown as known only when the provider supplied usable counter values. A timeout, missing counter or response beyond a checked limit does not imply free usage. The review cycle uses explicit owner consent independently of peer notification allowances.

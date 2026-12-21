@@ -127,6 +127,8 @@ export function workspacePage(summary) {
     ),
   );
   form.append(readLabel);
+  const projectOnly=el("input");projectOnly.type="checkbox";projectOnly.name="projectOnly";projectOnly.checked=summary?.profile?.projectOnly===true;
+  const projectLabel=el("label",undefined,"check-row");projectLabel.append(projectOnly,document.createTextNode("Use one local project folder without discovering existing chats (enter its absolute path below)"));form.append(projectLabel);
   const advanced = el("details");
   advanced.append(el("summary", "Optional exclusions and workspace roots"));
   for (const [name, text] of [
@@ -634,6 +636,7 @@ export async function workspaceSubmit(form, context) {
       providers,
       account: data.get("account"),
       policy: data.get("policy"),
+      projectOnly: data.get("projectOnly")==="on",
       indexFiles: data.get("indexFiles") === "on",
       roots,
       exclusions,

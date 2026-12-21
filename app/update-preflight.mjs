@@ -26,7 +26,12 @@ function files(root, prefix = '') {
 const digest = data => createHash('sha256').update(data).digest('hex');
 export function candidateFingerprint(root) {
   const selected = ['app','ui','scripts'].flatMap(dir => files(join(root,dir)).map(file => `${dir}/${file}`));
-  selected.push('package.json','package-lock.json');
+  selected.push('package.json');
+  // electron-builder omits the lockfile. The packaged runtime supplies a
+  // separate build manifest. Source preflight still requires the lockfile.
+  if (existsSync(join(root,'package-lock.json'))) selected.push('package-lock.json');
+  else if (existsSync(join(root,'../runtime/build-manifest.json'))) selected.push('../runtime/build-manifest.json');
+  else throw Error('preflight_build_identity_missing');
   return digest(JSON.stringify(selected.sort().map(path => [path,digest(readFileSync(join(root,path)))])));
 }
 // Inspect a private copy: never start discovery, installers, native clients or models.

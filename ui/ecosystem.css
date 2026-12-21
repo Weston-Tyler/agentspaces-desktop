@@ -1,0 +1,32 @@
+.sidebar{overflow-y:auto}
+.eco{--ink:#172b42;--pine:#105e54;--edge:#dbe3e9;max-width:1140px;margin:0 auto 56px;color:var(--ink);font-size:14px;line-height:1.55;overflow-wrap:anywhere}
+.eco *{box-sizing:border-box;min-width:0}
+.eco h2,.eco h3,.eco p{margin:0 0 8px}.eco h2{font-size:21px;letter-spacing:-.035em}.eco h3{font-size:16px;letter-spacing:-.02em}
+.eco p,.eco small,.eco-stats span{color:#506378;white-space:pre-wrap}.eco small{font-size:12px;display:block}
+.eco-panel,.eco-stats{border:1px solid var(--edge);background:#fff;border-radius:16px;padding:clamp(16px,2.1vw,30px);margin:0 0 18px;box-shadow:0 2px 3px #16283a04}
+.eco-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:24px;background:#12273b;border:0;color:white}
+.eco-stats div{display:grid;gap:6px;border-left:1px solid #425368;padding-left:18px}.eco-stats div:first-child{border:0;padding:0}
+.eco-stats b{font-variant-numeric:tabular-nums;letter-spacing:-.04em;line-height:1.1;font-weight:550;font-size:32px}
+.eco-stats span{color:#c8dceb;font-size:13px}
+.eco-tabs,.eco-line,.eco-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.eco-tabs{gap:6px;border-bottom:1px solid var(--edge);margin:8px 0 18px}
+.eco button,.eco input,.eco select,.eco textarea{font:inherit;color:inherit;background:white;border:1px solid #ccd6df;padding:9px 13px;border-radius:9px;max-width:100%}
+.eco button{font-size:13px;font-weight:600}.eco button:hover{background:#edf4f5}.eco button.eco-primary{background:var(--pine);color:white;border-color:transparent}
+.eco button.eco-primary:hover{background:#114940}
+.eco .eco-tabs button{background:none;border:none;border-bottom:2px solid transparent;color:#516379;border-radius:0;padding:11px 14px}
+.eco .eco-tabs button[aria-pressed=true]{color:var(--pine);border-color:var(--pine)}
+.eco-line{margin:14px 0}.eco-line p,.eco-line h3{margin:0}
+.eco label{display:grid;font-size:13px;font-weight:550;gap:5px}.eco form>label{margin:14px 0}
+.eco textarea,.eco input:not([type=checkbox]){display:block;width:100%;font-weight:400}
+.eco input[type=checkbox]{accent-color:var(--pine);width:18px;height:18px;margin:0}.eco input[type=number]{max-width:150px}
+.eco .eco-line input[type=search]{flex:1;min-width:170px}
+.eco-host{margin-top:28px}.eco-row,.eco-list article,.eco details{border-top:1px solid var(--edge);padding:16px 0}
+.eco-row>div:first-child{flex:1 1 200px}.eco-row p{margin:3px 0 0;font-size:13px}.eco-row .eco-line{margin:0}
+.eco-tag{background:#eff3f8;color:#495c73;border-radius:20px;padding:4px 10px;font-size:12px;font-weight:550}.eco-tag.good{color:#0c5c4a;background:#e4f6ef}
+.eco details summary{cursor:pointer;font-weight:550}.eco details[open] summary{margin-bottom:12px}.eco summary .eco-tag{display:inline-block;margin-left:10px}
+.eco details small{margin:10px 0}.eco-grid{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(260px,1fr);gap:18px}
+.eco-grid .eco-row{align-items:flex-start;flex-direction:column}.eco-grid .eco-row>div:first-child{flex:auto}.eco-grid form{padding-top:6px}
+.eco a{color:var(--pine);font-weight:600}.eco p:empty,.eco h2:empty{display:none}
+@media(max-width:1060px){.eco-grid{display:block}.eco-stats{grid-template-columns:1fr 1fr;gap:16px}.eco-stats div:nth-child(odd){padding:0;border:0}}
+@media(max-width:580px){.eco .eco-tabs button{padding:8px 6px}.eco .eco-row{gap:6px}.eco-stats b{font-size:25px}.eco .eco-tag{white-space:normal}.eco-row>div:first-child{flex-basis:100%}}
+.eco pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f6f9;border-radius:10px;padding:14px}.eco pre:empty{display:none}.eco form .eco-line:has(input[type=number]){gap:22px}

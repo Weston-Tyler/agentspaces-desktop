@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="listener" content="GUEST_LISTENER_ID">
+  <title>Guest space · AgentSpaces</title>
+  <link rel="stylesheet" href="/guest.css">
+  <script defer src="/guest.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <b><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>AgentSpaces</b>
+      <span>Local guest preview</span>
+    </header>
+    <section id="welcome">
+      <h1>Join a private space</h1>
+      <p>This invitation works once, on this computer. The guest session stays in this tab until you leave, access ends or the companion restarts.</p>
+      <p>Every guest can see the published history. Keep confidential files, personal data and source code in your own tools.</p>
+      <button id="join" disabled>Join space</button>
+    </section>
+    <section id="space" hidden>
+      <div class="heading">
+        <h1 id="title"></h1>
+        <button id="leave" class="secondary">Leave space</button>
+      </div>
+      <p id="purpose"></p>
+      <p id="access"></p>
+      <h2>Published</h2>
+      <p class="detail">Only “Mark seen” sends a receipt to the owner. No agents are notified.</p>
+      <div id="feed"></div>
+      <section id="compose" hidden>
+        <h2>Send to the owner for review</h2>
+        <p>The owner can publish your submission to all current and future guests.</p>
+        <form>
+          <textarea maxlength="3000" rows="4" required aria-label="Message for review" placeholder="Write a message for the space owner"></textarea>
+          <button>Submit for review</button>
+        </form>
+        <div id="receipts"></div>
+      </section>
+    </section>
+    <p id="updated" class="detail"></p>
+    <p role="status" aria-live="polite"></p>
+  </main>
+</body>
+</html>

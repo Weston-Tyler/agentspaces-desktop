@@ -1,4 +1,4 @@
-import { REMOTE_HOST } from "./remote-host.mjs";
+import { REMOTE_HOST, executesHere } from "./remote-host.mjs";
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { hostPaths } from './platform.mjs';
@@ -44,7 +44,7 @@ export async function resolveNativeSourceMetadata(input, {
       if (info?.nativeThreadId === nativeThreadId && typeof info.cwd === 'string' && hostPaths(host).isAbsolute(info.cwd)) {
         return { ...info, host, provider, nativeObserved: true };
       }
-      if (process.platform !== 'linux' || host !== 'local') return null;
+      if (process.platform !== 'linux' || !executesHere(host)) return null;
       const configPath = join(homedir(), '.agentspaces-desktop-native', 'automatic', 'claude', 'device.json');
       return await observeLocalClaudeDesktopSession(configPath, { host, nativeThreadId });
     }

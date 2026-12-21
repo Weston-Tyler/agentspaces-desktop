@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { qualifiedNativeVersion, nativeCompatibility, nativeAdapterCompatible, nativeReadAdapterCompatible, observedVersion, codexDaemonCapabilities } from '../app/native-versions.mjs';
+import { qualifiedNativeVersion, nativeCompatibility, nativeAdapterCompatible, nativeReadAdapterCompatible, observedVersion, reviewedLoginVersion, codexDaemonCapabilities } from '../app/native-versions.mjs';
 
 test('exact version comparison keeps reviewed releases separate from unknown prereleases', () => {
   assert.equal(qualifiedNativeVersion('remote', 'codex', 'codex-cli 0.162.0'), true);
   assert.equal(qualifiedNativeVersion('remote', 'codex', 'codex-cli 0.162.0-unreviewed'), false);
   assert.equal(qualifiedNativeVersion('remote', 'codex', 'codex-cli 0.161.0'), true);
+  assert.equal(reviewedLoginVersion('codex','codex-cli 0.173.0-unreviewed'),false);
+  assert.equal(reviewedLoginVersion('codex','codex-cli 0.173.0'),true);
+  assert.equal(reviewedLoginVersion('claude','2.1.316 (Claude Code)'),true);
+  assert.equal(reviewedLoginVersion('claude','2.1.316-rc1'),false);
   assert.equal(observedVersion('codex/0.161.0 (Linux)'), '0.161.0');
 });
 
@@ -31,15 +35,43 @@ test('Claude metadata uses its read SDK interface independently of native execut
 });
 
 
-test('reviewed running daemon survives a CLI upgrade without qualifying unknown mismatches', () => {
+test('an unfamiliar daemon uses its own verified contract across a CLI upgrade', async () => {
   const tool = {version:'codex-cli 0.167.0',adapterCompatible:true,protocol:{steering:{compatible:true},sideChat:{compatible:true}}};
-  assert.deepEqual(codexDaemonCapabilities('remote',tool,'agent/0.166.0'),{
-    version:'0.166.0',cliVersion:'0.167.0',source:'reviewed-daemon-version',queue:true,steering:true,sideChat:true,
+  let calls=0;
+  const protocolCheck=async(host,options)=>{
+    calls++;
+    assert.equal(host,'remote');
+    assert.equal(options.runningDaemon,true);
+    return {version:options.version,compatible:false,loadedQueue:options.version==='0.901.0',sideChat:{compatible:false}};
+  };
+  assert.deepEqual(await codexDaemonCapabilities('remote',tool,'agent/0.901.0',{protocolCheck}),{
+    version:'0.901.0',cliVersion:'0.167.0',source:'running-daemon-contract',queue:true,coldResume:false,steering:false,sideChat:false,
   });
-  for(const daemon of ['agent/0.165.9','agent/0.166.0-unknown',undefined]){
-    const caps=codexDaemonCapabilities('remote',tool,daemon);
+  for(const daemon of ['agent/0.901.0-unknown',undefined]){
+    const caps=await codexDaemonCapabilities('remote',tool,daemon,{protocolCheck});
     assert.equal(caps.queue,false);assert.equal(caps.steering,false);assert.equal(caps.sideChat,false);
   }
-  assert.equal(codexDaemonCapabilities('remote',tool,'agent/0.167.0').source,'matching-cli');
-  assert.equal(codexDaemonCapabilities('remote',{version:'0.166.0',compatibilityStatus:'protocol-incompatible'},'agent/0.166.0').queue,false);
+  assert.equal((await codexDaemonCapabilities('remote',tool,'agent/0.167.0',{protocolCheck})).source,'matching-cli');
+  assert.equal((await codexDaemonCapabilities('remote',{version:'0.166.0',protocol:{compatible:false}},'agent/0.166.0',{protocolCheck})).queue,false);
+  assert.equal(calls,2);
+});
+
+test('native adapter canary rejects stale, malformed or absent contracts without losing MCP access', async () => {
+  for (const protocolCheck of [
+    async () => ({ version:'0.700.0',compatible:true,loadedQueue:true,steering:{compatible:true} }),
+    async () => ({ compatible:'true',status:'protocol-compatible' }),
+    async () => { throw Error('private probe failure'); },
+    async () => null,
+  ]) {
+    const observed=await nativeCompatibility('local','codex','0.900.0',{protocolCheck});
+    assert.equal(nativeAdapterCompatible(observed),false);
+    assert.equal(observed.fallback,'mcp-only');
+    assert.ok(!JSON.stringify(observed).includes('private probe'));
+    const caps=await codexDaemonCapabilities('local',{version:'0.800.0'},'codex/0.900.0',{protocolCheck});
+    assert.equal(caps.queue || caps.steering || caps.sideChat || caps.coldResume,false);
+  }
+  assert.equal(nativeAdapterCompatible({installed:false,versionMatches:true}),false);
+  assert.equal(nativeAdapterCompatible({adapterCompatible:'true',versionMatches:true}),false);
+  const stale={version:'0.900.0',adapterCompatible:true,protocol:{version:'0.899.0',compatible:true,loadedQueue:true}};
+  assert.equal((await codexDaemonCapabilities('local',stale,'codex/0.900.0',{protocolCheck:async()=>null})).queue,false);
 });

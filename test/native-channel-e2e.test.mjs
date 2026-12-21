@@ -87,7 +87,8 @@ for (const aliasProxy of [false, true]) test("Native channel stdio actor roundtr
   assert.match(event.content,/reply_native_channel/);
   assert.equal(event.meta.discussion_id, group.id);
   assert.equal(event.meta.message_id, posted.messages[0].id);
-  assert.equal(posted.messages[0].targets[0].status, "delivered-to-native-transport");
+  assert.ok(['dispatch-allocated','delivered-to-native-transport'].includes(posted.messages[0].targets[0].status), 'HTTP receipt does not wait for native acknowledgement');
+  assert.equal(app.engine.discussions.group(group.id).messages[0].targets[0].status, 'delivered-to-native-transport', 'Actual stdio actor notification proves the later transport acknowledgement');
   const read = await client.callTool({ name: "read_group_discussion", arguments: { id: group.id } });
   assert.equal(JSON.parse(read.content[0].text).messages[0].text, message.text);
   assert(contextTool.inputSchema.properties.messageId);assert(contextTool.inputSchema.properties.sha256);

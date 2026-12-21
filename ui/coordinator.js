@@ -1,3 +1,5 @@
+import {returnInbox} from "./handoff-inbox.js";
+import {handoffPanel} from "./review-handoff.js";
 import {roleBriefs,deliveryPanel,workflowExample,quietCatchup} from "./coordinator-tools.js";
 import {readPreset,writePreset} from "./coordinator-preset.js";
 const el=(tag,text,cls)=>{const node=document.createElement(tag);if(text!=null)node.textContent=text;if(cls)node.className=cls;return node;};
@@ -46,14 +48,14 @@ export function mountCoordinator(root,{api,notice,openDraft}){
         if(repos.length<2||repos.length>32){notice('Choose between two and 32 repositories.',true);return;}
         scope={repositories:repos};choice(scope,'Program · '+repos.join(', '));select.value=JSON.stringify(scope);custom.open=false;selectScope();
       }));
-      scopePanel.replaceChildren(el('div','OWNER WORKSPACE','coord-kicker'),labelled('Coordinator scope',select),custom,btn('Refresh briefing',load));
+      scopePanel.replaceChildren(labelled('Coordinator scope',select),custom,btn('Refresh briefing',load));
       if(data.partial)scopePanel.append(el('p','Project choices cover a bounded board window.'));
       async function selectScope(){
         const mine=++ticket;body.replaceChildren(el('p','Switching scope…'));
         try{await get('select',{scope});if(alive(mine))await load();}catch(e){if(alive(mine))failure(body,e);}
       }
       select.onchange=()=>{scope=JSON.parse(select.value);selectScope();};
-      const landing=el('input');landing.type='checkbox';try{landing.checked=localStorage.getItem('as.open.coordinator')==='yes';}catch{}
+      const landing=el('input');landing.type='checkbox';try{landing.checked=localStorage.getItem('as.open.coordinator')!=='no';}catch{}
       landing.onchange=()=>{try{localStorage.setItem('as.open.coordinator',landing.checked?'yes':'no');}catch{notice('This browser cannot save the launch preference.',true);}};
       const launchLabel=labelled('Open Coordinator when Desktop starts',landing);launchLabel.className='coord-launch';scopePanel.append(launchLabel);
       await load();
@@ -64,8 +66,8 @@ export function mountCoordinator(root,{api,notice,openDraft}){
     try{
       const b=await get('brief',{scope});if(!alive(id))return;
       const hero=section(b.level+' brief');hero.classList.add('coord-hero');
-      hero.prepend(el('div','COORDINATOR  /  '+(scope.repositories?.join(' + ')||'WORKSPACE'),'coord-kicker'));
-      hero.append(el('p',b.objective||'Choose the outcome you want this coordinator to keep in view.','coord-objective'));
+      if(scope.repositories?.length)hero.prepend(el('div',scope.repositories.join(' + '),'coord-kicker'));
+      hero.append(el('p',b.objective||'Set an objective to keep this work on track.','coord-objective'));
       const edit=el('details'),goal=el('textarea');goal.maxLength=1000;goal.value=b.objective;
       const role=el('select'),metric=el('select'),maximum=el('input');
       for(const [k,v] of Object.entries(roles))role.append(option(k,v));role.value=b.role;
@@ -79,8 +81,12 @@ export function mountCoordinator(root,{api,notice,openDraft}){
         btn('Generate preset',()=>{preset.value=writePreset(b);preset.focus();preset.select();}),
         btn('Preview preset in objective editor',()=>{try{const p=readPreset(preset.value);role.value=p.role;metric.value=p.target?.metric??'';maximum.value=p.target?.maximum??0;maximum.disabled=!metric.value;edit.open=true;goal.focus();notice('Preset loaded into the editor. Review the objective and save to apply.');}catch(e){notice(e.message,true);}}));
       const stats=el('dl',null,'briefing-counts');for(const [name,n] of [['Work items',b.work.length],['Unresolved commitments',b.work.reduce((n,r)=>n+r.open,0)],['Open decisions',b.decisions.reduce((n,g)=>n+g.requests.length,0)]]){const d=el('div');d.append(el('dt',name),el('dd',name==='Open decisions'&&b.unavailable.includes('decisions')?'Unknown':String(n)));stats.append(d);}
-      hero.append(el('p','Focus · '+roles[b.role],'fineprint'),edit,reusable,stats,el('p','Observed '+date(b.observedAt)+(b.partial?' · Partial coverage. Additional records may exist.':''),'fineprint'));
-      hero.append(el('p',roleBriefs[b.role]),workflowExample({el,btn}));
+      const tools=section('Briefing tools');
+      hero.append(stats,edit);
+      const timestamp=el('p','Updated '+date(b.observedAt)+(b.partial?' · Partial coverage. Additional records may exist.':''),'fineprint coord-time');
+      hero.append(timestamp);
+      tools.append(el('p',roles[b.role],'coord-role'),reusable);
+      tools.append(el('p',roleBriefs[b.role]),workflowExample({el,btn}));
       const changes=section('Since your last review'),returnStatus=el('p');
       returnStatus.setAttribute('aria-live','polite');changes.append(returnStatus);
       stopCatchup=quietCatchup({win:window,doc:document,connected:()=>alive(id),read:()=>get('brief',{scope}),show:fresh=>{
@@ -156,9 +162,9 @@ export function mountCoordinator(root,{api,notice,openDraft}){
         }catch(err){if(alive(id))failure(body,err);}
       });
       if(b.revision||b.reviewedAt){
-        const reset=el('details');reset.append(el('summary','Clear settings for this scope'),el('p','Clear this scope’s objective, focus, target and review position. Work items, decisions and reports stay on the board.'),btn('Clear only this coordinator record',async()=>{try{await get('forget',{scope,snapshot:b.snapshot});if(alive(id))await init();}catch(e){if(alive(id))notice(e.message,true);}}));hero.append(reset);
+        const reset=el('details');reset.append(el('summary','Clear settings for this scope'),el('p','Clear this scope’s objective, focus, target and review position. Work items, decisions and reports stay on the board.'),btn('Clear only this coordinator record',async()=>{try{await get('forget',{scope,snapshot:b.snapshot});if(alive(id))await init();}catch(e){if(alive(id))notice(e.message,true);}}));tools.append(reset);
       }
-      hero.append(share,el('small','Includes visible work, decision IDs and report digests. Anyone with the downloaded file can read it.'));
+      tools.append(share,el('small','Includes visible work, decision IDs and report digests. Anyone with the downloaded file can read it.'));
       ask.append(labelled('Question for a model',q),btn('Preview question and context',async()=>{
         if(!q.value.trim()){q.focus();return;}
         try{if(!await ensureFresh())return;}catch(err){if(alive(id))failure(body,err);return;}
@@ -170,7 +176,37 @@ export function mountCoordinator(root,{api,notice,openDraft}){
         const text=lines.join('\n');draft.replaceChildren(el('pre',text),btn('Open draft in Ask',async()=>{try{if(await ensureFresh())await openDraft(text);}catch(err){if(alive(id))failure(body,err);}}));
       }),draft,el('p','Preview is local. In Ask, review the text, computer, service and cost before sending. Extra work excerpts start switched off.','fineprint'));
       const first={lead:next,workflow:work,librarian:experts,reviewer:evidence,operations:ops,analyst:changes}[b.role]??next;
-      const sections=new Set([first,next,changes,decisions,work,experts,evidence,ops,ask]);if(!scope.repositories?.length)sections.add(deliveryPanel({section,el,btn,get,alive:()=>alive(id)}));body.replaceChildren(hero,...sections);
+      const sections=new Set([first,next,changes,decisions,work,experts,evidence,ops,ask]);if(!scope.repositories?.length)sections.add(deliveryPanel({section,el,btn,get,alive:()=>alive(id)}));const transfer=handoffPanel({el,btn,labelled,work:b.work,inbox:returnInbox,review:(op,data)=>get(op,{...data,scope}),alive:()=>alive(id),read:async entryId=>{
+        const fresh=await get('brief',{scope});
+        if(!alive(id)||!fresh.work.some(w=>w.id===entryId))throw Error('Item unavailable.');
+        return get('workstream',{entryId});
+      }});const openTransfer=btn('Prepare a handoff for another tool',()=>{
+        transfer.open=true;transfer.scrollIntoView({block:'start'});transfer.querySelector('summary').focus({preventScroll:true});
+      });openTransfer.className='primary coord-prepare';hero.insertBefore(openTransfer,edit);
+      const queue=el('details'), queueBody=el('div');queue.append(el('summary','Answers awaiting review'),queueBody);
+      let scanVersion=0;
+      async function scan(offset){
+        const version=++scanVersion;queueBody.replaceChildren(el('p','Checking permitted work…'));
+        try{let pos=offset,r,partial=false;
+          do{r=await get('return-queue',{scope,offset:pos});if(!alive(id)||version!==scanVersion||!queue.open)return;
+            partial ||= r.partial; if(r.items.length||r.next===null)break;pos=r.next;
+          }while(pos<=200);
+          queueBody.replaceChildren();
+          if(!r.items.length)queueBody.append(el('p',partial?'No visible answers in the checked work. Coverage is partial.':'No answers await review in the remaining work.'));
+          for(const x of r.items)queueBody.append(btn(x.title+' · '+x.question+' ('+x.waiting+')',()=>{
+            transfer.showReturn(x.workId,x.requestId);transfer.scrollIntoView({block:'start'});
+          }));
+          if(partial)queueBody.append(el('small','Coverage is partial. Some records may be unavailable.'));
+          if(offset)queueBody.append(btn('First pending answers',()=>scan(0)));
+          if(r.next!==null)queueBody.append(btn('Next work items',()=>scan(r.next)));
+          queueBody.append(btn('Refresh review queue',()=>scan(offset)));
+        }catch{if(alive(id)&&version===scanVersion)queueBody.replaceChildren(el('p','Review queue unavailable.'),btn('Retry queue',()=>scan(offset)));}
+      }
+      queue.ontoggle=()=>{if(queue.open)scan(0);else{++scanVersion;queueBody.replaceChildren();}};
+      queue.className='coord-returns';
+      // Keep current decisions and work above optional configuration.
+      const priorities=new Set([first,decisions,changes,work,...sections]);
+      body.replaceChildren(hero,queue,transfer,...priorities,tools);queue.open=true;
       if(scope.item){
         const info=section('Resume this workstream');hero.after(info);info.append(el('p','Checking exact work item…'));
         const d=await get('workstream',{entryId:scope.item});if(!alive(id))return;

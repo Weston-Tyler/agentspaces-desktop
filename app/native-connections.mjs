@@ -1,4 +1,5 @@
-import { REMOTE_HOST, SSH_ALIAS } from "./remote-host.mjs";
+import { hostPaths } from "./platform.mjs";
+import { REMOTE_HOST, SSH_ALIAS, executesHere } from "./remote-host.mjs";
 import { randomUUID, randomInt, createHash } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync, lstatSync, existsSync, renameSync } from "node:fs";
 import { join, isAbsolute, posix, resolve, dirname } from "node:path";
@@ -58,7 +59,7 @@ export class NativeConnections {
     if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(source.nativeThreadId ?? "")) throw new Error("Native source UUID is unavailable");
     if (source.status === "current") throw new Error("This source is marked active; use its native owner rather than open another controller");
     const cwd = source.cwd ?? this.engine.target(source).path;
-    if (typeof cwd !== "string" || !(source.host === REMOTE_HOST ? posix.isAbsolute(cwd) : isAbsolute(cwd))) throw new Error("Native source working directory is unavailable");
+    if (typeof cwd !== "string" || !hostPaths(source.host).isAbsolute(cwd)) throw new Error("Native source working directory is unavailable");
     return { source, cwd };
   }
   async prepare({ sessionId }) {
@@ -105,7 +106,7 @@ async function installRemoteChannel({ id, token, address, authority, source }) {
     "const verifyDependencies=runtime=>spawnSync(process.execPath,['--input-type=module','-e',\"import{readFileSync}from'node:fs';for(const[name,version]of[['@modelcontextprotocol/sdk','1.32.1'],['ws','8.22.0'],['zod','4.6.5']]){if(JSON.parse(readFileSync('node_modules/'+name+'/package.json','utf8')).version!==version)throw Error('Dependency version mismatch');}await import('@modelcontextprotocol/sdk/server/mcp.js');await import('ws');await import('zod');\"],{cwd:runtime,stdio:'ignore',timeout:10000}).status===0;\n" +
     "const configPath=installChannelAssets({base,payload,installDependencies,verifyDependencies});console.log(JSON.stringify({configPath}));";
   return new Promise((yes, no) => {
-    const child = spawn("ssh", [SSH_ALIAS, "node --input-type=module -"], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(executesHere(REMOTE_HOST) ? process.execPath : "ssh", executesHere(REMOTE_HOST) ? ["--input-type=module", "-"] : [SSH_ALIAS, "node --input-type=module -"], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     let output = ""; const timeout = setTimeout(() => { child.kill(); no(new Error("Native bridge preparation timed out")); }, 100000);
     child.stdout.on("data", bytes => { output += bytes; if (output.length > 65536) child.kill(); }); child.stderr.on("data", () => {});
     child.on("error", () => { clearTimeout(timeout); no(new Error("Native bridge preparation unavailable")); });

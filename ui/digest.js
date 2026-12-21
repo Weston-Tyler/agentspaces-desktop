@@ -1,3 +1,4 @@
+import {mountHistoricalRecovery} from './historical-recovery.js';
 const el=(tag,text)=>{const node=document.createElement(tag);if(text!==undefined)node.textContent=text;return node;};
 const field=(form,label,input)=>{const wrapper=el('label',label);wrapper.append(input);form.append(wrapper);return input;};
 const option=(select,value,text)=>{const node=el('option',text);node.value=value;select.append(node);};
@@ -7,11 +8,12 @@ export function mountDigest(root,{api,notice}) {
     filters=el('form'),query=field(filters,'Filter evidence',el('input')),since=field(filters,'Since (your local time)',el('input')),refresh=el('button','Refresh digest'),status=el('p'),cards=el('div');
   query.maxLength=200;since.type='datetime-local';refresh.type='submit';refresh.className='primary';filters.className='work-board-create';filters.append(refresh);
   const details=el('details'),summary=el('summary','Topic and brief subscriptions'),preferences=el('form');
-  details.className='card';details.append(summary,el('p','Choose a member and save their delivery preference. Digest only and Off suppress implicit wakes. Direct messages, explicit mentions and selected broadcasts are unchanged.'),preferences);
+  details.className='card';details.append(summary,el('p','Choose a member and save their delivery preference. Digest only needs no topic or brief and suppresses implicit wakes. It is an on-demand view, not a scheduled notification. Direct messages, explicit mentions and selected broadcasts are unchanged.'),preferences);
   const rooms=field(preferences,'Room',el('select')),members=field(preferences,'Member',el('select')),mode=field(preferences,'Delivery',el('select')),topics=field(preferences,'Topic phrases, one per line',el('textarea')),work=field(preferences,'Existing brief (optional)',el('select')),save=el('button','Save preference'),preferenceState=el('p');
   for(const [value,title] of [['wake','Wake on matching openings'],['digest','Digest only'],['off','Off']])option(mode,value,title);
   topics.rows=3;topics.maxLength=972;save.type='submit';save.className='primary';preferences.append(save,preferenceState);
   root.append(intro,filters,status,details,cards);
+  mountHistoricalRecovery(root,{api,notice});
   let groups=[],saved=[];
   const current=()=>root.contains(status);
   async function loadDigest(event){

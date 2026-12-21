@@ -1,4 +1,4 @@
-import { REMOTE_HOST, SSH_ALIAS } from "./remote-host.mjs";
+import { REMOTE_HOST, SSH_ALIAS, executesHere, sshAliasForHost } from "./remote-host.mjs";
 import { readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync, renameSync, lstatSync, realpathSync, chmodSync, statSync, accessSync, constants } from 'node:fs';
 import { join, dirname, resolve, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
@@ -233,13 +233,13 @@ export async function installOnCurrentHost({ config, sources, versions, home = h
 }
 
 export function remoteInstallScript(payload) {
-  const source = readFileSync(fileURLToPath(import.meta.url), 'utf8').replace('import { REMOTE_HOST, SSH_ALIAS } from "./remote-host.mjs";', 'const REMOTE_HOST=' + JSON.stringify(REMOTE_HOST) + ',SSH_ALIAS=' + JSON.stringify(SSH_ALIAS) + ';');
+  const source = readFileSync(fileURLToPath(import.meta.url), 'utf8').replace(/^import .* from "\.\/remote-host\.mjs";$/m, 'const REMOTE_HOST=' + JSON.stringify(REMOTE_HOST) + ',SSH_ALIAS=' + JSON.stringify(SSH_ALIAS) + ';const executesHere=()=>true;const sshAliasForHost=()=>{throw Error("Not a companion");};');
   return source + '\nconst result=await installOnCurrentHost(' + JSON.stringify(payload) + ');console.log(JSON.stringify(result));';
 }
 async function remoteInstall(payload) {
   const script = remoteInstallScript(payload);
   return new Promise((yes, no) => {
-    const child = spawn('ssh', ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', SSH_ALIAS, 'node --input-type=module -'], { windowsHide: true, stdio: process.platform === 'win32' ? ['overlapped', 'overlapped', 'overlapped'] : ['pipe', 'pipe', 'pipe'] }); let output = '', settled = false;
+    const child = spawn('ssh', ['-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', sshAliasForHost(payload.config.host), 'node --input-type=module -'], { windowsHide: true, stdio: process.platform === 'win32' ? ['overlapped', 'overlapped', 'overlapped'] : ['pipe', 'pipe', 'pipe'] }); let output = '', settled = false;
     const finish = (error, result) => { if (settled) return; settled = true; clearTimeout(timer); if (error) { child.kill(); no(error); } else yes(result); };
     const timer = setTimeout(() => finish(new Error('Automatic remote setup timed out')), 60000);
     child.stderr.on('data', () => {}); child.stdout.on('data', data => { output += data; if (output.length > 16384) finish(new Error('Automatic remote setup response too large')); });
@@ -265,7 +265,7 @@ export class NativeAutoInstaller {
   }
   async setup() {
     const profile = this.sourceBindings.profile(), results = [];
-    for (const host of profile.hosts) {
+    for (const host of [...profile.hosts].sort((a,b)=>Number(executesHere(b))-Number(executesHere(a)))) {
       if (!['local', REMOTE_HOST].includes(host)) continue;
       try { await this.engine.probe(host); } catch { results.push({ host, status: 'native-host-unavailable' }); continue; }
       for (const provider of profile.providers) {
@@ -288,7 +288,7 @@ export class NativeAutoInstaller {
     try {
     if (host === REMOTE_HOST) { tunnel = await this.participantConnections.tunnel(); device = { ...device, address: 'http://127.0.0.1:' + tunnel.remotePort }; }
     const sources = { entry: readFileSync(new URL('./native-managed-entry.mjs', import.meta.url), 'utf8'), bootstrap: readFileSync(new URL('./native-bootstrap-mcp.mjs', import.meta.url), 'utf8'), hook: readFileSync(new URL('./native-session-hook.mjs', import.meta.url), 'utf8'),channel:readFileSync(new URL('./native-bootstrap-channel.mjs',import.meta.url),'utf8'), inbox: readFileSync(new URL('./native-inbox-hook.mjs', import.meta.url), 'utf8') };
-      const result = await (host === REMOTE_HOST ? this.installRemote : this.installLocal)({ config: device, sources, versions });
+      const result = await (!executesHere(host) ? this.installRemote : this.installLocal)({ config: device, sources, versions });
       this.sourceBindings.device(device.token); // Recheck after installation; never undo a revocation.
       const refresh = provider === 'codex' ? await this.refreshNative(host) : { status: 'new-session-load-required' };
       result.nativeRefresh = provider === 'claude' && result.helperRefresh === 'verified-managed-entry' ? 'managed-entry-installed-source-check-required' : refresh.status;

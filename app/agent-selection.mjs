@@ -38,7 +38,7 @@ function queryTerms(query) {
   return terms.filter(term => term.trim());
 }
 
-function activityMillis(value) {
+export function activityMillis(value) {
   if (typeof value === "number" || typeof value === "string" && /^\d+(?:\.\d+)?$/.test(value)) {
     const epoch = Number(value);
     // Native timestamps use seconds (Codex) or milliseconds (Claude). Small

@@ -1,4 +1,4 @@
-import { REMOTE_HOST } from "./remote-host.mjs";
+import { REMOTE_HOST, COMPANION_SOURCE_HOST, executesHere } from "./remote-host.mjs";
 import { randomBytes, createHash, randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync, lstatSync, existsSync, renameSync } from "node:fs";
 import { join, isAbsolute, dirname } from "node:path";
@@ -32,8 +32,8 @@ export class SourceBindings {
     return { token, host, provider };
   }
   issueGrokDevice({ nativeExecutable, nodeExecutable, nativeVersion, entry, configPath, recovery }) {
-    const profile = this.profile(), host = 'local';
-    if (process.platform !== 'linux' || !profile.hosts.includes(host) ||
+    const profile = this.profile(), host = COMPANION_SOURCE_HOST;
+    if (process.platform !== 'linux' || !executesHere(host) || !profile.hosts.includes(host) ||
         !GROK_QUALIFIED_VERSIONS.includes(nativeVersion) || ![nativeExecutable, nodeExecutable, entry, configPath].every(isAbsolute))
       throw failure('grok_device_setup_unavailable');
     const provider = 'grok', devices = this.engine.store.data.nativeRegistrationDevices;
@@ -76,7 +76,7 @@ export class SourceBindings {
   grokRuntimeOptions(options) {
     const profile = this.profile();
     const prior = Object.values(this.engine.store.data.nativeRegistrationDevices).find(device =>
-      device.provider === 'grok' && device.host === 'local' && device.scopeId === profile.id && device.account === profile.account);
+      device.provider === 'grok' && device.host === COMPANION_SOURCE_HOST && device.scopeId === profile.id && device.account === profile.account);
     return {
       ...options,
       nativeRuntimes:prior ? [{executable:prior.nativeExecutable,version:prior.nativeVersion}, ...(prior.nativeRuntimes ?? [])] : [],

@@ -17,17 +17,40 @@ export function remoteHostConfiguration(env = process.env, home = homedir()) {
       if (dirname(part) === part) break;
     }
     saved = JSON.parse(readFileSync(path, 'utf8'));
-    if (!saved || saved.schema !== 1 || Object.keys(saved).some(key => !['schema', 'remoteHost', 'sshAlias'].includes(key))) throw new Error('Invalid remote host configuration schema');
+    if (!saved || saved.schema !== 1 || Object.keys(saved).some(key => !['schema', 'remoteHost', 'sshAlias', 'localSshAlias', 'localPlatform', 'companionHost', 'companionRole'].includes(key))) throw new Error('Invalid remote host configuration schema');
   }
   const remoteHost = env.AGENTSPACES_REMOTE_HOST || (saved.remoteHost ?? 'remote');
   const sshAlias = env.AGENTSPACES_SSH_ALIAS || (saved.sshAlias ?? remoteHost);
   const valid = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(value) && value !== 'local';
   if (!valid(remoteHost) || !valid(sshAlias)) throw new Error('Invalid remote host configuration; use a non-local host label or SSH config alias');
-  return Object.freeze({ remoteHost, sshAlias });
+  const localSshAlias = env.AGENTSPACES_LOCAL_SSH_ALIAS || saved.localSshAlias;
+  const localPlatform = env.AGENTSPACES_LOCAL_PLATFORM || saved.localPlatform;
+  if (localSshAlias !== undefined && !valid(localSshAlias)) throw new Error('Invalid local execution SSH alias');
+  if (localPlatform !== undefined && !['win32', 'linux', 'darwin'].includes(localPlatform)) throw new Error('Invalid local source platform');
+  if (localSshAlias && !localPlatform) throw new Error('Relocated local sources require their original platform');
+  const companionRole = env.AGENTSPACES_COMPANION_ROLE || saved.companionRole;
+  if (companionRole !== undefined && !['primary','client'].includes(companionRole)) throw new Error('Invalid companion role');
+  const companionHost = env.AGENTSPACES_COMPANION_HOST || saved.companionHost;
+  if (companionHost !== undefined && !['local', remoteHost].includes(companionHost)) throw new Error('Invalid companion host identity');
+  if (companionHost === remoteHost && (!localSshAlias || !localPlatform)) throw new Error('Relocated companion requires original local source routing');
+  return Object.freeze({ remoteHost, sshAlias, ...(companionRole ? {companionRole} : {}), ...(companionHost ? {companionHost} : {}), ...(localSshAlias ? {localSshAlias} : {}), ...(localPlatform ? {localPlatform} : {}) });
 }
 const configured = remoteHostConfiguration();
 export const REMOTE_HOST = configured.remoteHost;
 export const SSH_ALIAS = configured.sshAlias;
+export const COMPANION_SOURCE_HOST = configured.companionHost ?? 'local';
+export const COMPANION_ROLE = configured.companionRole ?? 'primary';
+export const LOCAL_SOURCE_PLATFORM = configured.localPlatform ?? null;
+// Source labels remain durable identities even when the companion moves.
+export function executesHere(host) {
+  if (!['local', REMOTE_HOST].includes(host)) throw new Error('Unsupported execution host');
+  return host === (configured.companionHost ?? 'local') && (host !== 'local' || !configured.localSshAlias);
+}
+export function sshAliasForHost(host) {
+  if (host === REMOTE_HOST) return SSH_ALIAS;
+  if (host === 'local' && configured.localSshAlias) return configured.localSshAlias;
+  throw new Error('Source host has no SSH execution route');
+}
 
 export function assertSavedHostIdentity(settings, index) {
   const hosts = [...(settings.desktopPreferences?.hosts ?? []), ...(index?.fixture ? [] : index?.profile?.hosts ?? [])];

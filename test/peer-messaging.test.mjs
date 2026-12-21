@@ -260,3 +260,18 @@ test("request bounds and identity forms are validated before any peer effect", a
   for (const input of [null, [], { ...f.input, callerId: f.sources[2].id }, { ...f.input, nativeThreadId: uuid(2) }, { ...f.input, sessionId: undefined }, { ...f.input, host: "other" }, { ...f.input, provider: "other" }, { ...f.input, text: "" }, { ...f.input, text: "x".repeat(8001) }, { ...f.input, nativeTurnId: "" }, { ...f.input, nativeTurnId: "x".repeat(201) }, { ...f.input, deliveryId: "bad" }, { ...f.input, title: "x".repeat(81) }]) await assert.rejects(f.service.send(input, f.bindings[0]), { code: "bounded_peer_message_required" });
   assert.equal(f.engine.store.data.discussions.length, 0); assert.equal(Object.keys(f.engine.store.data.peerMessageReceipts).length, 0);
 });
+test('unknown peer lookup has a bounded pre-post failure without any group, input or receipt allocation',async t=>{
+ const f=fixture(t);f.service.targetTimeoutMs=20;f.service.resolveTarget=()=>new Promise(()=>{});
+ await assert.rejects(f.service.send({...f.input,sessionId:undefined,nativeThreadId:uuid(44)},f.bindings[0]),{code:'peer_target_unavailable'});
+ assert.equal(f.engine.store.data.discussions.length,0);assert.deepEqual(f.engine.store.data.peerMessageReceipts,{});assert.equal(f.service.pending.size,0);
+});
+
+test('an explicit main work request queues in the original thread without changing the side room default',async t=>{
+ const f=fixture(t),request={...f.input,destination:'main'},result=await f.service.send(request,f.bindings[0]);
+ const group=f.engine.discussions.group(result.discussionId),message=group.messages[0];
+ assert.equal(message.destination,'main');assert.equal(message.deliveryClass,'work-request');assert.equal(f.engine.discussions.policy(group).destination,'side');
+ const {deliveryIntent}=await import('../app/agent-message.mjs');assert.equal(deliveryIntent(message,{}),'queue');
+ assert.equal((await f.service.send(request,f.bindings[0])).messageId,result.messageId);
+ await assert.rejects(f.service.send({...request,destination:'side'},f.bindings[0]),/conflict/);
+ await assert.rejects(f.service.send({...request,deliveryId:'invalid-route-001',destination:'owner'},f.bindings[0]),/bounded/);
+});

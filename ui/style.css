@@ -1272,3 +1272,34 @@ pre {
 .coord-shell textarea { box-sizing:border-box; min-height:3.8rem; padding:.55rem; border:1px solid #a8b7c8; border-radius:.4rem; }
 .coord-shell button:focus-visible,.coord-shell summary:focus-visible { outline:3px solid #208fcc; outline-offset:3px; }
 @media(max-width:680px){.coord-shell > .coord-section {grid-template-columns:minmax(0,1fr);}}
+
+.handoff-panel {grid-column:1/-1;min-width:0}
+.handoff-panel>summary {font-size:1.15rem;font-weight:650;cursor:pointer}
+.handoff-panel[open]>summary {margin-bottom:.7rem}
+.handoff-columns {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.12fr);gap:clamp(1rem,3vw,2.5rem);margin-top:1rem}
+.handoff-panel fieldset {border:0;padding:0;margin:1rem 0;min-width:0}
+.handoff-panel legend,.handoff-output h3 {font-weight:650;margin:0 0 .5rem}
+.handoff-panel fieldset label {display:flex;align-items:baseline;gap:.6rem;overflow-wrap:anywhere}
+.handoff-panel fieldset input {width:auto;flex:none}
+.handoff-output {min-width:0;border-inline-start:1px solid currentColor;padding-inline-start:1.25rem}
+.handoff-output pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:24rem;overflow:auto;padding:.7rem;line-height:1.5;font:inherit}
+.handoff-actions {display:flex;flex-wrap:wrap;gap:.5rem;margin:.8rem 0}
+@media(max-width:800px){.handoff-columns{grid-template-columns:minmax(0,1fr)}.handoff-output{border-inline-start:0;padding-inline-start:0}.handoff-panel input,.handoff-panel select{max-width:100%}}
+.handoff-panel>summary {color:var(--blue)}
+.handoff-columns label {display:grid;gap:.3rem;margin:.45rem 0}
+.handoff-columns :is(select,textarea,input:not([type=checkbox])) {width:100%;min-width:0}
+.handoff-columns details {border-top:1px solid var(--border);padding:.7rem 0}
+.handoff-columns details summary {cursor:pointer;font-weight:600}
+.handoff-columns li {overflow-wrap:anywhere}
+.handoff-output {border-color:var(--border)}
+.handoff-output pre {background:#f6f8fc;color:#202938;border-radius:.5rem;padding:1rem}
+.handoff-panel fieldset label {justify-content:flex-start;cursor:pointer;color:#39485c}
+.handoff-panel fieldset input {accent-color:var(--blue)}
+.handoff-columns :is(input[type=url],input:not([type]),textarea,select) {border:1px solid #c5cede;border-radius:6px;padding:.55rem .65rem;background:white;color:#202938;font:inherit}
+.handoff-panel :is(button,a,input,select,summary,textarea,pre):focus-visible {outline:2px solid var(--blue);outline-offset:2px}
+.roundtrip-record {margin:.65rem 0;border:1px solid var(--border);padding:.9rem;border-radius:.6rem}
+.roundtrip-record pre {font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;max-height:22rem;overflow:auto;padding:.7rem;background:#f5f7fc;color:#202938}
+.roundtrip-record textarea,.roundtrip-record input:not([type=checkbox]) {display:block;width:100%;max-width:100%;margin:.35rem 0}
+.roundtrip-answer {border-inline-start:3px solid var(--blue);padding:.5rem 1rem;margin:1rem 0;overflow-wrap:anywhere}
+.roundtrip-answer h4 {margin:0}.roundtrip-answer p {white-space:pre-wrap}
+.roundtrip-warning {background:#fff3dc;color:#5c410e;padding:.6rem}

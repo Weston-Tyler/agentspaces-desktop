@@ -1,5 +1,5 @@
 import { configureFleetObservations } from './observed-fleet.mjs';
-import { REMOTE_HOST } from "./remote-host.mjs";
+import { REMOTE_HOST, COMPANION_SOURCE_HOST } from "./remote-host.mjs";
 import { createHash, randomBytes } from "node:crypto";
 import { isAbsolute, resolve, posix } from "node:path";
 import { sampleSessions, sampleFindings } from "./fixtures.mjs";
@@ -10,8 +10,9 @@ import { TYPES } from "./fabric.mjs";
 import { ClaudeReadAdapter } from "./claude-adapter.mjs";
 import { WorkspaceMap } from "./workspace-map.mjs";
 import { Discussions } from "./discussions.mjs";
-import { hostOS } from "./platform.mjs";
+import { hostOS, hostPaths } from "./platform.mjs";
 import { Ask } from "./ask.mjs";
+import { HistoricalRecovery } from './historical-recovery.mjs';
 import { nativeReadAdapterCompatible } from './native-versions.mjs';
 const hash = (s) => createHash("sha256").update(s).digest("hex");
 export class Engine {
@@ -41,11 +42,12 @@ export class Engine {
     this.published = store.data.published ?? {};
     this.workspace = new WorkspaceMap(this);
     this.workBoard = new WorkBoard(this);
+    this.historicalRecovery = new HistoricalRecovery(this);
     this.discussions = new Discussions(this);
     this.ask = new Ask(this, { answerFactory });
   }
   async initialize() {
-    this.tools = await detectTools();
+    this.tools = await detectTools(COMPANION_SOURCE_HOST);
   }
   async probe(host) {
     const tools = await detectTools(host);
@@ -328,7 +330,13 @@ export class Engine {
     }
     const observations = configureFleetObservations(config.observationSpaces);
     this.fabricProject = null; this.fabricWorkspace = null; this.fabricObservationOptions = undefined;
-    await this.fabric.connect(config);
+    try {
+      await this.fabric.connect(config);
+    } catch (error) {
+      // Never leave a socket attached after its authorized scope is cleared.
+      this.fabric.close();
+      throw error;
+    }
     const current = this.workspace.index?.profile;
     if (workspace && (!current?.active || current.policy !== 'local-retrieval' || current.id !== workspace.id || current.account !== workspace.account)) {
       this.fabric.close();
@@ -408,14 +416,14 @@ export class Engine {
       ["constructor", "__proto__", "prototype"].includes(id)
     )
       throw new Error("Invalid project label");
-    const normalize = host === REMOTE_HOST ? posix.normalize : resolve;
+    const normalize = value => hostPaths(host).normalize(value);
     if (
       typeof id !== "string" ||
       !id ||
       typeof account !== "string" ||
       !account ||
       typeof path !== "string" ||
-      !(host === REMOTE_HOST ? posix.isAbsolute(path) : isAbsolute(path))
+      !hostPaths(host).isAbsolute(path)
     )
       throw new Error(
         "Explicit project ID, absolute path and account boundary required",

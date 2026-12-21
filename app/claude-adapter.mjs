@@ -1,4 +1,4 @@
-import { REMOTE_HOST, SSH_ALIAS } from "./remote-host.mjs";
+import { REMOTE_HOST, SSH_ALIAS, executesHere, sshAliasForHost } from "./remote-host.mjs";
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { readSdk } from "./claude-reader.mjs";
@@ -23,21 +23,21 @@ export class ClaudeReadAdapter {
   }
   async open() {}
   async call(request) {
-    if (this.host === "local") return readSdk(request, await this.sdkLoader());
+    if (executesHere(this.host)) return readSdk(request, await this.sdkLoader());
     // Product-owned, pinned read-only SDK. SSH remains the transport/authentication owner.
     const helper = readFileSync(
       new URL("./claude-reader.mjs", import.meta.url),
       "utf8",
     ).replace("export async function readSdk", "async function readSdk");
     const script =
-      "import {homedir} from 'node:os';import {join} from 'node:path';import {readFileSync} from 'node:fs';\n" + helper +
-      "\nconst sdkRoot=join(homedir(),'.agentspaces-desktop-native','automatic','node_modules','@anthropic-ai','claude-agent-sdk');if(JSON.parse(readFileSync(join(sdkRoot,'package.json'),'utf8')).version!==" + JSON.stringify(this.sdkPin) + ")throw Error('Read SDK version mismatch');const sdk=await import(join(sdkRoot,'sdk.mjs'));\nconst request=" +
+      "import {pathToFileURL} from 'node:url';import {homedir} from 'node:os';import {join} from 'node:path';import {readFileSync} from 'node:fs';\n" + helper +
+      "\nconst sdkRoot=join(homedir(),'.agentspaces-desktop-native','automatic','node_modules','@anthropic-ai','claude-agent-sdk');if(JSON.parse(readFileSync(join(sdkRoot,'package.json'),'utf8')).version!==" + JSON.stringify(this.sdkPin) + ")throw Error('Read SDK version mismatch');const sdk=await import(pathToFileURL(join(sdkRoot,'sdk.mjs')).href);\nconst request=" +
       JSON.stringify(request) +
       ";\ntry{console.log(JSON.stringify(await readSdk(request,sdk)));}catch(e){console.log(JSON.stringify({error:e.message}));process.exitCode=1;}";
     return new Promise((yes, no) => {
       const child = this.spawnProcess(
         "ssh",
-        [SSH_ALIAS, "node", "--input-type=module", "-"],
+        [sshAliasForHost(this.host), "node", "--input-type=module", "-"],
         { windowsHide: true, shell: false, stdio: Array(3).fill(this.platform === "win32" ? "overlapped" : "pipe") },
       );
       this.child = child;
@@ -77,6 +77,9 @@ export class ClaudeReadAdapter {
   }
   async read(session, project) {
     return this.call({ action: "read", session, project });
+  }
+  async historyPage(session, project, cursor = null, expectedVersion = null) {
+    return this.call({ action: 'history', session, project, cursor, expectedVersion });
   }
   close() {
     this.child?.kill();

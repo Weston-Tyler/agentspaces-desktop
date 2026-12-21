@@ -21,7 +21,7 @@ export class AgentBroadcast {
   }
   validate(input, { owner = false } = {}) {
     if (!input || typeof input !== "object" || Array.isArray(input)
-      || Object.keys(input).some(key => !["text", "nativeTurnId", "deliveryId", "query", "activeWithinDays", "sessionIds", "nativeThreadIds", "discussionId", ...(owner ? ["destination"] : [])].includes(key))
+      || Object.keys(input).some(key => !["text", "nativeTurnId", "deliveryId", "query", "activeWithinDays", "sessionIds", "nativeThreadIds", "discussionId", "destination"].includes(key))
       || !validDestination(input.destination)
       || typeof input.text !== "string" || !input.text.trim() || input.text.length > 8000
       || !owner && (typeof input.nativeTurnId !== "string" || !input.nativeTurnId || input.nativeTurnId.length > 200)
@@ -127,13 +127,13 @@ export class AgentBroadcast {
       this.recheckOwner(receipt);
       const existing = group.messages.find(message => message.deliveryId === batch.messageDeliveryId);
       if (existing && !existing.inputHash) {
-        if (existing.source || existing.text !== request.text.trim() || existing.turnId !== null || existing.replyTo !== null) throw fail("agent_broadcast_delivery_id_conflict");
+        if (existing.source || existing.text !== request.text.trim() || existing.turnId !== null || existing.replyTo !== null || existing.destination !== (receipt.destination ?? request.destination)) throw fail("agent_broadcast_delivery_id_conflict");
         existing.inputHash = hash({ text: request.text.trim(), targets: group.members.filter(member => batch.targetSessionIds.includes(member.sessionId)).map(member => member.sessionId), fixtureDialogueTurns: 0, ...(existing.destination ? {destination:existing.destination} : {}) }); this.engine.store.save();
       }
       this.engine.discussions.post({ id: group.id, text: request.text, targets: batch.targetSessionIds, deliveryId: batch.messageDeliveryId, destination: receipt.destination ?? request.destination }, { exactTargets: true });
       const message = group.messages.find(item => item.deliveryId === batch.messageDeliveryId);
       if (!message.routing) {
-        message.deliveryClass=broadcastClass(request);
+        message.deliveryClass=request.destination==='main'?'work-request':broadcastClass(request);
         message.wire.metadata.originalSelectorText = request.originalText;
         message.wire.metadata.agentSelection = JSON.stringify(batch.targetSessionIds);
         message.wire.metadata.agentSelectionCoverage = JSON.stringify({ selectedCount: receipt.selected.length, batchCount: receipt.batches.filter(item => item.targetSessionIds.length).length, coverage: receipt.coverage, omitted: receipt.omitted });
@@ -152,7 +152,7 @@ export class AgentBroadcast {
     }
     return caller;
   }
-  async send(input, binding) {
+  async send(input, binding, { deferRouting = false } = {}) {
     const request = this.validate(input), caller = this.engine.discussions.participant(binding);
     const key = hash([caller.id, request.deliveryId]), fingerprint = hash({ sourceId: caller.id, request });
     const existing = this.engine.store.data.agentBroadcastReceipts[key];
@@ -162,18 +162,20 @@ export class AgentBroadcast {
       if (pending.fingerprint !== fingerprint) throw fail("agent_broadcast_delivery_id_conflict");
       return pending.operation;
     }
-    const operation = Promise.resolve().then(() => this.perform(request, binding, caller, key, fingerprint));
+    const operation = Promise.resolve().then(() => this.engine.store.batchSync(
+      () => this.perform(request, binding, caller, key, fingerprint, deferRouting)));
     this.pending.set(key, { fingerprint, operation });
     try { return await operation; }
     finally { if (this.pending.get(key)?.operation === operation) this.pending.delete(key); }
   }
-  perform(request, binding, caller, key, fingerprint) {
+  perform(request, binding, caller, key, fingerprint, deferRouting) {
     const receipts = this.engine.store.data.agentBroadcastReceipts;
     let receipt = receipts[key], duplicate = receipt?.state === "posted";
     if (!receipt) {
       if (Object.keys(receipts).length >= 1000) throw fail("agent_broadcast_receipt_limit_reached");
       receipt = receipts[key] = { sourceId: caller.id, deliveryId: request.deliveryId, fingerprint,
-        ...this.snapshot(request, binding, caller, key), state: "prepared" };
+        ...this.snapshot(request, binding, caller, key), state: "prepared",
+        ...(deferRouting ? { nextRouteBatch: 0 } : {}) };
       this.engine.store.save();
     }
     this.recheck(receipt.selected, binding);
@@ -191,13 +193,14 @@ export class AgentBroadcast {
       if (!this.engine.discussions.policy(group).agentInitiation) throw fail("broadcast_room_agent_initiation_disabled");
       const existing = group.messages.find(message => message.deliveryId === batch.messageDeliveryId);
       if (existing && !existing.inputHash) {
-        if (existing.source?.sessionId !== caller.id || existing.text !== request.text || existing.turnId !== request.nativeTurnId || existing.replyTo !== null) throw fail("agent_broadcast_delivery_id_conflict");
-        existing.inputHash = hash({ text: request.text, nativeTurnId: request.nativeTurnId, replyTo: null, sessionId: caller.id }); this.engine.store.save();
+        if (existing.source?.sessionId !== caller.id || existing.text !== request.text || existing.turnId !== request.nativeTurnId || existing.replyTo !== null || existing.destination !== request.destination) throw fail("agent_broadcast_delivery_id_conflict");
+        existing.inputHash = hash({ text: request.text, nativeTurnId: request.nativeTurnId, replyTo: null, sessionId: caller.id, ...(request.destination?{destination:request.destination}:{}) }); this.engine.store.save();
       }
-      this.engine.discussions.contribute({ id: group.id, text: request.text, nativeTurnId: request.nativeTurnId, deliveryId: batch.messageDeliveryId }, binding);
+      this.engine.discussions.contribute({ id: group.id, text: request.text, nativeTurnId: request.nativeTurnId, deliveryId: batch.messageDeliveryId, destination:request.destination }, binding);
       const message = group.messages.find(item => item.deliveryId === batch.messageDeliveryId);
       if (!message.routing) {
-        message.deliveryClass=broadcastClass(request);
+        message.deliveryClass=request.destination==='main'?'work-request':broadcastClass(request);
+        message.audienceBroadcast = receipt.selected.length > 1 || broadcastClass(request)==='broadcast';
         message.targets = batch.targetSessionIds.map(id => ({ sessionId: id, alias: group.members.find(member => member.sessionId === id).alias, status: "pending native eligibility check; no wake dispatched" }));
         message.wire.metadata.targets = JSON.stringify(batch.targetSessionIds);
         message.wire.metadata.originalSelectorText = request.originalText;
@@ -212,6 +215,9 @@ export class AgentBroadcast {
   result(receipt, duplicate) {
     return { deliveryId: receipt.deliveryId, selectedSourceIds: receipt.selected.map(source => source.id),
       selected: structuredClone(receipt.selected), coverage: structuredClone(receipt.coverage), omitted: structuredClone(receipt.omitted),
-      matchedCount: receipt.matchedCount, batches: receipt.batches.map(batch => ({ discussionId: batch.discussionId, messageId: batch.messageId, targetSessionIds: [...batch.targetSessionIds], createdGroup: batch.createdGroup })), duplicate: !!duplicate };
+      matchedCount: receipt.matchedCount,
+      ...(receipt.nextRouteBatch !== undefined ? { routingPending: receipt.nextRouteBatch < receipt.batches.length && !receipt.routingError,
+        ...(receipt.routingError ? { routingError: receipt.routingError } : {}) } : {}),
+      batches: receipt.batches.map(batch => ({ discussionId: batch.discussionId, messageId: batch.messageId, targetSessionIds: [...batch.targetSessionIds], createdGroup: batch.createdGroup })), duplicate: !!duplicate };
   }
 }

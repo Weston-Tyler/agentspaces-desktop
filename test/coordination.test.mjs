@@ -38,6 +38,21 @@ test('requesters cannot withdraw peers decisions or supply invented blocked work
  await f.board.mutate(op('decision_withdraw',d.entryId,{rationale:'Resolved elsewhere'}),{sessionId:'a'});assert.equal(f.board.decisions(null).items[0].status,'withdrawn');
 });
 async function queue(f,id,actor,extra={}){return f.board.mutate({action:'machine_request',deliveryId:randomUUID(),machineId:id,title:'Tests',minutes:1,...extra},actor);}
+test('machine setup and unavailable references are distinct from source denial',async t=>{
+ const f=fixture(t),actor={sessionId:'a'};
+ assert.equal(f.board.machines(actor).setup.status,'not-configured');
+ await assert.rejects(queue(f,'example-host',actor),error=>error.code==='machine_configuration_required');
+ const configured=await f.board.mutate(machine,null);
+ assert.equal(f.board.machines(actor).setup.status,'ready');
+ await assert.rejects(queue(f,'example-host',actor),error=>error.code==='machine_unavailable');
+ f.engine.session=()=>({host:'other-host'});
+ await assert.rejects(queue(f,configured.machineId,actor),error=>error.code==='machine_host_mismatch');
+ f.advance(31*86400000);
+ assert.equal(f.board.machines(actor).setup.status,'expired');
+ assert.equal(f.board.machines(actor).setup.activeMachineCount,0);
+ await assert.rejects(queue(f,configured.machineId,actor),error=>error.code==='machine_unavailable');
+ assert.equal(f.board.machines(actor).requests.length,0);
+});
 test('machine admission is FIFO, supports exclusive slots, and releases claims for the next job',async t=>{
  const f=fixture(t),a={sessionId:'a'},b={sessionId:'b'};
  await assert.rejects(f.board.mutate(machine,a),/Only the owner/);
@@ -172,9 +187,34 @@ test('exact approval verification records target receipt and rechecks revocation
  assert.equal(f.board.decisions(null).items[0].targetVerification.value.receiptId,issued.resultEntryId);
  f.board=new WorkBoard(f.engine);
  assert.equal((await f.board.verifyApproval(a,check)).verificationEntryId,verified.verificationEntryId);
+ const oldBoard=readFileSync(f.board.path);
  const revoke=op('decision_revoke',d.entryId,{rationale:'Stop future work'});
  const revoked=await f.board.mutate(revoke,null,await auth.verify(password,revoke));
  assert.equal((await f.board.verifyApproval(a,check)).authorization.valid,false);
  assert.equal((await f.board.verifyApproval(a,{...check,receiptId:revoked.resultEntryId})).status,'revoked');
  assert.equal((await f.board.verifyApproval(a,check)).status,'revoked');
+ // An older signed board still contains a valid approval. Local denial must win.
+ writeFileSync(f.board.path,oldBoard);
+ f.engine.store=new Store(f.root);
+ f.board=new WorkBoard(f.engine);
+ assert.equal(f.board.decisions(a).items[0].approvalDelivery,'revoked');
+ assert.equal((await f.board.verifyApproval(a,check)).authorization.valid,false);
+});
+
+test('exact reservation lookup is independent of the 200-item history window',async t=>{
+ const {COORD,COORD_SPACE}=await import('../app/coordination-records.mjs');
+ const {spaceIdLocal}=await import('@agentspaces/client');
+ const {machineView}=await import('../app/machine-queue.mjs');
+ const board={group:'fixture',engine:{clock:()=>1000},access(){},open(){this.peer={states}}};
+ const states=new Map();
+ function row(id,type,payload){
+   states.set(id,{record:{type,spaceId:spaceIdLocal('fixture/'+COORD_SPACE),payload:cbor.dumps(payload)},leaseValue:{expiresAtMillis:100000}});
+ }
+ for(let i=0;i<204;i++)row('entry-'+i,COORD.reservation,{machineId:'test',createdAt:10+i,createdBy:'actor'});
+ row('admitted', COORD.receipt,{requestId:'entry-0',kind:'acquired',deadline:5000,sequence:1,actor:'actor'});
+ assert.equal(machineView(board,null).requests.length,200);
+ const found=machineView(board,null,{entryId:'entry-0'});
+ assert.equal(found.requests.length,1);
+ assert.equal(found.requests[0].state,'reserved');
+ assert.deepEqual(machineView(board,null,{entryId:'absent'}).requests,[]);
 });

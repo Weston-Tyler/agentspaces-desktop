@@ -1,3 +1,4 @@
+import {quietReasons} from './delivery-policy.mjs';
 // Pure projection of original room targets. No copy of the message or provider diagnostics.
 const replied = new Set(['native-agent-replied','native-participant-contributed']);
 const accepted = new Set(['queued-awaiting-reply','steered-awaiting-reply','delivered-to-native-transport']);
@@ -7,6 +8,7 @@ export function deliveryState(target,effect={},receipt={}) {
   if(states.some(s=>accepted.has(s))||receipt.queuedSubmissionId||receipt.acceptedAt)return 'accepted';
   if(states.includes('available-in-native-inbox'))return 'inbox';
   if(effect.uncertainOutcome||states.includes('uncertain-native-transport')||states.some(s=>['native-reply-uncertain','side-chat-reply-unconfirmed','side-chat-submitting'].includes(s))||['dispatching','uncertain','prepared'].includes(receipt.status))return 'unknown';
+  if(states.includes('held-for-digest'))return 'digest';
   if(states.includes('side-chat-unavailable'))return 'side-unavailable';
   if(states.includes('waiting-for-native-transport'))return 'waiting';
   if(states.some(s=>typeof s==='string'&&s.endsWith('; not dispatched'))||effect.undispatched===true||target.undispatched===true||receipt.status==='not-dispatched')return 'not-sent';
@@ -15,7 +17,7 @@ export function deliveryState(target,effect={},receipt={}) {
 }
 const reasons={
  native_protocol_unavailable:'Native protocol unavailable',local_native_loaded_target_required:'Native chat is not connected',
- native_proxy_disconnected:'Native proxy disconnected',native_rpc_timeout:'Native request timed out',
+ native_queue_required:'Quiet delivery requires the native queue',native_proxy_disconnected:'Native proxy disconnected',native_rpc_timeout:'Native request timed out',
  native_websocket_handshake_failed:'Native connection handshake failed',companion_update_deferred:'Companion update in progress'
 };
 export function reviewDeliveries(engine,hub,{requestId,limit=30,offset=0,attentionOnly=false}={}) {
@@ -43,10 +45,10 @@ export function reviewDeliveries(engine,hub,{requestId,limit=30,offset=0,attenti
       const channel=engine.store.data.channelReceipts?.[target.requestId];
       const matchingChannel=channel?.requestId===target.requestId&&channel.discussionId===room.id&&channel.messageId===m.id&&channel.nativeThreadId===member.nativeThreadId&&channel.sessionId===member.sessionId;
       const state=(receipt&&!r)||(channel&&!matchingChannel)?'unknown':deliveryState(target,e??channel,r);
-      if(attentionOnly&&['replied','accepted','inbox'].includes(state))continue;
+      if(attentionOnly&&['replied','accepted','inbox','digest'].includes(state))continue;
       const entry={roomId:room.id,room:room.title,messageId:m.id,requestId:target.requestId,
         recipient:member.alias??member.provider,provider:member.provider,at:m.at,state,
-        reason:state==='not-sent'?(reasons[e?.reasonCode??target.reasonCode]??'Not submitted to the native client'):null,
+        reason:state==='digest'?(quietReasons[target.reasonCode]??'Held for the room digest'):state==='not-sent'?(reasons[e?.reasonCode??target.reasonCode]??'Not submitted to the native client'):null,
         destination:target.destination??e?.destination??m.destination??room.policy?.destination??'side'};
       list.push(entry);
     }

@@ -1,16 +1,21 @@
+import {admitPeerWake} from './delivery-policy.mjs';
 import {deliveryState} from './delivery-review.mjs';
-import { conversationDestination, messageReference } from './agent-message.mjs';
+import { conversationDestination, currentDeliveryTarget, messageReference } from './agent-message.mjs';
 import { implicitRoomWake } from "./room-subscriptions.mjs";
 import { createHash } from "node:crypto";
 export function messageDelivery(message) {
   const targets = message?.targets ?? [];
   const blockedReason=message?.routing?.status==='forward-hop-limit-reached'?'Forward-hop limit reached. Start a new opening post without replyTo; earlier messages will not be replayed.':message?.routing?.status==='target-budget-exhausted'?'Exchange recipient budget exhausted. Start a new opening post for another exchange.':null;
+  const held = targets.filter(target=>target.status==='held-for-digest').length;
+  const uncertain=targets.some(target=>target.status==='uncertain-native-transport');
+  const deliveryPending=targets.some(target=>['dispatch-allocated','waiting-for-native-transport','waiting-for-native-delivery-capacity','pending native eligibility check; no wake dispatched'].includes(target.status));
   const sidePending = targets.length > 0 && targets.every(target=>target.status==='side-chat-unavailable');
   const inboxOnly = targets.length > 0 && targets.every(target => target.status === 'available-in-native-inbox');
   return { ...(blockedReason?{routingStatus:message.routing.status}:{}),messageId: message?.id, roomPosted: !!message, selectedRecipients: targets.length,
-    notificationStatus: blockedReason ? 'routing-limited' : !targets.length ? 'no-recipients' : sidePending ? 'side-chat-pending' : 'see-recipient-receipts',
-    targets: targets.slice(0,32).map(t=>({sessionId:t.sessionId,status:t.status,deliveryMode:t.deliveryMode??null,reasonCode:['accepted','replied'].includes(deliveryState(t))?null:t.reasonCode??null})),
-    ...(inboxOnly ? {warning:'Available in the recipient’s AgentSpaces inbox; no native turn was started.'} : blockedReason ? {warning:'Posted to room. '+blockedReason} : targets.length ? {} : { warning: 'Posted to room; no agent notified. Mention a recipient to request another turn.' }),
+    notificationStatus: blockedReason ? 'routing-limited' : !targets.length ? 'no-recipients' : sidePending ? 'side-chat-unavailable' : uncertain ? 'delivery-uncertain' : deliveryPending ? 'delivery-pending' : held === targets.length ? 'held-for-digest' : held ? 'some-held-for-digest' : 'see-recipient-receipts',
+    targets: targets.slice(0,32).map(currentDeliveryTarget).map(t=>({sessionId:t.sessionId,status:t.status,deliveryMode:t.deliveryMode??null,reasonCode:['accepted','replied'].includes(deliveryState(t))?null:t.reasonCode??null})),
+    ...(inboxOnly ? {warning:'Available in the recipient’s AgentSpaces inbox. The recipient can read it during its next tool call; no native turn was started.'} : sidePending ? {warning:'Saved to room; recipient not notified because automatic side chat is unavailable. Explicit destination main requests queued delivery to the work thread under its native permissions. Use a new delivery ID; existing side-only messages are not replayed.'} : blockedReason ? {warning:'Posted to room. '+blockedReason} : uncertain ? {warning:'Posted to room; native acknowledgement is uncertain. Keep the same delivery ID and reconcile the saved receipt before retrying.'} : held ? {warning:'Saved in the room. Quiet delivery held '+held+' of '+targets.length+' notifications for the digest. No native wake was requested for those recipients.'} : targets.length ? {} : { warning: 'Posted to room; no agent notified. Mention a recipient to request another turn.' }),
+    workExecution:'not-attested',
     nativeAnswerConfirmed: targets.some(target => ['native-agent-replied', 'native-participant-contributed'].includes(target.status)) };
 }
 export function readGrokInbox(engine, binding, options = {}) {
@@ -49,7 +54,7 @@ export function readGrokInbox(engine, binding, options = {}) {
   return { items: items.slice(0, limit), truncated: items.length > limit, transport: 'pull', nativeWake: false };
 }
 // Bounded direct room delivery only; no work claims, scheduler or idle models.
-export async function routeConversation(engine, { codexAgents, channels }, group, message) {
+export async function routeConversation(engine, { codexAgents, channels }, group, message, { maxTargets = Infinity } = {}) {
   if (!message || message.nativeSideReply || engine.discussions.group(group.id) !== group || !group.messages.includes(message)) return;
   codexAgents.observeContribution?.(group,message);
   const policy = engine.discussions.policy(group);
@@ -126,9 +131,12 @@ export async function routeConversation(engine, { codexAgents, channels }, group
     if (message.source && message.targets.length) group.version++;
     engine.store.save();
   }
+  let attempts = 0;
   for (const target of message.targets) {
     if (target.routingAttempted) continue;
     if (message.source?.sessionId === target.sessionId) continue;
+    if (attempts >= maxTargets) break;
+    attempts++;
     const requestId = createHash("sha256").update(group.id + message.id + target.sessionId).digest("hex");
     // Adopt old transport receipts without redispatching a legacy message.
     const previous = engine.store.data.codexDiscussionDeliveries?.[requestId] ?? engine.store.data.channelReceipts?.[requestId];
@@ -158,12 +166,20 @@ export async function routeConversation(engine, { codexAgents, channels }, group
         target.undispatched = true;
         target.reasonCode = 'native_side_provider_unavailable';
         target.reason = 'Automatic native side chat is unavailable for this client; kept in the room';
-      } else if (!source.fixture && source.provider === "codex") target.status = codexAgents.dispatch({ sessionId: source.id,
-        discussionId: group.id, messageId: message.id, text: message.text, requestId, destination }).status;
-      else if (channels.isConnected(target.sessionId) || channels.canQueue?.(target.sessionId)) target.status = (await channels.deliver({ sessionId: target.sessionId,
-        discussionId: group.id, messageId: message.id, text: message.text, requestId })).status;
-      else target.status = "participant transport unavailable; not dispatched";
+      } else if (!source.fixture && source.provider === "codex") {
+        if (!admitPeerWake(engine,message,target)) continue;
+        const delivery = codexAgents.dispatch({ sessionId: source.id,
+          discussionId: group.id, messageId: message.id, text: message.text, requestId, destination });
+        target.status = delivery.status;
+        if (delivery.reasonCode) target.reasonCode = delivery.reasonCode;
+        if (delivery.undispatched === true) target.undispatched = true;
+      } else if (channels.isConnected(target.sessionId) || channels.canQueue?.(target.sessionId)) {
+        if (!admitPeerWake(engine,message,target)) continue;
+        target.status = (await channels.deliver({ sessionId: target.sessionId,
+          discussionId: group.id, messageId: message.id, text: message.text, requestId }, {waitForTransport:false})).status;
+      } else target.status = "participant transport unavailable; not dispatched";
     } catch(error) { target.status = "native agent unavailable or access changed"; if(['native_delivery_capacity_busy','channel_inbox_capacity_busy'].includes(error.code)){target.reasonCode=error.code;target.undispatched=true;target.reason='Native delivery capacity is busy; no input was submitted';} }
     engine.store.save();
   }
+  message.notice=messageDelivery(message).warning??null;engine.store.save();
 }

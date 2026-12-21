@@ -1,9 +1,10 @@
-import { REMOTE_HOST, SSH_ALIAS } from "./remote-host.mjs";
+import { nativeExecution } from './native-execution.mjs';
+import { REMOTE_HOST, SSH_ALIAS, executesHere, sshAliasForHost } from "./remote-host.mjs";
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { Duplex } from "node:stream";
 import { posix } from "node:path";
-import { hostPaths } from "./platform.mjs";
+import { hostPaths, hostOS } from "./platform.mjs";
 
 const fail = (code, uncertainOutcome = false, receipt = null) =>
   Object.assign(new Error(code), { code, uncertainOutcome, receipt });
@@ -55,17 +56,18 @@ export class CodexQueueAdapter {
   async open() {
     if (this.child) return;
     const { default: WebSocket } = await import("ws");
+    const execution=nativeExecution(this.host,'codex',['app-server','proxy']);
+    if (!executesHere(this.host) && hostOS(this.host)!=='Windows') execution.args=[sshAliasForHost(this.host),'codex app-server proxy'];
     this.child = this.spawnProcess(
-      this.host === "local" ? "codex" : "ssh",
-      this.host === "local" ? ["app-server", "proxy"] : [SSH_ALIAS, "codex app-server proxy"],
+      execution.file, execution.args,
       // Windows OpenSSH needs overlapped handles for duplex input before EOF.
-      { windowsHide: true, shell: false, stdio: Array(3).fill(this.host !== "local" && this.platform === "win32" ? "overlapped" : "pipe") },
+      { windowsHide: true, shell: false, stdio: Array(3).fill(!executesHere(this.host) && this.platform === "win32" ? "overlapped" : "pipe") },
     );
     this.child.stderr.on("data", () => {});
     const disconnected = () => {
       for (const request of this.pending.values()) {
         clearTimeout(request.timer);
-        request.reject(fail("native_proxy_disconnected", true));
+        request.reject(Object.assign(fail("native_proxy_disconnected", true), { rpcMethod: request.method }));
       }
       this.pending.clear();
       this.events.emit("disconnect");
@@ -166,7 +168,7 @@ export class CodexQueueAdapter {
       } catch {
         clearTimeout(timer);
         this.pending.delete(id);
-        reject(fail("native_proxy_disconnected", true));
+        reject(Object.assign(fail("native_proxy_disconnected", true), { rpcMethod: method }));
       }
     });
   }

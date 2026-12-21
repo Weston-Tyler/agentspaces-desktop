@@ -1,9 +1,11 @@
 # Destructive install/uninstall acceptance is restricted to a disposable CI host.
+param([switch]$Signed)
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') {
   throw 'Run installer acceptance only on a disposable Windows GitHub Actions runner.'
 }
-$setup = @(Get-ChildItem (Join-Path $PSScriptRoot '..\dist\AgentSpaces-Desktop-Setup-*-x64.exe'))
+$source = if ($Signed) { '..\dist\verified' } else { '..\dist' }
+$setup = @(Get-ChildItem (Join-Path (Join-Path $PSScriptRoot $source) 'AgentSpaces-Desktop-Setup-*-x64.exe'))
 if ($setup.Count -ne 1) { throw 'Expected exactly one installer.' }
 $root = Join-Path $env:RUNNER_TEMP ('agentspaces-install-check-' + [guid]::NewGuid())
 $destination = Join-Path $root 'application'

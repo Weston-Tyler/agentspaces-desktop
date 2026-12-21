@@ -1,7 +1,8 @@
-import { REMOTE_HOST, SSH_ALIAS } from "./remote-host.mjs";
+import { nativeExecution } from './native-execution.mjs';
+import { REMOTE_HOST, SSH_ALIAS, executesHere, sshAliasForHost } from "./remote-host.mjs";
 import { spawn } from "node:child_process";
 import { resolve, posix } from "node:path";
-import { hostOS } from "./platform.mjs";
+import { hostOS, hostPaths } from "./platform.mjs";
 import { NATIVE_VERSION_PINS, nativeCompatibility } from './native-versions.mjs';
 export const compatibility = NATIVE_VERSION_PINS.local;
 export function openNativeSignIn(provider, host = "local") {
@@ -41,21 +42,23 @@ export function openNativeSignIn(provider, host = "local") {
   };
 }
 // Read-only discovery must not inherit an interactive SSH terminal or wait for stdin.
-export function readNativeVersion(host, provider, { spawnProcess = spawn, platform = process.platform, timeoutMs = 5000 } = {}) {
+export function readNativeVersion(host, provider, { spawnProcess = spawn, platform = process.platform, timeoutMs = !executesHere(host) && hostOS(host) === "Windows" ? 15000 : 5000 } = {}) {
   if (!["local", REMOTE_HOST].includes(host) || !["codex", "claude"].includes(provider)) throw new Error("Unsupported native provider or host");
   return new Promise((resolveVersion, reject) => {
     let child, output = "", size = 0, settled = false;
     const finish = (code, value) => { if (settled) return; settled = true; clearTimeout(timer); code ? reject(Object.assign(new Error(code), { code })) : resolveVersion(value); };
     const timer = setTimeout(() => { finish("native_version_probe_timeout"); child?.kill(); }, timeoutMs);
-    const remoteCommand = provider === "claude" ? 'if [ -x "$HOME/.local/bin/claude" ]; then exec "$HOME/.local/bin/claude" --version; else exec claude --version; fi' : "codex --version";
+    const remoteCommand = provider === "claude" && hostOS(host) !== "Windows" ? 'if [ -x "$HOME/.local/bin/claude" ]; then exec "$HOME/.local/bin/claude" --version; else exec claude --version; fi' : provider + " --version";
     try {
-      child = spawnProcess(host === "local" ? provider : "ssh", host === "local" ? ["--version"] : ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", SSH_ALIAS, remoteCommand], {
+      const execution=nativeExecution(host,provider,['--version']);
+      const probeArgs=!executesHere(host) && hostOS(host)!=='Windows' ? ['-T','-o','BatchMode=yes','-o','ConnectTimeout=5',sshAliasForHost(host),remoteCommand] : execution.args;
+      child = spawnProcess(execution.file,probeArgs, {
         windowsHide: true, shell: false, stdio: ["ignore", platform === "win32" ? "overlapped" : "pipe", platform === "win32" ? "overlapped" : "pipe"],
       });
       child.stdout.on("data", chunk => { size += Buffer.byteLength(chunk); if (size > 16384) { finish("native_version_probe_oversized"); child.kill(); } else output += chunk.toString(); });
       child.stderr.on("data", () => {}); // Native/SSH diagnostics may contain private login URLs.
-      child.on("error", error => finish(host === "local" && error.code === "ENOENT" ? "native_executable_missing" : "native_version_probe_unavailable"));
-      child.on("close", code => finish(code === 0 && output.trim() ? null : host !== "local" && code === 127 ? "native_executable_missing" : "native_version_probe_unavailable", output.trim()));
+      child.on("error", error => finish(executesHere(host) && error.code === "ENOENT" ? "native_executable_missing" : "native_version_probe_unavailable"));
+      child.on("close", code => finish(code === 0 && output.trim() ? null : !executesHere(host) && code === 127 ? "native_executable_missing" : "native_version_probe_unavailable", output.trim()));
     } catch { finish("native_version_probe_unavailable"); }
   });
 }
@@ -117,20 +120,15 @@ export class CodexReadAdapter {
     this.onDiagnostic = onDiagnostic;
     this.#threadCreationEnabled = enableThreadCreation === true;
     this.normalize =
-      host === REMOTE_HOST
-        ? (value) => posix.normalize(value).replace(/\/$/, "")
-        : resolve;
+      (value) => hostPaths(host).resolve(value).replace(/[\\/]$/, "");
     this.spawnProcess = spawnProcess;
     this.requests = new Map();
     this.id = 0;
     this.buffer = "";
   }
   async open() {
-    this.child = this.spawnProcess(
-      this.host === "local" ? "codex" : "ssh",
-      this.host === "local"
-        ? ["app-server", "--stdio"]
-        : [SSH_ALIAS, "codex", "app-server", "--stdio"],
+    const execution=nativeExecution(this.host,'codex',['app-server','--stdio']);
+    this.child = this.spawnProcess(execution.file,execution.args,
       { stdio: process.platform === "win32" ? ["overlapped", "overlapped", "overlapped"] : ["pipe", "pipe", "pipe"], windowsHide: true },
     );
     this.child.stderr.on("data", () => {}); // Provider logs can contain private material. Never persist them.
@@ -175,7 +173,7 @@ export class CodexReadAdapter {
     this.child.stdin.write(JSON.stringify({ method: "initialized" }) + "\n");
   }
   rpc(method, params) {
-    if (!["initialize", "thread/list", "thread/read"].includes(method))
+    if (!["initialize", "thread/list", "thread/read", "thread/turns/list"].includes(method))
       throw new Error("Read-only adapter refuses this method");
     return this.#request(method, params);
   }
@@ -303,6 +301,26 @@ export class CodexReadAdapter {
       bounded: true,
       originalTurns: thread.turns?.length ?? 0,
     };
+  }
+  async historyPage(session, project, cursor = null, expectedVersion = null) {
+    if (!project.metadataGrant || session.project !== project.id || !project.path) throw Error('Project denied');
+    if (cursor !== null && (typeof cursor !== 'string' || cursor.length > 2048)) throw Error('Invalid historical cursor');
+    const threadId = session.nativeThreadId ?? session.id;
+    const {thread} = await this.rpc('thread/read', {threadId,includeTurns:false});
+    if (!thread || thread.id !== threadId || !thread.cwd || this.normalize(thread.cwd)!==this.normalize(project.path)) throw Error('Native project mismatch');
+    const sourceVersion = String(thread.updatedAt);
+    if (expectedVersion && expectedVersion !== sourceVersion) throw Error('changed');
+    const page = await this.rpc('thread/turns/list', {threadId,limit:1,itemsView:'full',sortDirection:'asc',...(cursor?{cursor}:{})});
+    if (!Array.isArray(page.data) || page.data.length > 1) throw Error('Unsupported historical response');
+    const messages = [];
+    for (const turn of page.data) for (const item of turn.items ?? []) {
+      if (!['agentMessage','userMessage'].includes(item.type)) continue;
+      const text = item.type === 'agentMessage' ? item.text : (item.content ?? []).filter(c=>c.type==='text').map(c=>c.text).join('\n');
+      if (typeof text === 'string' && text && messages.length < 32) messages.push({id:String(turn.id)+'/'+String(item.id),role:item.type==='agentMessage'?'assistant':'user',at:null,text:text.slice(0,6000)});
+    }
+    const after = (await this.rpc('thread/read',{threadId,includeTurns:false})).thread;
+    if (!after || after.id!==threadId || this.normalize(after.cwd)!==this.normalize(project.path) || String(after.updatedAt)!==sourceVersion) throw Error('changed');
+    return {sourceVersion,messages,nextCursor:page.nextCursor ?? null,textPerMessageBound:6000};
   }
   fail() {
     for (const p of this.requests.values()) {
