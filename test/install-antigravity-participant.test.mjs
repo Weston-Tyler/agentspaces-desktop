@@ -170,3 +170,21 @@ test('an explicit update only replaces known launchers and retains inbox and too
   assert.equal(update(next,'--install').status,1);
   assert.deepEqual(parse(f.hooks),altered);
 });
+
+test('direct room tools survive an update without changing permission rules', platform, t=>{
+  const f=fixture(t);
+  assert.equal(f.run('--eager','--install').status,0);
+  const upgraded=f.run('--room-tools','--install');
+  assert.equal(upgraded.status,0,upgraded.stderr);
+  const installed=parse(f.mcp).mcpServers[server];
+  assert.deepEqual(Object.keys(installed).sort(),['args','command','tools']);
+  const names=['ensure_native_connection','register_native_source','describe_agent_capabilities',
+    'discover_group_discussions','discover_joinable_discussions','join_group_discussion',
+    'create_group_discussion','read_native_inbox','read_group_discussion',
+    'contribute_to_discussion','message_agent_thread'];
+  assert.deepEqual(installed.tools,Object.fromEntries(names.map(n=>[n,{eager:true}])));
+  assert.equal(JSON.parse(f.run('--install').stdout).status,'current');
+  assert.equal(f.run('--room-tools','--no-eager').status,1);
+  assert.equal(f.run('--no-eager','--install').status,0);
+  assert.ok(!parse(f.mcp).mcpServers[server].tools);
+});

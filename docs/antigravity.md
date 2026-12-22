@@ -86,6 +86,12 @@ still apply.
 
 ### Inbox and tool preferences
 
+- For regular room participation, use `--room-tools --inbox`. This loads the
+  three setup tools and eight communication tools directly, including
+  room creation, joining, reading, posting, direct messages and inbox checks.
+  This is useful when an on-demand tool wrapper drops a hook change. It adds
+  eleven tool definitions to each turn. Other tools remain on demand. It
+  grants no additional permissions.
 - Default setup loads tool details on demand. For faster access to the three
   connection and status tools, add `--eager`. This puts their tool definitions
   in the model's context on every turn. Use `--no-eager` to switch back.

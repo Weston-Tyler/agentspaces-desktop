@@ -14,9 +14,10 @@ import { readDeviceConfig } from '../app/native-session-hook.mjs';
 import { protectStateDirectory } from '../app/state-security.mjs';
 
 const usage = [
-  'node scripts/install-antigravity-participant.mjs --config ABSOLUTE/device.json [--app-dir ABSOLUTE/app] [--previous-app-dir ABSOLUTE/old-app] [--inbox] [--eager] [--install]',
+  'node scripts/install-antigravity-participant.mjs --config ABSOLUTE/device.json [--app-dir ABSOLUTE/app] [--previous-app-dir ABSOLUTE/old-app] [--inbox] [--room-tools | --eager] [--install]',
   'Preview only unless --install is supplied. Requires a private Antigravity participant device and its hook key.',
   'Adds a separate local MCP server and PreToolUse hook. --eager preloads three connection tools.',
+  '--room-tools preloads those three and eight direct communication tools. It changes no permissions.',
   '--inbox adds a PreInvocation check on native turns. Use --no-inbox or --no-eager to undo either preference.',
   'No existing chat is started or restarted. This does not test a live conversation.',
 ].join('\n');
@@ -62,15 +63,18 @@ function plan(dir, file, base, extra, choice, nested = false, previous = []) {
   if (nested && !Object.hasOwn(doc, 'mcpServers')) doc.mcpServers = {};
   const scope = nested ? doc.mcpServers : doc;
   if (!record(scope)) fail('Expected an MCP servers object. Existing files were preserved.');
-  const withExtra = { ...base, ...extra };
+  let selected = choice ? extra : {};
   const existing=scope[name];
   if (Object.hasOwn(scope, name)) {
     const recognized = [{base,extra}, ...previous].find(item =>
       isDeepStrictEqual(existing,item.base) || isDeepStrictEqual(existing,{...item.base,...item.extra}));
     if (!recognized) fail('An existing agentspaces-participant entry differs. Review it before installing.');
-    if (choice === undefined) choice = !isDeepStrictEqual(existing,recognized.base);
+    if (choice === undefined && !isDeepStrictEqual(existing,recognized.base)) {
+      // The tool set is path-independent. Hook commands must use the new path.
+      selected = nested ? recognized.extra : extra;
+    }
   }
-  const desired = choice ? withExtra : base;
+  const desired = { ...base, ...selected };
   if (isDeepStrictEqual(existing,desired)) return null;
   scope[name] = desired;
   return { file, path, before, after: Buffer.from(JSON.stringify(doc, null, 2) + '\n') };
@@ -114,9 +118,10 @@ function install(changes, dir, state) {
 async function main() {
   const { values } = parseArgs({ allowNegative: true, options: {
     config: { type:'string' }, 'app-dir': { type:'string' }, 'previous-app-dir': { type:'string' }, help: { type:'boolean' },
-    eager: { type:'boolean' }, inbox: { type:'boolean' }, install: { type:'boolean' },
+    'room-tools': { type:'boolean' }, eager: { type:'boolean' }, inbox: { type:'boolean' }, install: { type:'boolean' },
   } });
   if (values.help) { console.log(usage); return; }
+  if (values['room-tools'] !== undefined && values.eager !== undefined) fail(usage);
   if (!win && process.platform !== 'linux') fail('Native Antigravity participant setup currently supports Linux and Windows.');
   const app = values['app-dir'] ?? fileURLToPath(new URL('../app/', import.meta.url));
   if (!values.config || !isAbsolute(values.config) || basename(values.config) !== 'device.json' || !isAbsolute(app))
@@ -133,6 +138,14 @@ async function main() {
   const tools = {
     ensure_native_connection: { eager:true }, register_native_source: { eager:true }, describe_agent_capabilities: { eager:true },
   };
+  const roomTools={...tools};
+  for(const tool of [
+    'discover_group_discussions','discover_joinable_discussions','join_group_discussion',
+    'create_group_discussion','read_native_inbox','read_group_discussion',
+    'contribute_to_discussion','message_agent_thread',
+  ]) roomTools[tool]={eager:true};
+  const preferredTools=values['room-tools'] ? roomTools : tools;
+  const knownCatalogs=base=>[tools,roomTools].map(tools=>({base,extra:{tools}}));
   const handler=(entry,legacy)=>({type:'command',command:hookCommand([process.execPath,entry,'--config',config],legacy),timeout:win && !legacy?25:10});
   const hookGroup=(entry,legacy=false)=>{
     const command=handler(entry,legacy);
@@ -142,19 +155,19 @@ async function main() {
     }]};
     return {base,extra:{PreInvocation:[{...command,timeout:10}]}};
   };
-  const group=hookGroup(hook), priorHooks=[], priorServers=[];
+  const group=hookGroup(hook), priorHooks=[], priorServers=knownCatalogs(participant);
   const previous=values['previous-app-dir'];
   if (previous !== undefined) {
     if(!isAbsolute(previous)) fail('Use an absolute previous application path.');
     const oldHook=join(previous,'antigravity-hook.mjs');
     priorHooks.push(hookGroup(oldHook),hookGroup(oldHook,true));
-    priorServers.push({base:{command:process.execPath,args:[join(previous,'native-bootstrap-mcp.mjs'),'--config',config]},extra:{tools}});
+    priorServers.push(...knownCatalogs({command:process.execPath,args:[join(previous,'native-bootstrap-mcp.mjs'),'--config',config]}));
   }
   const dir = join(homedir(), '.gemini', 'config');
   // Always validate both documents before editing either one. Install the hook first.
   const changes = [
     plan(dir, 'hooks.json', group.base, group.extra, values.inbox, false, priorHooks),
-    plan(dir, 'mcp_config.json', participant, { tools }, values.eager, true, priorServers),
+    plan(dir, 'mcp_config.json', participant, { tools:preferredTools }, values['room-tools'] ?? values.eager, true, priorServers),
   ].filter(Boolean);
   if (changes.length && values.install) install(changes, dir, state);
   console.log(JSON.stringify({
