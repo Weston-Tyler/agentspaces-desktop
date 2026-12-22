@@ -18,10 +18,10 @@ const validIdentity = (id,cwd) => typeof id === 'string' && uuid.test(id) && bou
 const fail = () => { throw Object.assign(Error('antigravity_native_call_required'),{code:'antigravity_native_call_required'}); };
 function check(ok) { if(!ok) fail(); }
 const win = process.platform === 'win32';
-function powershell(script, env) {
+function powershell(script, env, timeout=5000) {
   return execFileSync(join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe'),
     ['-NoProfile','-NonInteractive','-Command',"$ErrorActionPreference='Stop';"+script],
-    {windowsHide:true,timeout:5000,maxBuffer:32768,encoding:'utf8',stdio:['ignore','pipe','pipe'],env:{...process.env,...env}});
+    {windowsHide:true,timeout,maxBuffer:32768,encoding:'utf8',stdio:['ignore','pipe','pipe'],env:{...process.env,...env}});
 }
 
 // Never inherit a different user's access to the binding or its signing key.
@@ -86,13 +86,17 @@ function nativeAncestors() {
       '$sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
       '$start=([DateTime]::Now)',
       'for($i=0;$i -lt 3 -and $n -gt 1;$i++){',
-      '$p=Get-CimInstance Win32_Process -Filter ("ProcessId="+$n)',
-      "if(!$p.ExecutablePath -or $p.CreationDate -gt $start -or (Invoke-CimMethod -InputObject $p -MethodName GetOwnerSid).Sid -ne $sid){break}",
+      // Query just this process, without loading the CIM cmdlets or walking
+      // unrelated processes. Stop at the first non-shell, even on rejection.
+      '$p=[wmi]("Win32_Process.Handle="+[char]34+$n+[char]34)',
+      '$created=$p.ConvertToDateTime($p.CreationDate)',
+      'if(!$p.ExecutablePath -or $created -gt $start -or $p.GetOwnerSid().Sid -ne $sid){break}',
       '$p.ExecutablePath',
-      '$start=$p.CreationDate',
+      "if([IO.Path]::GetFileName($p.ExecutablePath) -notin @('cmd.exe','powershell.exe','pwsh.exe')){break}",
+      '$start=$created',
       '$n=$p.ParentProcessId',
       '}'
-    ].join('\n'),{AS_AGY_PARENT:String(process.ppid)});
+    ].join('\n'),{AS_AGY_PARENT:String(process.ppid)},12000);
     return output.trim().split(/\r?\n/);
   }
   check(process.platform==='linux');
@@ -162,7 +166,12 @@ export function runAntigravityHook(event,{configPath,ancestors=nativeAncestors,n
     const raw=lazy ? call.args.Arguments : call.args;
     const args=typeof raw==='string' ? JSON.parse(raw) : raw===undefined ? {} : raw;
     check(record(args) && !Object.hasOwn(args,'_agentSpacesCall'));
-    const argsHash=digest(args), dir=join(dirname(configPath),'calls'), keyPath=join(dirname(configPath),'hook-key.pem');
+    // The client can add a display-only summary to the eager hook event and
+    // strip it before MCP dispatch. It is never a participant tool argument.
+    const eagerSummary=!lazy && typeof args.toolSummary==='string';
+    const bound={...args};
+    if(eagerSummary) delete bound.toolSummary;
+    const argsHash=digest(bound), dir=join(dirname(configPath),'calls'), keyPath=join(dirname(configPath),'hook-key.pem');
     const device=deviceAt(configPath,[keyPath]);
     check(qualified(device,ancestors()));
     try { mkdirSync(dir,{mode:0o700}); } catch(e) { if(e.code!=='EEXIST') throw e; }
@@ -170,7 +179,7 @@ export function runAntigravityHook(event,{configPath,ancestors=nativeAncestors,n
     check(lstatSync(dir).isDirectory());
     expire(dir,now);
     const sourceProof=signCall(device,keyPath,nativeThreadId,cwd,now);
-    const bytes=JSON.stringify({nativeThreadId,cwd,toolCallId:call.id,name,argsHash,sourceProof});
+    const bytes=JSON.stringify({nativeThreadId,cwd,toolCallId:call.id,name,argsHash,sourceProof,...(eagerSummary?{eagerSummary:true}:{})});
     check(Buffer.byteLength(bytes)<=16384);
     const id=receiptId(device,bytes);
     writeFileSync(join(dir,id+'.json'),bytes,{flag:'wx',mode:0o600});
@@ -194,9 +203,10 @@ export function consumeAntigravityCall(configPath,name,input) {
     try {
       const bytes=privateText(claimed);
       check(receiptId(device,bytes)===id);
-      const {nativeThreadId,cwd,toolCallId,name:tool,argsHash,sourceProof}=JSON.parse(bytes);
+      const {nativeThreadId,cwd,toolCallId,name:tool,argsHash,sourceProof,eagerSummary}=JSON.parse(bytes);
       const age=Date.now()-sourceProof.issuedAt;
       check(age>=0 && age<=ttl && validIdentity(nativeThreadId,cwd) && bounded(toolCallId,256));
+      if(eagerSummary && typeof args.toolSummary==='string') delete args.toolSummary;
       check(tool===name && argsHash===digest(args));
       return {nativeThreadId,cwd,args,sourceProof};
     } finally { unlinkSync(claimed); }

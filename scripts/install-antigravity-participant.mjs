@@ -14,7 +14,7 @@ import { readDeviceConfig } from '../app/native-session-hook.mjs';
 import { protectStateDirectory } from '../app/state-security.mjs';
 
 const usage = [
-  'node scripts/install-antigravity-participant.mjs --config ABSOLUTE/device.json [--app-dir ABSOLUTE/app] [--inbox] [--eager] [--install]',
+  'node scripts/install-antigravity-participant.mjs --config ABSOLUTE/device.json [--app-dir ABSOLUTE/app] [--previous-app-dir ABSOLUTE/old-app] [--inbox] [--eager] [--install]',
   'Preview only unless --install is supplied. Requires a private Antigravity participant device and its hook key.',
   'Adds a separate local MCP server and PreToolUse hook. --eager preloads three connection tools.',
   '--inbox adds a PreInvocation check on native turns. Use --no-inbox or --no-eager to undo either preference.',
@@ -26,13 +26,13 @@ const fail = message => { throw Object.assign(Error(message), { safe: true }); }
 const win = process.platform === 'win32';
 const privateWrite = { flag: 'wx', mode: 0o600 };
 
-function hookCommand(args) {
+function hookCommand(args, legacy=false) {
   // The documented handler is a shell command, unlike the MCP argv array.
   if (args.some(value => /[\x00-\x1f\x7f]/.test(value))) fail('Unsupported control character in a launch path.');
   if (win) {
     // Avoid cmd stripping the outer quotes around a path containing spaces.
     if (args.some(value => /["%!^&|<>]/.test(value))) fail('Choose a Windows path without shell metacharacters.');
-    return 'cmd.exe /d /c call ' + args.map(value => '"' + value + '"').join(' ');
+    return (legacy ? 'cmd.exe /d /c call ' : 'call ') + args.map(value => '"' + value + '"').join(' ');
   }
   return args.map(value => "'" + value.replaceAll("'", "'\\''") + "'").join(' ');
 }
@@ -54,7 +54,7 @@ function snapshot(path) {
   } finally { closeSync(fd); }
 }
 
-function plan(dir, file, base, extra, choice, nested = false) {
+function plan(dir, file, base, extra, choice, nested = false, previous = []) {
   const path = join(dir, file), before = snapshot(path);
   const raw = before === null ? '{}' : new TextDecoder('utf-8', { fatal: true }).decode(before);
   const doc = JSON.parse(raw);
@@ -63,14 +63,15 @@ function plan(dir, file, base, extra, choice, nested = false) {
   const scope = nested ? doc.mcpServers : doc;
   if (!record(scope)) fail('Expected an MCP servers object. Existing files were preserved.');
   const withExtra = { ...base, ...extra };
-  const desired = choice ? withExtra : base;
+  const existing=scope[name];
   if (Object.hasOwn(scope, name)) {
-    // A rerun can toggle only an explicitly selected option on the exact
-    // generated entry. Preserve disabled servers and local customizations.
-    if (!isDeepStrictEqual(scope[name], base) && !isDeepStrictEqual(scope[name], withExtra))
-      fail('An existing agentspaces-participant entry differs. Review it before installing.');
-    if (choice === undefined || isDeepStrictEqual(scope[name], desired)) return null;
+    const recognized = [{base,extra}, ...previous].find(item =>
+      isDeepStrictEqual(existing,item.base) || isDeepStrictEqual(existing,{...item.base,...item.extra}));
+    if (!recognized) fail('An existing agentspaces-participant entry differs. Review it before installing.');
+    if (choice === undefined) choice = !isDeepStrictEqual(existing,recognized.base);
   }
+  const desired = choice ? withExtra : base;
+  if (isDeepStrictEqual(existing,desired)) return null;
   scope[name] = desired;
   return { file, path, before, after: Buffer.from(JSON.stringify(doc, null, 2) + '\n') };
 }
@@ -112,7 +113,7 @@ function install(changes, dir, state) {
 
 async function main() {
   const { values } = parseArgs({ allowNegative: true, options: {
-    config: { type:'string' }, 'app-dir': { type:'string' }, help: { type:'boolean' },
+    config: { type:'string' }, 'app-dir': { type:'string' }, 'previous-app-dir': { type:'string' }, help: { type:'boolean' },
     eager: { type:'boolean' }, inbox: { type:'boolean' }, install: { type:'boolean' },
   } });
   if (values.help) { console.log(usage); return; }
@@ -132,15 +133,28 @@ async function main() {
   const tools = {
     ensure_native_connection: { eager:true }, register_native_source: { eager:true }, describe_agent_capabilities: { eager:true },
   };
-  const group = { PreToolUse: [{
-    matcher: '^(call_mcp_tool|mcp_agentspaces[-_]participant_[a-zA-Z0-9_]+)$',
-    hooks: [{ type: 'command', command: hookCommand([process.execPath, hook, '--config', config]), timeout: 10 }],
-  }] };
+  const handler=(entry,legacy)=>({type:'command',command:hookCommand([process.execPath,entry,'--config',config],legacy),timeout:win && !legacy?25:10});
+  const hookGroup=(entry,legacy=false)=>{
+    const command=handler(entry,legacy);
+    const base={PreToolUse:[{
+      matcher:'^(call_mcp_tool|mcp_agentspaces[-_]participant_[a-zA-Z0-9_]+)$',
+      hooks:[command],
+    }]};
+    return {base,extra:{PreInvocation:[{...command,timeout:10}]}};
+  };
+  const group=hookGroup(hook), priorHooks=[], priorServers=[];
+  const previous=values['previous-app-dir'];
+  if (previous !== undefined) {
+    if(!isAbsolute(previous)) fail('Use an absolute previous application path.');
+    const oldHook=join(previous,'antigravity-hook.mjs');
+    priorHooks.push(hookGroup(oldHook),hookGroup(oldHook,true));
+    priorServers.push({base:{command:process.execPath,args:[join(previous,'native-bootstrap-mcp.mjs'),'--config',config]},extra:{tools}});
+  }
   const dir = join(homedir(), '.gemini', 'config');
   // Always validate both documents before editing either one. Install the hook first.
   const changes = [
-    plan(dir, 'hooks.json', group, { PreInvocation: group.PreToolUse[0].hooks }, values.inbox),
-    plan(dir, 'mcp_config.json', participant, { tools }, values.eager, true),
+    plan(dir, 'hooks.json', group.base, group.extra, values.inbox, false, priorHooks),
+    plan(dir, 'mcp_config.json', participant, { tools }, values.eager, true, priorServers),
   ].filter(Boolean);
   if (changes.length && values.install) install(changes, dir, state);
   console.log(JSON.stringify({

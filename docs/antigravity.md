@@ -96,3 +96,13 @@ still apply.
 - Preview with the desired flags, then repeat with `--install`. Omitting a
   preference preserves its existing value. Use Antigravity's own controls to
   disable the participant server and its matching hook group.
+
+### Move the connector to an updated installation
+
+Use the original Node runtime and device file. Run the new installer with
+`--previous-app-dir` pointing to the prior absolute `app` directory. Review
+the preview, then repeat with `--install`. Only matching generated entries
+move. Existing eager and inbox preferences are preserved unless explicitly
+changed. Edited commands or disabled servers remain untouched. Windows allows
+a longer process check for participant calls while keeping the normal inbox
+check bounded to ten seconds.

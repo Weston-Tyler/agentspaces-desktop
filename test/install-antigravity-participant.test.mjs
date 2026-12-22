@@ -132,7 +132,8 @@ test('inbox delivery is explicit and does not replace an existing hook or disabl
   const enabled = f.run('--install','--inbox');
   assert.equal(enabled.status, 0, enabled.stderr);
   const group = parse(f.hooks)[server];
-  assert.deepEqual(group.PreInvocation, original.PreToolUse[0].hooks);
+  assert.deepEqual(group.PreInvocation, [{...original.PreToolUse[0].hooks[0],timeout:10}]);
+  assert.equal(group.PreToolUse[0].hooks[0].timeout,process.platform==='win32'?25:10);
   assert.deepEqual(group.PreToolUse, original.PreToolUse);
   assert.equal(readFileSync(f.mcp, 'utf8'), before);
   assert.equal(f.run('--install').status, 0);
@@ -145,4 +146,27 @@ test('unqualified hosts are refused before reading operator files', { skip: !pla
   const result = spawnSync(process.execPath, [installer, '--install'], { encoding: 'utf8' });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Linux and Windows/);
+});
+
+test('an explicit update only replaces known launchers and retains inbox and tool preferences', platform, t=>{
+  const f=fixture(t);
+  assert.equal(f.run('--install','--inbox','--eager').status,0);
+  const next=join(f.home,'new-version');
+  mkdirSync(next);
+  for(const file of ['native-bootstrap-mcp.mjs','antigravity-hook.mjs']) writeFileSync(join(next,file),'// fixture');
+  const update=(old,...options)=>spawnSync(process.execPath,[installer,'--config',f.config,'--app-dir',next,'--previous-app-dir',old,...options],
+    {env:{...process.env,HOME:f.home,USERPROFILE:f.home},encoding:'utf8',timeout:30000});
+  const initial=readFileSync(f.hooks,'utf8');
+  assert.equal(update(next,'--install').status,1);
+  assert.equal(update(f.appDir).status,0);
+  assert.equal(readFileSync(f.hooks,'utf8'),initial);
+  assert.equal(update(f.appDir,'--install').status,0);
+  assert.equal(parse(f.mcp).mcpServers[server].args[0],join(next,'native-bootstrap-mcp.mjs'));
+  assert.ok(parse(f.mcp).mcpServers[server].tools.ensure_native_connection.eager);
+  assert.ok(parse(f.hooks)[server].PreInvocation[0].command.includes('new-version'));
+  const altered=parse(f.hooks);
+  altered[server].PreToolUse[0].hooks[0].command='owner customization';
+  writeFileSync(f.hooks,JSON.stringify(altered));
+  assert.equal(update(next,'--install').status,1);
+  assert.deepEqual(parse(f.hooks),altered);
 });

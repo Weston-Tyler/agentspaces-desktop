@@ -206,3 +206,15 @@ test('Windows private files under normal or elevated creation refuse extra reade
     acl('/remove:g','*S-1-1-0');
     assert.ok(f.run().overwrite);
   });
+
+test('Antigravity eager calls tolerate a client-only summary without losing the actual request', t => {
+  const f=setup(t);
+  const run=()=>f.run({...f.event,toolCall:{
+    name:'mcp_agentspaces-participant_'+name,id:randomUUID(),
+    args:{...args,toolSummary:'Shown in the client only'},
+  }}).overwrite;
+  assert.deepEqual(f.consume({...args,...run()}).args,args);
+  assert.deepEqual(f.consume({...args,toolSummary:'Shown in the client only',...run()}).args,args);
+  assert.throws(()=>f.consume({...args,text:'changed',...run()}));
+  assert.throws(()=>f.consume({...args,toolSummary:{text:'invalid'},...run()}));
+});
