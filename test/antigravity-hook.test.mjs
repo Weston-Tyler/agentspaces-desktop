@@ -94,9 +94,16 @@ test('unrelated calls and malformed, oversized or wrong-ancestry events fail qui
     {toolCall:{...e.toolCall,args:lazy('[]')}}
   ]) assert.deepEqual(f.run({...e,...changes}),{});
   assert.deepEqual(f.run(e,{ancestors:()=>[join(f.dir,'other','language_server')]}),{});
-  for(const input of [JSON.stringify(e),'{{',JSON.stringify({...e,lastUserInput:'a'.repeat(600000)})]){
+  // Older clients deny a valid hook result without the explicit default.
+  // Passing control onward must never mint a proof or auto-approve any call.
+  const normal = ['linux','win32'].includes(process.platform) ? {decision:'allow'} : {};
+  const other = {...e,toolCall:{...e.toolCall,args:{ServerName:'other'}}};
+  for(const [input,expected] of [
+    [JSON.stringify(e),normal], [JSON.stringify(other),normal],
+    ['{{',{}], [JSON.stringify({...e,lastUserInput:'a'.repeat(600000)}),{}],
+  ]){
     const result=execFileSync(process.execPath,[hook,'--config',f.configPath],{input,encoding:'utf8',timeout:15000});
-    assert.deepEqual(JSON.parse(result),{});
+    assert.deepEqual(JSON.parse(result),expected);
   }
   assert.equal(existsSync(f.calls),false);
 });

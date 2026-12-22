@@ -311,7 +311,11 @@ async function main() {
   }
   if(!configPath || size>limit || !['linux','win32'].includes(process.platform)) return {};
   const event=JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  return event?.hookEventName==='PreInvocation' ? runAntigravityInbox(event,{configPath}) : runAntigravityHook(event,{configPath});
+  if(event?.hookEventName==='PreInvocation') return runAntigravityInbox(event,{configPath});
+  if(event?.hookEventName!=='PreToolUse') return {};
+  // Before CLI 1.5.30 an omitted decision could block unrelated MCP calls.
+  // The documented default delegates to the remaining hooks and native permissions.
+  return {decision:'allow',...runAntigravityHook(event,{configPath})};
 }
 if(process.argv[1] && import.meta.url===pathToFileURL(resolve(process.argv[1])).href){
   process.stdout.write(JSON.stringify(await main().catch(()=>({})))+'\n');
