@@ -32,7 +32,7 @@ function hookCommand(args) {
   if (win) {
     // Avoid cmd stripping the outer quotes around a path containing spaces.
     if (args.some(value => /["%!^&|<>]/.test(value))) fail('Choose a Windows path without shell metacharacters.');
-    return 'call ' + args.map(value => '"' + value + '"').join(' ');
+    return 'cmd.exe /d /c call ' + args.map(value => '"' + value + '"').join(' ');
   }
   return args.map(value => "'" + value.replaceAll("'", "'\\''") + "'").join(' ');
 }

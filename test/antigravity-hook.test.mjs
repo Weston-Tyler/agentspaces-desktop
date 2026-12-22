@@ -187,3 +187,15 @@ test('hook pins exact executable ancestry, resists other tool arguments and refu
     assert.deepEqual(f.run(e),{});
   }
 });
+
+test('Windows private files under normal or elevated creation refuse extra readers',
+  {skip:process.platform!=='win32'}, t=>{
+    const f=setup(t);
+    // A fresh file can be owned by Administrators under an elevated runner.
+    assert.ok(f.run().overwrite);
+    const acl=(...args)=>execFileSync('icacls.exe',[f.configPath,...args],{stdio:'pipe'});
+    acl('/grant','*S-1-1-0:R');
+    assert.deepEqual(f.run(),{});
+    acl('/remove:g','*S-1-1-0');
+    assert.ok(f.run().overwrite);
+  });

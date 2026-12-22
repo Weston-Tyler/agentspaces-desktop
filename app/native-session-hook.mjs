@@ -33,7 +33,10 @@ export async function readDeviceConfig(path) {
 }
 export async function scopedRequest(config, path, body) {
   return new Promise((yes, no) => {
-    const text = JSON.stringify(body), req = http.request(new URL(path, config.address), { method: "POST", ...(config.signal?{signal:config.signal}:{}), headers: { Host: config.authority, Authorization: "Bearer " + config.token, "Content-Type": "application/json", "Content-Length": Buffer.byteLength(text) } }, res => {
+    // A native hook can outlast an idle keep-alive socket. Use a fresh loopback
+    // connection for one-use Antigravity proofs instead of replaying a write.
+    const transport = config.provider === 'antigravity' ? {agent:false} : {};
+    const text = JSON.stringify(body), req = http.request(new URL(path, config.address), { ...transport, method: "POST", ...(config.signal?{signal:config.signal}:{}), headers: { Host: config.authority, Authorization: "Bearer " + config.token, "Content-Type": "application/json", "Content-Length": Buffer.byteLength(text) } }, res => {
       const chunks = []; let bytes = 0;
       res.on("data", chunk => {
         bytes += chunk.length;

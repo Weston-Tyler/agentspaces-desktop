@@ -27,7 +27,7 @@ function powershell(script, env) {
 // Never inherit a different user's access to the binding or its signing key.
 export function assertPrivateAntigravityPaths(paths) {
   for (const file of paths) {
-    check(localAbsolute(file));
+    check(localAbsolute(file) && (!win || !file.includes('|')));
     const s = lstatSync(file);
     check(s.isDirectory() || (s.isFile() && s.nlink === 1));
     for(let p=dirname(file);;p=dirname(p)){
@@ -38,12 +38,22 @@ export function assertPrivateAntigravityPaths(paths) {
   }
   if(win) powershell([
     '$sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
-    'foreach($p in (ConvertFrom-Json $env:AS_AGY_CHECK)){',
-    '$acl=Get-Acl -LiteralPath $p',
-    'if($acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value -ne $sid){exit 1}',
-    "foreach($a in $acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])){if($a.AccessControlType -eq 'Allow' -and $a.IdentityReference.Value -notin @($sid,'S-1-5-18','S-1-5-32-544')){exit 1}}",
+    // Windows can assign Administrators as owner to new children of a
+    // private directory. Require this user's own full control in that case.
+    // Never accept a foreign owner or grant, even under an elevated process.
+    'foreach($p in $env:AS_AGY_CHECK.Split([char]124)){',
+    '$acl=if([IO.Directory]::Exists($p)){[IO.Directory]::GetAccessControl($p)}else{[IO.File]::GetAccessControl($p)}',
+    '$owner=$acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value',
+    "if($owner -notin @($sid,'S-1-5-32-544')){exit 1}",
+    '$userControl=$false',
+    'foreach($a in $acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])){',
+    "if($a.AccessControlType -ne 'Allow'){continue}",
+    "if($a.IdentityReference.Value -notin @($sid,'S-1-5-18','S-1-5-32-544')){exit 1}",
+    "if($a.IdentityReference.Value -eq $sid -and $a.FileSystemRights.HasFlag([Security.AccessControl.FileSystemRights]::FullControl) -and !$a.PropagationFlags.HasFlag([Security.AccessControl.PropagationFlags]::InheritOnly)){$userControl=$true}",
+    '}',
+    'if($owner -ne $sid -and !$userControl){exit 1}',
     '}'
-  ].join('\n'),{AS_AGY_CHECK:JSON.stringify(paths)});
+  ].join('\n'),{AS_AGY_CHECK:paths.join('|')});
 }
 
 function privateText(path) {
