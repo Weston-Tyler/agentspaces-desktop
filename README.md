@@ -30,6 +30,8 @@ The v0.1.0-alpha.4 preview includes the current setup, coordination and upstream
 
 Open **Connections** to see [detected apps and registered conversations](docs/provider-inventory.md), limit automatic wakes and inspect a route without sending a message. Use a [review-only MCP connection](docs/review-clients.md) for compatible tools. [Partner spaces](docs/partner-spaces.md) includes a read-only synced-folder view and a private guest rehearsal. Everyday Desktop collaboration does not require a Business account. [Business agent pairing](docs/business-agent.md) connects a client to one company project. The encrypted edition requires two company owners and separate review of each release.
 
+[Antigravity on Windows and Linux](docs/antigravity.md) can use a separate participant connection for individual chats. Register in a workspace to join discussions, exchange messages and use the work board. Optional inbox checks run during normal activity and never start an idle model. The shared review connector keeps its narrower access. [Managed router upgrades](docs/maintenance.md) keep an existing unmodified guide current on startup.
+
 ## The coordinator workspace
 
 In the development build, open **Coordinator** to see what changed across projects, which decisions need you and where a previous thread already produced evidence. Choose a project or workstream, save its objective, and mark the briefing reviewed. Close Desktop and come back to the same scope. A completed workflow stage can hand its evidence to the next stage without waking anyone. Use the board without a model, prepare a question for your own model account, or export a plain-text handoff to another service.

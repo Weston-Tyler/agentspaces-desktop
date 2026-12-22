@@ -88,3 +88,11 @@ test("fresh connect all does not enroll or scan an unconfigured remote host", as
   assert.deepEqual(f.engine.store.data.desktopPreferences.hosts, ["local"]);
   assert.ok(f.calls.every(call => call.profile.hosts.length === 1 && call.profile.hosts[0] === "local"));
 });
+
+test("Connect all preserves explicit inbox providers and never opts in an unconfigured one", async () => {
+  for (const extra of [[], ["grok"], ["antigravity"], ["grok", "antigravity"]]) {
+    const f = fixture({ index:{ profile:{ id:"scope", account:"owner", active:true, hosts:["local"], providers:["codex", ...extra] } } });
+    await connectAllOwnedWork(f.engine).promise;
+    for (const { profile } of f.calls) assert.deepEqual(profile.providers, ["codex", "claude", ...extra]);
+  }
+});

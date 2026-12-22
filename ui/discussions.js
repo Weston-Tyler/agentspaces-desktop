@@ -1,6 +1,6 @@
 import {discussionLocation,discussionHref} from './discussion-link.js';
 let activeId = null;
-const providerNames = { codex:'Codex', claude:'Claude Code', grok:'Grok Build' };
+const providerNames = { codex:'Codex', claude:'Claude Code', grok:'Grok Build', antigravity:'Antigravity' };
 function el(tag, text, cls) {
   const n = document.createElement(tag);
   if (text) n.textContent = text;
@@ -8,7 +8,7 @@ function el(tag, text, cls) {
   return n;
 }
 function replyLabel(status) {
-  if (status === 'available-in-native-inbox') return 'Available in Grok’s AgentSpaces inbox';
+  if (status === 'available-in-native-inbox') return 'Available in AgentSpaces inbox · no automatic wake requested';
   const labels = { 'held-for-digest':'Saved to digest · no wake', "side-chat-unavailable":"Side chat pending in AgentSpaces", "side-chat-submitting":"Waiting for side answer", "side-chat-reply-unconfirmed":"Side answer unconfirmed", 'queued-awaiting-reply': 'Queued in native chat · reply pending', 'steered-awaiting-reply': 'Steered into active turn · reply pending', 'native-participant-contributed': 'Replied from native thread', "waiting-for-native-transport": "Waiting for native wake connection", "channel-access-changed; not dispatched": "Access changed; message not sent", "connecting-native-agent": "Connecting…", "queued": "Queued in native chat", "conversation-budget-reached": "Automatic exchange paused", "awaiting-native-reply": "Waiting for reply", "native-agent-replied": "Replied", "needs-native-attention": "Needs attention in the native app", "native-reply-uncertain": "Reply status unknown", "native-reply-pending": "Reply pending; native work preserved", "native-agent-unavailable": "Agent unavailable", "delivered-to-native-transport": "Sent to native transport; awaiting response" };
   if (labels[status]) return labels[status];
   return /blocked|unavailable|access changed/.test(status ?? "") ? "Agent is not connected" : status;
@@ -123,7 +123,7 @@ export async function mountDiscussions(root, state, { api, notice, demoAvailable
                 .includes(search.toLowerCase()),
           )
           .slice(0, 60);
-        if (provider !== 'grok' || rows.length) picker.append(el("h3", name));
+        if (!['grok','antigravity'].includes(provider) || rows.length) picker.append(el("h3", name));
         for (const s of rows) {
           const row = el("label", null, "thread-option"),
             input = el("input"),
@@ -202,7 +202,7 @@ export async function mountDiscussions(root, state, { api, notice, demoAvailable
             (m.available ? m.replyMode : "Unavailable: access changed"),
         ),
       );
-      if(m.wakeReadiness)p.append(el('br'),el('small',`Wake: ${m.wakeReadiness.status} · ${m.wakeReadiness.reason}`));
+      if(m.wakeReadiness)p.append(el('br'),el('small',`Wake: ${m.wakeReadiness.status} · ${m.wakeReadiness.reason ?? m.wakeReadiness.nextStep ?? 'Check this connection in the native chat.'}`));
       details.append(p);
     }
     header.append(chips, details);
@@ -297,7 +297,7 @@ export async function mountDiscussions(root, state, { api, notice, demoAvailable
       if (m.notice || m.routing?.status === 'no-addressed-targets') content.append(el('p', m.notice ?? 'Posted to room; no agent notified. Mention a recipient to request another turn.', 'reply-status'));
       for (const t of m.targets ?? [])
         content.append(
-          el("div", "@" + t.alias + " · " + replyLabel(t.status) + (t.deliveryMode?" · "+({steer:"Steer",queue:"Queue",side:"Side chat"}[t.deliveryMode]??t.deliveryMode):"") + (t.deliveryFallback?" · native steering unavailable; queued":"") + (t.deliveryMode==="side"&&t.reason?" · "+t.reason:""), "reply-status"),
+          el("div", "@" + t.alias + " · " + replyLabel(t.status) + (t.deliveryMode && t.deliveryMode !== "pull"?" · "+({steer:"Steer",queue:"Queue",side:"Side chat"}[t.deliveryMode]??t.deliveryMode):"") + (t.deliveryFallback?" · native steering unavailable; queued":"") + (t.deliveryMode==="side"&&t.reason?" · "+t.reason:""), "reply-status"),
         );
       row.append(avatar, content);
       messages.append(row);
@@ -344,7 +344,7 @@ export async function mountDiscussions(root, state, { api, notice, demoAvailable
     targets.append(el("summary", "Choose agents to reply"));
     for (const [provider, name] of Object.entries(providerNames)) {
       const members = g.members.filter(member => member.provider === provider);
-      if (provider !== 'grok' || members.length) targets.append(el("h3", name));
+      if (!['grok','antigravity'].includes(provider) || members.length) targets.append(el("h3", name));
       for (const m of members) {
         const row = el("label", "@" + m.alias + " · " + m.title, "check-row"),
           input = el("input");

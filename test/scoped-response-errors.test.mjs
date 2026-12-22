@@ -83,3 +83,19 @@ for (const route of ['cli', 'native']) {
     await assert.rejects(f[route]({requestTimeoutMs:500}), {code:'scoped_transport_timeout'});
   });
 }
+
+test('per-call Antigravity proofs never reuse a socket that could have expired during the hook', async t => {
+  const connections = new Set();
+  const server = http.createServer((req,res) => {
+    connections.add(req.socket);
+    req.resume();
+    res.end('{}');
+  });
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const authority = '127.0.0.1:' + server.address().port;
+  const config = {provider:'antigravity',address:'http://' + authority,authority,token:'a'.repeat(64)};
+  for(const path of ['/api/native/register','/api/discussions/contribute','/api/native/register'])
+    await scopedRequest(config,path,{});
+  assert.equal(connections.size,3);
+});

@@ -1,4 +1,5 @@
 import {validDestination} from './agent-message.mjs';
+import { canonicalParticipant, INBOX_PROVIDERS, PARTICIPANT_PROVIDERS } from './agent-selection.mjs';
 import { REMOTE_HOST } from "./remote-host.mjs";
 import { createHash } from "node:crypto";
 
@@ -6,9 +7,6 @@ const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const fail = code => Object.assign(new Error(code), { code });
 const pendingByEngine = new WeakMap();
-const canonical = source => source && !source.fixture && ["codex", "claude", "grok"].includes(source.provider)
-  && ["local", REMOTE_HOST].includes(source.host) && UUID.test(source.nativeThreadId ?? "")
-  && source.id === source.provider + "@" + source.host + ":" + source.nativeThreadId;
 
 export class PeerMessaging {
   constructor(engine, { resolveTarget, targetTimeoutMs=8000 } = {}) {
@@ -29,7 +27,7 @@ export class PeerMessaging {
       || input.sessionId !== undefined && (typeof input.sessionId !== "string" || !input.sessionId || input.sessionId.length > 300)
       || input.nativeThreadId !== undefined && !UUID.test(input.nativeThreadId ?? "")
       || input.host !== undefined && !["local", REMOTE_HOST].includes(input.host)
-      || input.provider !== undefined && !["codex", "claude", "grok"].includes(input.provider)
+      || input.provider !== undefined && !PARTICIPANT_PROVIDERS.includes(input.provider)
       || typeof input.text !== "string" || !input.text.trim() || input.text.length > 8000
       || typeof input.nativeTurnId !== "string" || !input.nativeTurnId || input.nativeTurnId.length > 200
       || !/^[a-zA-Z0-9-]{8,100}$/.test(input.deliveryId ?? "")
@@ -41,7 +39,7 @@ export class PeerMessaging {
       title: input.title?.trim() ?? "Peer conversation" };
   }
   targetAllowed(target, caller) {
-    if (!canonical(target) || target.id === caller.id) throw fail("eligible_native_peer_required");
+    if (!canonicalParticipant(target) || target.id === caller.id) throw fail("eligible_native_peer_required");
     this.engine.discussions.sharingBoundary(caller, [target.id]);
     return target;
   }
@@ -49,7 +47,7 @@ export class PeerMessaging {
     let target;
     if (input.sessionId !== undefined) target = this.engine.session(input.sessionId);
     else {
-      const matches = this.engine.catalog.filter(source => canonical(source)
+      const matches = this.engine.catalog.filter(source => canonicalParticipant(source)
         && source.nativeThreadId.toLowerCase() === input.nativeThreadId
         && (input.host === undefined || source.host === input.host)
         && (input.provider === undefined || source.provider === input.provider));
@@ -58,6 +56,7 @@ export class PeerMessaging {
       else {
         if (!this.resolveTarget) throw fail("peer_target_unavailable");
         const host = input.host ?? caller.host, provider = input.provider ?? caller.provider;
+        if (INBOX_PROVIDERS.includes(provider)) throw fail("peer_target_unavailable");
         let observed;
         let timer;
         try { observed = await Promise.race([

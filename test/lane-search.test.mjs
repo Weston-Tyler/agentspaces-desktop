@@ -24,3 +24,11 @@ test('retained metadata cannot assert current native activity',()=>{
  const f=fixture();f.sources[64].metadataStale=true;f.sources[64].executionObservation={source:'native-thread-list',state:'active',observedAt:new Date(now).toISOString()};
  assert.equal(laneView(f.b,{sessionId:'caller'},{query:'sensor trust'}).items[0].status,'unknown');
 });
+
+test('an explicit Antigravity lane filter honors current sharing',()=>{
+ const f=fixture();
+ const participant=f.sources[0];participant.provider='antigravity';
+ const query=()=>laneView(f.b,{sessionId:'caller'},{provider:'antigravity'});
+ assert.deepEqual(query().items.map(s=>s.sessionId),[participant.id]);
+ f.grants.set(participant.id,{share:false});assert.equal(query().total,0);
+});

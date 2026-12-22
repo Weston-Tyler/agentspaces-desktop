@@ -43,7 +43,7 @@ function observe(relative) {
   else if (stat.isFile()) sourceFiles[relative] = createHash("sha256").update(readFileSync(absolute)).digest("hex");
 }
 for (const relative of ["app", "ui", "assets", "package.json", "package-lock.json", "README.md", "LICENSE", "NOTICE", "docs/installer.md", "docs/automatic-updates.md", "docs/signed-installers.md", "scripts/install-linux.mjs", "scripts/machine-run.py",
-  "scripts/business-agent.mjs", "scripts/pair-review-client.mjs", "scripts/antigravity-mcp.mjs", "docs/provider-inventory.md", "docs/review-clients.md", "docs/partner-spaces.md", "docs/business-agent.md", "docs/delivery-policy.md"]) observe(relative);
+  "scripts/business-agent.mjs", "scripts/pair-review-client.mjs", "scripts/antigravity-mcp.mjs", "scripts/install-antigravity-participant.mjs", "scripts/pair-antigravity-participant.mjs", "scripts/install-router.mjs", "docs/provider-inventory.md", "docs/review-clients.md", "docs/antigravity.md", "docs/partner-spaces.md", "docs/business-agent.md", "docs/delivery-policy.md"]) observe(relative);
 const manifest = { schema: 1, version: JSON.parse(readFileSync(join(root, "package.json"))).version,
   platform: process.platform, architecture: process.arch, nodeVersion: process.versions.node, nodeModuleABI: process.versions.modules,
   nodeSHA256: createHash("sha256").update(readFileSync(process.execPath)).digest("hex"), nodeLicenseSource: licenseSource,

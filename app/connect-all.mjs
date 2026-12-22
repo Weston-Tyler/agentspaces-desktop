@@ -1,4 +1,5 @@
 import { REMOTE_HOST } from "./remote-host.mjs";
+import { INBOX_PROVIDERS } from "./agent-selection.mjs";
 // Explicit owner action. WorkspaceMap owns every scan, continuation and cache;
 // this bounded workflow neither schedules model work nor creates a work queue.
 const operations = new WeakMap();
@@ -18,7 +19,7 @@ export function connectAllOwnedWork(engine, { hosts, maxBatches = 32 } = {}) {
   engine.workspace.cancelled = false;
   const existing = index?.profile?.active && !index.fixture ? index.profile : null;
   const profile = {
-    ...(existing ?? {}), hosts, providers: ["codex", "claude", ...(existing?.providers.includes("grok") ? ["grok"] : [])],
+    ...(existing ?? {}), hosts, providers: ["codex", "claude", ...INBOX_PROVIDERS.filter(provider => existing?.providers.includes(provider))],
     account: existing?.account ?? "personal-local", policy: "local-retrieval", indexFiles: true,
     roots: existing?.roots ?? {}, exclusions: existing?.exclusions ?? {}, active: true,
   };

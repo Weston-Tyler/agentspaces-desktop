@@ -1,5 +1,5 @@
 import { REMOTE_HOST, COMPANION_SOURCE_HOST, executesHere } from "./remote-host.mjs";
-import { randomBytes, createHash, randomUUID } from "node:crypto";
+import { randomBytes, createHash, randomUUID, createPublicKey, verify } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync, lstatSync, existsSync, renameSync } from "node:fs";
 import { join, isAbsolute, dirname } from "node:path";
 import { assertUnlinkedParents } from "./native-connections.mjs";
@@ -30,6 +30,57 @@ export class SourceBindings {
     this.engine.store.data.nativeRegistrationDevices[hash(token)] = { host, provider, scopeId: profile.id, account: profile.account, role: "native-registration-only", at: new Date().toISOString() };
     this.engine.store.save();
     return { token, host, provider };
+  }
+  // A separate owner pairing, never a promotion of a shared review token.
+  issueAntigravityDevice({host, hookKey}) {
+    const profile = this.profile();
+    if (!["local",REMOTE_HOST].includes(host) || !profile.hosts.includes(host) ||
+        typeof hookKey !== 'string' || !/^[A-Za-z0-9+/]{59}=$/.test(hookKey))
+      throw failure('antigravity_device_setup_invalid');
+    const key = createPublicKey({key:Buffer.from(hookKey,'base64'),type:'spki',format:'der'});
+    if (key.asymmetricKeyType !== 'ed25519' || key.export({type:'spki',format:'der'}).toString('base64') !== hookKey)
+      throw failure('antigravity_device_setup_invalid');
+    const provider = 'antigravity', token = randomBytes(32).toString('hex');
+    if (!profile.providers.includes(provider)) {
+      profile.providers = [...profile.providers, provider];
+      this.engine.workspace.save();
+    }
+    const devices = this.engine.store.data.nativeRegistrationDevices;
+    for (const [id, prior] of Object.entries(devices)) {
+      if (prior.provider === provider && prior.host === host && prior.scopeId === profile.id && prior.account === profile.account)
+        delete devices[id];
+    }
+    devices[hash(token)] = {host,provider,hookKey,scopeId:profile.id,account:profile.account,
+      role:'native-registration-only',at:new Date().toISOString()};
+    this.engine.store.save();
+    return {token,host,provider};
+  }
+  verifyAntigravityCall(device, input, token) {
+    const {kind, issuedAt, nonce, signature} = input.sourceProof ?? {};
+    const {nativeThreadId, workingCwd} = input;
+    const now = Date.now();
+    const invalid = () => failure('antigravity_native_session_required');
+    if (!nativeThreadId || input.nativeSessionId !== undefined || input.cwd !== undefined ||
+        !workingCwd || kind !== 'antigravity-hook' || !Number.isSafeInteger(issuedAt) ||
+        issuedAt < now-90000 || issuedAt > now+10000 ||
+        typeof nonce !== 'string' || !/^[a-f0-9]{64}$/.test(nonce) ||
+        typeof signature !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(signature)) throw invalid();
+    const payload = JSON.stringify([kind, device.host, nativeThreadId, workingCwd, issuedAt, nonce]);
+    const publicKey = createPublicKey({key:Buffer.from(device.hookKey,'base64'),type:'spki',format:'der'});
+    if (!verify(null, Buffer.from(payload), publicKey, Buffer.from(signature,'base64'))) throw invalid();
+    // Keep the replay window across companion restarts. Never evict an unexpired call.
+    const dir = join(this.root,'native-connections');
+    assertUnlinkedParents(dir);
+    mkdirSync(dir,{recursive:true,mode:0o700});
+    const ledger = join(dir,'hook-replays-'+hash(token)+'.json');
+    const info = lstatSync(ledger,{throwIfNoEntry:false});
+    if (info && (!info.isFile() || info.nlink !== 1 || info.size > 160000)) throw invalid();
+    const previous = info ? JSON.parse(readFileSync(ledger,'utf8')) : [];
+    const recent = previous.filter(call=>call.expires >= now);
+    if (recent.length >= 1024 || recent.some(call=>call.nonce === nonce)) throw invalid();
+    const temp = ledger+'.'+randomUUID()+'.tmp';
+    writeFileSync(temp,JSON.stringify([...recent,{nonce,expires:issuedAt+90000}]),{flag:'wx',mode:0o600});
+    renameSync(temp,ledger);
   }
   issueGrokDevice({ nativeExecutable, nodeExecutable, nativeVersion, entry, configPath, recovery }) {
     const profile = this.profile(), host = COMPANION_SOURCE_HOST;
@@ -99,13 +150,24 @@ export class SourceBindings {
     const cwd = lifecycle ? undefined : input.cwd;
     const workingCwd = input.workingCwd !== undefined ? input.workingCwd : lifecycle ? input.cwd : undefined;
     try { this.validateWorkingCwd(workingCwd, device, this.profile()); } catch (error) { return Promise.reject(error); }
+    if (device.provider === 'antigravity') {
+      if (input.existingOnly === true) {
+        const key = hash(JSON.stringify([device.host,device.provider,input.nativeThreadId]));
+        const prior = this.engine.store.data.nativeSourceBindings[key];
+        if (!prior || !this.engine.store.data.connectors[prior.connectorKey] ||
+            !this.engine.catalog.some(source=>source.id===prior.identity.sessionId && source.scopeId===device.scopeId))
+          return Promise.reject(failure('antigravity_native_session_required'));
+      }
+      try { this.verifyAntigravityCall(device,input,token); }
+      catch (error) { return Promise.reject(error); }
+    }
     const grokPid = device.provider === 'grok' ? input.sourceProof?.mcpPid : undefined;
     if (device.provider === 'grok' && (input.sourceProof?.kind !== 'grok-stdio' || !Number.isSafeInteger(grokPid) ||
         !input.nativeThreadId || input.nativeSessionId || cwd !== undefined || workingCwd !== undefined))
       return Promise.reject(failure('grok_native_session_required'));
-    const key = hash(JSON.stringify([hash(token), input.nativeThreadId ?? null, input.nativeSessionId ?? null, cwd ?? null, workingCwd ?? null, grokPid ?? null]));
+    const key = hash(JSON.stringify([hash(token), input.nativeThreadId ?? null, input.nativeSessionId ?? null, cwd ?? null, workingCwd ?? null, grokPid ?? null, input.existingOnly === true]));
     if (this.pending.has(key)) return this.pending.get(key);
-    const operation = this.bind(token, { nativeThreadId: input.nativeThreadId, nativeSessionId: input.nativeSessionId, cwd, workingCwd, grokPid });
+    const operation = this.bind(token, { nativeThreadId: input.nativeThreadId, nativeSessionId: input.nativeSessionId, cwd, workingCwd, grokPid, existingOnly:input.existingOnly===true });
     this.pending.set(key, operation);
     return operation.finally(() => { if (this.pending.get(key) === operation) this.pending.delete(key); });
   }
@@ -118,18 +180,26 @@ export class SourceBindings {
       this.validateWorkingCwd(grok.cwd, device, this.profile());
     }
     let source = input.nativeThreadId ? this.engine.catalog.find(source => !source.fixture && source.host === device.host && source.provider === device.provider && source.nativeThreadId === input.nativeThreadId) : null;
+    if (device.provider === 'antigravity' && input.existingOnly && !source)
+      throw failure('antigravity_native_session_required');
     const incompleteClaudeSource = device.provider === 'claude' && source &&
       (typeof source.cwd !== 'string' || !hostPaths(device.host).isAbsolute(source.cwd));
     if (incompleteClaudeSource && (source.scopeId !== profile.id || source.account !== profile.account))
       throw failure("native_registration_source_scope_denied");
     if (!source || incompleteClaudeSource || input.nativeSessionId && source.nativeSessionId !== input.nativeSessionId) {
       let observed;
-      try { observed = grok ?? await this.resolveMetadata({ host: device.host, provider: device.provider, nativeThreadId: input.nativeThreadId, nativeSessionId: input.nativeSessionId }); } catch { throw failure("source_pending"); }
+      const antigravity = device.provider === 'antigravity' ? {
+        host: device.host, provider:device.provider, nativeThreadId:input.nativeThreadId,
+        cwd:input.workingCwd, nativeObserved:true, surface:'Antigravity',
+        title:'Antigravity · ' + input.nativeThreadId.slice(0,8), status:'current', sourceVersion:'native-hook-v1',
+      } : null;
+      try { observed = antigravity ?? grok ?? await this.resolveMetadata({ host: device.host, provider: device.provider, nativeThreadId: input.nativeThreadId, nativeSessionId: input.nativeSessionId }); } catch { throw failure("source_pending"); }
       this.device(token); // The owner may revoke/change scope while observation runs.
       if (!observed || observed.nativeObserved !== true || !UUID.test(observed.nativeThreadId ?? "") || observed.host !== device.host || observed.provider !== device.provider || observed.fixture || input.nativeThreadId && observed.nativeThreadId !== input.nativeThreadId || input.nativeSessionId && observed.nativeSessionId !== input.nativeSessionId) throw failure("source_pending");
       if (observed.account !== undefined && observed.account !== profile.account) throw failure("native_registration_account_mismatch");
       source = { id: device.provider + "@" + device.host + ":" + observed.nativeThreadId, nativeThreadId: observed.nativeThreadId, nativeSessionId: observed.nativeSessionId ?? null,
         host: device.host, provider: device.provider, cwd: observed.cwd, account: profile.account, scopeId: profile.id, fixture: false,
+        ...(device.provider === 'antigravity' ? {updatedAt:new Date().toISOString()} : {}),
         ...(device.provider === 'grok' ? { surface:'Grok Build' } : observed.surface ? { surface:observed.surface } : {}),
         title: typeof observed.title === "string" ? observed.title.slice(0, 200) : source?.title ?? "Native session", sourceVersion: String(observed.sourceVersion ?? "unknown").slice(0, 200), status: ["current", "dormant", "archived", "unknown"].includes(observed.status) ? observed.status : "unknown", topics: [],
         registrationProvenance: { nativeClientSupplied: true, metadataObserved: true, attribution: "locally bound; native caller not cryptographically verified" } };
@@ -145,12 +215,20 @@ export class SourceBindings {
       this.engine.workspace.index = rebuilt; this.engine.workspace.save(); this.engine.store.save();
     }
     this.validateSource(source, device, this.profile(), input.cwd, true, input.workingCwd);
+    if (device.provider === 'antigravity' && !input.existingOnly &&
+        (!source.updatedAt || Date.now()-Date.parse(source.updatedAt) >= 60_000)) {
+      source.updatedAt = new Date().toISOString();
+      const row = this.engine.workspace.index.sessions.find(item=>item.id===source.id);
+      if (row) { row.updatedAt=source.updatedAt; this.engine.workspace.save(); }
+    }
     const identity = { sessionId: source.id, nativeThreadId: source.nativeThreadId, host: source.host, provider: source.provider, cwd: normalizeHostPath(source.cwd, source.host), account: source.account, project: source.project, scopeId: source.scopeId };
     const key = hash(JSON.stringify([source.host, source.provider, source.nativeThreadId]));
     const folder = join(this.root, "native-connections", "auto-" + key), configPath = join(folder, "participant.json"), fingerprint = hash(JSON.stringify([identity, this.address]));
     assertUnlinkedParents(folder);
     const records = this.engine.store.data.nativeSourceBindings, old = records[key];
     if (old?.connectorKey && !this.engine.store.data.connectors[old.connectorKey]) throw failure("source_connector_revoked");
+    if (device.provider === 'antigravity' && input.existingOnly && old?.fingerprint !== fingerprint)
+      throw failure('antigravity_native_session_required');
     if (old?.fingerprint === fingerprint) {
       if (!existsSync(configPath) || lstatSync(configPath).isSymbolicLink() || !lstatSync(configPath).isFile()) throw failure("native_registration_private_config_unavailable");
       let config; try { config = JSON.parse(readFileSync(configPath, "utf8")); } catch { throw failure("native_registration_private_config_changed"); }

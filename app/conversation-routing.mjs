@@ -1,4 +1,5 @@
 import {admitPeerWake} from './delivery-policy.mjs';
+import {INBOX_PROVIDERS} from './agent-selection.mjs';
 import {deliveryState} from './delivery-review.mjs';
 import { conversationDestination, currentDeliveryTarget, messageReference } from './agent-message.mjs';
 import { implicitRoomWake } from "./room-subscriptions.mjs";
@@ -18,13 +19,14 @@ export function messageDelivery(message) {
     workExecution:'not-attested',
     nativeAnswerConfirmed: targets.some(target => ['native-agent-replied', 'native-participant-contributed'].includes(target.status)) };
 }
-export function readGrokInbox(engine, binding, options = {}) {
+export { readNativeInbox as readGrokInbox }; // Existing managed Grok clients keep their endpoint.
+export function readNativeInbox(engine, binding, options = {}) {
   const { limit = 10, discussionId } = options;
   const caller = engine.discussions.participant(binding);
-  if (caller.provider !== 'grok' || !Number.isInteger(limit) || limit < 1 || limit > 25 ||
+  if (!INBOX_PROVIDERS.includes(caller.provider) || !Number.isInteger(limit) || limit < 1 || limit > 25 ||
       Object.keys(options).some(key => !['limit', 'discussionId'].includes(key)) ||
       discussionId !== undefined && (typeof discussionId !== 'string' || discussionId.length > 100))
-    throw new Error('Grok source and inbox limit of 1–25 required');
+    throw new Error('An inbox-capable participant and limit of 1–25 are required');
   const items = [];
   for (const room of engine.store.data.discussions) {
     if (discussionId && room.id !== discussionId || !room.members.some(member => member.sessionId === caller.id)) continue;
@@ -156,7 +158,7 @@ export async function routeConversation(engine, { codexAgents, channels }, group
       }
       const source = engine.session(target.sessionId);
       const destination = target.destination ??= conversationDestination(group, message);
-      if (!source.fixture && source.provider === 'grok') {
+      if (!source.fixture && INBOX_PROVIDERS.includes(source.provider)) {
         target.status = 'available-in-native-inbox';
         target.deliveryMode = 'pull';
         target.undispatched = true;

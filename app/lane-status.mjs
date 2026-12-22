@@ -1,12 +1,12 @@
 import {createHash} from 'node:crypto';
-import {activityMillis} from './agent-selection.mjs';
+import {activityMillis, PARTICIPANT_PROVIDERS} from './agent-selection.mjs';
 // Derived solely from current permissions, owning work/decision records and
 // timestamped native metadata. No chat parsing, model calls or lane registry.
 export function laneView(b,binding,options={}) {
  if(Object.keys(options).some(k=>!['limit','query','provider','host','cursor'].includes(k)))throw Error('Unknown lane query field');
  const invalid=(message,code='lane_query_invalid')=>Object.assign(new Error(message),{code});
  const {limit=100,query='',provider='all',host='all',cursor}=options;
- if(!Number.isInteger(limit)||limit<1||limit>200||typeof query!=='string'||query.length>200||!['all','codex','claude','grok'].includes(provider)||typeof host!=='string'||host.length>100)throw invalid('Invalid lane query');
+ if(!Number.isInteger(limit)||limit<1||limit>200||typeof query!=='string'||query.length>200||!['all',...PARTICIPANT_PROVIDERS].includes(provider)||typeof host!=='string'||host.length>100)throw invalid('Invalid lane query');
  const terms=query.toLowerCase().trim().split(/\s+/).filter(Boolean);
  const work=b.view(binding,{limit:200}),decisions=b.decisions(binding,{limit:200}),artifacts=b.artifacts(binding,{limit:200}),now=b.engine.clock(),profile=b.engine.workspace.index.profile;
  const holders=new Map(Object.values(b.receipts).filter(r=>r.result.holderSource).map(r=>[r.result.holder,r.result.holderSource]));

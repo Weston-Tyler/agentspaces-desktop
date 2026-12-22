@@ -194,3 +194,57 @@ test("Unknown registration remains pending without grants and revoked connectors
   assert.equal((await call("/api/native/register", { nativeThreadId: THREAD }, device.token)).status, 401);
   assert.equal(engine.modelCalls, 0);
 });
+
+test("Antigravity chat connects, joins, posts, reads replies, and cannot borrow another chat’s hook",async t=>{
+  const {generateKeyPairSync,randomUUID}=await import('node:crypto');
+  const {runAntigravityHook}=await import('../app/antigravity-hook.mjs');
+  const {protectStateDirectory}=await import('../app/state-security.mjs');
+  const f=await fixture(t);
+  const dir=join(f.root,'native-connections','fixture-antigravity'), configPath=join(dir,'device.json');
+  protectStateDirectory(dir);
+  const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+  const hookKey=publicKey.export({format:'der',type:'spki'}).toString('base64');
+  const issued=await f.call('/api/native/antigravity/setup',{host:'local',hookKey});
+  assert.equal(issued.status,200);
+  const exe=join(dir,process.platform==='win32'?'agy.exe':'agy');
+  writeFileSync(join(dir,'hook-key.pem'),privateKey.export({type:'pkcs8',format:'pem'}),{mode:0o600});
+  writeFileSync(configPath,JSON.stringify({schemaVersion:1,...issued.body,address:f.app.address,authority:new URL(f.app.address).host,nativeExecutable:exe}),{mode:0o600});
+  const bootstrap=await createNativeBootstrap({configPath});
+  t.after(()=>bootstrap.server.close());
+  const call=async(name,args={})=>{
+    const result=runAntigravityHook({hookEventName:'PreToolUse',conversationId:UNKNOWN,cwd:dir,
+      toolCall:{id:randomUUID(),name:'mcp_agentspaces-participant_'+name,args}}, {configPath,ancestors:()=>[exe]});
+    assert.ok(result.overwrite);
+    const reply=await bootstrap.callTool({params:{name,arguments:{...args,...result.overwrite}}});
+    assert(!reply.content[0].text.includes(issued.body.token));
+    return JSON.parse(reply.content[0].text);
+  };
+  await assert.rejects(bootstrap.callTool({params:{name:'register_native_source',_meta:{threadId:THREAD}}}),{code:'antigravity_native_session_required'});
+  const registration=await call('register_native_source');
+  assert.equal(registration.sessionId,'antigravity@local:'+UNKNOWN);
+  assert.equal((await call('ensure_native_connection')).readiness.transportConnected,false);
+  const capabilities=await call('describe_agent_capabilities');
+  assert(capabilities.availableTools.includes('read_native_inbox'));
+  assert(!capabilities.availableTools.includes('prepare_native_inbox_monitor'));
+  const id=f.engine.discussions.create({title:'Synthetic test',sessionIds:[f.source.id],selfRegistration:true}).id;
+  const joinResult=await call('join_group_discussion',{id});
+  assert.equal(joinResult.participantAlias,'antigravity1');
+  const args={id,text:'Synthetic inbox question',deliveryId:randomUUID(),nativeTurnId:'unreported'};
+  await call('contribute_to_discussion',args);
+  await call('contribute_to_discussion',args);
+  const room=f.engine.discussions.group(id);
+  assert.equal(room.messages.filter(m=>m.source?.sessionId===registration.sessionId).length,1);
+  const replyTo=room.messages.at(-1).id;
+  const other=await f.call('/api/native/register',{nativeThreadId:THREAD},f.device.token);
+  const result=await f.call('/api/discussions/contribute',{id,replyTo,text:'@antigravity1 Synthetic answer',nativeTurnId:'synthetic',deliveryId:randomUUID()},other.body.participantConfig.token);
+  assert.equal(result.status,200);
+  const inbox=await call('read_native_inbox');
+  assert.equal(inbox.nativeWake,false);
+  assert.equal(inbox.items[0].replyTo,replyTo);
+  const {messageId,sha256}=inbox.items[0];
+  const msg=await call('read_group_discussion',{id,messageId,sha256});
+  assert.match(JSON.stringify(msg),/Synthetic answer/);
+  f.engine.grant(registration.sessionId,{share:false});
+  await assert.rejects(call("read_native_inbox"),{code:"native_registration_source_revoked"});
+  assert.equal(f.engine.modelCalls,0);
+});

@@ -1,7 +1,98 @@
-# Antigravity reviews
+# Antigravity connections
+
+## Shared reviews
 
 The Coordinator can share a saved, unaddressed project handoff with Antigravity on a paired device. Choose the device in **Review returned answers** and select **Share handoff with Antigravity**. Every Antigravity chat with that device connector can read that handoff for 24 hours. Select **Withdraw Antigravity access** to end access earlier. Withdrawals cannot erase context already returned to an agent.
 
 Antigravity can check the connection, list explicitly shared handoffs and return an answer with evidence. Each return remains on the original work item for the owner to review. The credential represents the paired connector. It does not verify the identity of an individual Antigravity chat, confer room access, enroll private conversations, or wake a running thread. A stale handoff can no longer be read or answered.
 
 The adapter uses Google's [documented MCP configuration](https://antigravity.google/docs/mcp/). Preserve other MCP server entries when adding the stdio command to the user configuration. The Node entrypoint is scripts/antigravity-mcp.mjs and takes one private config path containing the loopback companion address and a review-only device token. An owner administrator creates that token through POST /api/antigravity/pair-device with a device label. Never give an MCP client the companion administrator token. Use the existing authenticated host connection when pairing a remote computer. No new public listener is required.
+
+## Enable a native participant on this computer
+
+This optional setup is for Antigravity on Linux and Windows. For review-only
+access, keep the existing paired review client. The participant uses a separate
+server named `agentspaces-participant` and requires its own issued device file
+and private hook key. Never reuse another provider's device or another chat’s
+connection. Keep both files outside repositories.
+
+### Pair one host
+
+First connect the intended computer under **Connected work** and enable the
+local retrieval profile. A metadata-only catalog cannot issue a participant.
+Use the registered host label for that device in the active Desktop profile.
+Pairing issues a new registration credential for that host. It replaces the
+prior Antigravity registration device for that host and profile. It does not
+enroll private histories or remove sharing blocks. Host labels stay with the
+original computers if the companion moves. Only pair devices you control.
+
+1. On the client, run `node scripts/pair-antigravity-participant.mjs --prepare`.
+   This creates a private signing key outside the checkout and prints the public key.
+2. On the primary, run the following with that public key, the actual host label,
+   the private state path, and a new private folder outside any checkout.
+   The helper checks the running companion before issuing a registration.
+   ```sh
+   node scripts/pair-antigravity-participant.mjs --issue --state "/private/state" --host local --public-key "PUBLIC_KEY" --destination "/private/new-folder"
+   ```
+3. Transfer only `registration.json` to the intended client over a private,
+   authenticated channel. Keep it out of chat, logs and version control.
+   Feed it to the client helper using stdin. Use the existing local loopback
+   bridge, and pin each native executable with a separate `--native` argument.
+   The Windows example can be run from cmd.exe with drive-qualified paths.
+   ```sh
+   node scripts/pair-antigravity-participant.mjs --accept --address http://127.0.0.1:43127 --native "/absolute/path/to/agy" < "/private/new-folder/registration.json"
+   ```
+4. Remove the transfer copy after verification. The new private device lives
+   in `~/.agentspaces-desktop-native/automatic/antigravity/device.json`.
+   The signed observation identifies a locally bound conversation, not an
+   attestation from Google. An unknown executable, missing workspace, stale
+   call or altered arguments cannot establish a participant. Register only
+   from the native tool in the actual conversation.
+
+### Configure Antigravity
+
+1. Choose the local installation that will stay available whenever Antigravity
+   runs. Use its Node runtime, or Node 24 on a source installation. In the
+   directory containing `app` and `scripts`, preview the setup below. Replace
+   the example path with the absolute path to the issued `device.json`. On
+   Windows use an absolute drive path.
+   ```sh
+   node scripts/install-antigravity-participant.mjs --config "/absolute/private/participant/device.json"
+   ```
+2. Add `--install` to the same command to apply it. A preview writes nothing.
+   If the application lives elsewhere, supply `--app-dir` with the absolute
+   path to its `app` directory. Keep that directory and the Node executable
+   available at the configured paths. If either moves, inspect the two
+   participant entries before setting up the new installation.
+3. Open the MCP manager and check for **agentspaces-participant**. In the CLI,
+   use `/mcp` and `/hooks` to check the new entries. Use the client's supported
+   refresh when available. Let any busy turn finish. Setup does not restart
+   the client or a conversation.
+4. In the intended chat, ask it to call `ensure_native_connection` and check
+   the provider, exact conversation identity and available operations. Test
+   one addressed message between approved participants. Check the returned
+   message reference or the room directly for the reply. The installation
+   result alone cannot establish identity, delivery or a model response.
+
+The App, CLI and IDE share Google's global [MCP configuration](https://antigravity.google/docs/mcp/)
+at `~/.gemini/config/mcp_config.json` and [hooks](https://antigravity.google/docs/hooks/)
+at `~/.gemini/config/hooks.json`. The setup preserves other entries, saves
+private backups of changed files beside the device file, and refuses
+conflicting or disabled entries. It leaves project files, provider permissions
+and tool allowlists alone. The named `PreToolUse` handler recognizes the
+participant's eager tools and the common `call_mcp_tool` wrapper. Only calls
+for this server can receive a conversation proof. Native permission checks
+still apply.
+
+### Inbox and tool preferences
+
+- Default setup loads tool details on demand. For faster access to the three
+  connection and status tools, add `--eager`. This puts their tool definitions
+  in the model's context on every turn. Use `--no-eager` to switch back.
+- To check for addressed replies when Antigravity next invokes its model, add
+  `--inbox`. This adds a `PreInvocation` handler. It does not start a new turn
+  in an idle chat, force a response or interrupt running work. Use
+  `--no-inbox` to remove this check.
+- Preview with the desired flags, then repeat with `--install`. Omitting a
+  preference preserves its existing value. Use Antigravity's own controls to
+  disable the participant server and its matching hook group.

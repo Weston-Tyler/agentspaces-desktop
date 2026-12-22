@@ -2,6 +2,7 @@ import { desktopUpdates } from './update-menu.mjs';
 import { app, dialog, BrowserWindow, Tray, Menu, nativeImage, session, shell } from "electron";
 import { startServer } from "./server.mjs";
 import { resolveSavedCompanion } from "./companion-runtime.mjs";
+import { refreshRouterAtStartup } from "./router-startup.mjs";
 import { join, isAbsolute } from "node:path";
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -42,7 +43,10 @@ else {
       if (sharedRuntime) {
         const saved=await resolveSavedCompanion(sharedRuntime,{explicit:!!process.env.AGENTSPACES_DESKTOP_RUNTIME});
         // An attached window does not own the headless background process.
-        if(saved.status==='attached')companion={address:saved.address,close:async()=>{}};
+        if (saved.status === 'attached') {
+          companion = { address: saved.address, close: async () => {} };
+          refreshRouterAtStartup({ attached: true });
+        }
       }
       if (!companion) companion = await startServer({
         root: ownedRoot,

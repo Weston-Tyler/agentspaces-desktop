@@ -18,6 +18,22 @@ function fixture() {
   };
 }
 const sample = (id,running=false)=>({id,installed:true,running});
+test('only a permitted participant can make a detected Antigravity app show a native connection',async t=>{
+ const engine=fixture(),session=engine.catalog[0];
+ const api=inventory(t,{engine,observe:async()=>result(sample('antigravity'))});
+ const read=()=>api.snapshot().providers.find(row=>row.id==='antigravity');
+ await api.refresh();
+ assert.equal(read().connection,'unconfigured');
+ engine.workspace.index.profile.providers.push('antigravity');
+ session.provider='antigravity';
+ assert.equal(read().sessions,0);
+ engine.store.data.nativeSourceBindings.visible.identity.provider='antigravity';
+ assert.equal(read().connection,'native');
+ assert.equal(read().sessions,1);
+ assert.match(read().description,/inbox/i);
+ engine.permissions=()=>({share:false});
+ assert.equal(read().connection,'unconfigured');
+});
 const result = (...providers)=>({platform:'linux',providers});
 function inventory(t,opts) {
  const api=createProviderInventory({engine:fixture(),background:false,inventoryHosts:()=>null,...opts});
