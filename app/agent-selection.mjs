@@ -5,7 +5,11 @@ const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const MAX_LOOKUPS = 200;
 const DAY_MS = 86400000;
 const fail = code => Object.assign(new Error(code), { code });
-const canonical = source => source && !source.fixture && ["codex", "claude", "grok"].includes(source.provider)
+// These providers register through their own connector. They expose a scoped
+// inbox, never a participant history reader or an automatic Codex/Claude setup.
+export const INBOX_PROVIDERS = Object.freeze(["grok", "antigravity"]);
+export const PARTICIPANT_PROVIDERS = Object.freeze(["codex", "claude", ...INBOX_PROVIDERS]);
+export const canonicalParticipant = source => source && !source.fixture && PARTICIPANT_PROVIDERS.includes(source.provider)
   && ["local", REMOTE_HOST].includes(source.host) && UUID.test(source.nativeThreadId ?? "")
   && source.id === source.provider + "@" + source.host + ":" + source.nativeThreadId;
 
@@ -72,7 +76,7 @@ function matchesFilters(source, request, now, omitted) {
  */
 export function selectAgents(engine, binding, input = {}) {
   const request = validate(input), caller = engine.discussions.participant(binding);
-  if (!canonical(caller)) throw fail("eligible_native_participant_required");
+  if (!canonicalParticipant(caller)) throw fail("eligible_native_participant_required");
   return selectSources(engine, request, caller, caller.id);
 }
 
@@ -110,7 +114,7 @@ function selectSources(engine, request, boundary, callerId = null) {
     queryMismatch: 0, lookupLimit: 0, resultLimit: 0 };
   const distinct = new Map();
   for (const source of engine.catalog) {
-    if (!canonical(source)) { omitted.nonNative++; continue; }
+    if (!canonicalParticipant(source)) { omitted.nonNative++; continue; }
     if (source.id === callerId) { omitted.caller++; continue; }
     if (!sameBoundary(source, boundary)) {
       omitted.outsideBoundary++; continue;
@@ -142,7 +146,7 @@ function selectSources(engine, request, boundary, callerId = null) {
     let current;
     try {
       current = engine.session(source.id);
-      if (!canonical(current) || current.id !== source.id || current.nativeThreadId !== source.nativeThreadId
+      if (!canonicalParticipant(current) || current.id !== source.id || current.nativeThreadId !== source.nativeThreadId
         || !sameBoundary(current, boundary)) throw fail("source_identity_changed");
       const grant = engine.permissions(current);
       if (!grant.enrolled || !grant.share || !grant.retrieve) throw fail("current_source_grants_required");

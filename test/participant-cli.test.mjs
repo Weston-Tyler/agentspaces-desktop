@@ -97,6 +97,17 @@ test('Participant CLI exposes capabilities, source-bound invitations and empty n
   await assert.rejects(runParticipantCli(args('new-thread'), { input: JSON.stringify({ ...body, approvalPolicy: 'never' }) }), /bounded_native_thread_creation_required/);
   assert.equal(requests.length, 3);
 });
+test('Participant CLI accepts an issued Antigravity connector and explicit target provider', async t => {
+  const { args, requests, path, config } = await setup(t);
+  const body = {provider:"antigravity", nativeThreadId:GROUP, nativeTurnId:"unreported",
+    deliveryId:"fixture-send-antigravity", text:"Please review."};
+  await runParticipantCli(args("message"), {input:JSON.stringify(body)});
+  assert.deepEqual(requests[0].body, body);
+  await writeFile(path, JSON.stringify({...config,provider:"antigravity",sessionId:"antigravity@remote:"+SOURCE}));
+  await runParticipantCli(args("lanes","--provider","antigravity"));
+  assert.equal(requests[1].body.provider, "antigravity");
+});
+
 test('Participant CLI sends exact peer messages and bounded topic/date broadcasts', async t => {
   const { args, requests } = await setup(t);
   const common = { text: 'Please share your findings.', nativeTurnId: 'synthetic-turn', deliveryId: 'cli-message-0001' };

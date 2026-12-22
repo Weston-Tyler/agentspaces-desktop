@@ -42,6 +42,7 @@ import { parseAgentSelectors } from './agent-selection.mjs';
 import { protectStateDirectory } from "./state-security.mjs";
 import { loadWorkspaceFixture } from "./workspace-fixture.mjs";
 import { installHostRouter } from "./router-install.mjs";
+import { refreshRouterAtStartup } from "./router-startup.mjs";
 import { detectAnswerProviders, activeNativeProcessCount } from "./answer-provider.mjs";
 import { WebSocketServer } from "ws";
 import { NativeTerminals } from "./native-terminal.mjs";
@@ -607,6 +608,11 @@ export async function startServer({
         case '/api/native/registration/device':
           result = sourceBindings.issueDevice({ host: data.host, provider: data.provider });
           break;
+        case '/api/native/antigravity/setup':
+          if (!isAdmin || Object.keys(data).some(key=>!['host','hookKey'].includes(key)))
+            throw new Error('Owner pairing required');
+          result = sourceBindings.issueAntigravityDevice(data);
+          break;
         case '/api/native/grok/setup': {
           if (!isAdmin) throw new Error('Local administration required');
           if (!data || Object.keys(data).some(key => !['nativeExecutable','nativeVersion','configPath','recoverMcpPid'].includes(key)) ||
@@ -685,6 +691,8 @@ export async function startServer({
             headlessJobs: headlessJobs.capabilities(),
             availableTools: ['search_historical_findings','read_historical_finding','read_provider_status','report_native_availability','preview_provider_handoff','request_provider_handoff','ensure_native_connection','request_headless_job','list_headless_jobs','read_coordination_digest','list_room_subscriptions','change_room_subscription','list_work_continuations','list_agent_lanes','list_shared_artifacts','read_shared_artifact','publish_shared_artifact','read_fabric_observations','verify_owner_approval','list_decisions','change_decision','list_machine_queue','change_machine_request','list_work_items','change_work_item','register_native_source','discover_permitted_work','retrieve_permitted_finding','discover_group_discussions','discover_joinable_discussions','join_group_discussion','create_group_discussion','invite_group_participant','read_group_discussion','contribute_to_discussion','create_native_thread','search_workspace_context','read_workspace_artifact','compare_worktrees','describe_agent_capabilities','message_agent_thread','message_agents'],
             workAuthority: 'AgentSpaces work/claim/lease/result contracts', idleModelPolling: false };
+          result.availableTools.push('read_workstream_brief');
+          if (caller.provider === 'antigravity') result.availableTools.push('read_native_inbox');
           if (caller.provider === 'grok') result.availableTools.push('read_native_inbox','prepare_native_inbox_monitor');
           break;
         }
@@ -1054,6 +1062,9 @@ export async function startServer({
     JSON.stringify({ address, admin, instance, pid: process.pid }),
     { mode: 0o600 },
   );
+  refreshRouterAtStartup({
+    liveDiscovery, port, provided: !!provided, allowDemo, fixture: desktopStartup?.fixtureCacheIgnored,
+  });
   const updateResumeTimer = setInterval(() => {
     if (!engine.dispatchAllowed()) return;
     for (const sessionId of channels.connections.keys()) void channels.flush(sessionId).catch(() => {});

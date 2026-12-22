@@ -39,6 +39,7 @@ function detail(registration,s,wake){
   if(registration==='connector-only')return 'An earlier connector was issued. Use AgentSpaces in this exact chat to verify its current registration.';
   if(s.provider==='claude')return 'The device is configured. This chat can register at its next native session or prompt hook.';
   if(s.provider==='grok')return 'The device is configured. This chat can register through its own Grok connection.';
+  if(s.provider==='antigravity')return 'Use the participant connector in this Antigravity chat. A paired review client alone cannot register it.';
   return 'The device is configured. The first AgentSpaces tool call from this Codex chat supplies its thread identity.';
 }
 export function connectionOverview(engine,{query='',filter='all',offset=0}={}){

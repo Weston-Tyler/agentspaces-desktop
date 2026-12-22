@@ -19,7 +19,7 @@ module.exports = async context => {
   if (manifest.platform !== context.electronPlatformName || manifest.architecture !== process.arch)
     throw new Error("Bundled worker runtime does not match the package target");
   if (!manifest.sourceFiles?.["scripts/machine-run.py"]) throw new Error("Application source manifest must include the machine runner");
-  for (const name of ["scripts/business-agent.mjs", "scripts/pair-review-client.mjs", "scripts/antigravity-mcp.mjs"])
+  for (const name of ["scripts/business-agent.mjs", "scripts/pair-review-client.mjs", "scripts/antigravity-mcp.mjs", "scripts/install-antigravity-participant.mjs", "scripts/pair-antigravity-participant.mjs", "scripts/install-router.mjs"])
     if (!manifest.sourceFiles?.[name]) throw new Error("Application source manifest must include review client script " + name);
   if (!manifest.sourceFiles?.["app/desktop.mjs"] || createHash("sha256").update(JSON.stringify(manifest.sourceFiles)).digest("hex") !== manifest.sourceSHA256) throw new Error("Application source manifest is absent or inconsistent");
   if (createHash("sha256").update(readFileSync(binary)).digest("hex") !== manifest.nodeSHA256) throw new Error("Bundled Node runtime hash differs from the preparation manifest");

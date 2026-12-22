@@ -20,7 +20,9 @@ function fixture(t, { runnerInManifest = true, omitted } = {}) {
   writeFileSync(join(runtime, binaryName), 'synthetic runtime');
   writeFileSync(join(runtime, 'NODE-LICENSE.txt'), 'Synthetic license');
   const sources = { 'app/desktop.mjs': 'synthetic desktop', 'ui/index.html': 'synthetic UI', 'assets/agentspaces.png': 'synthetic image', LICENSE: 'synthetic license', NOTICE: 'synthetic notice', 'scripts/machine-run.py': 'synthetic machine runner',
-    'scripts/business-agent.mjs': 'synthetic partner connector', 'scripts/pair-review-client.mjs': 'synthetic owner pairing', 'scripts/antigravity-mcp.mjs': 'synthetic adapter' };
+    'scripts/business-agent.mjs': 'synthetic partner connector', 'scripts/pair-review-client.mjs': 'synthetic owner pairing', 'scripts/antigravity-mcp.mjs': 'synthetic adapter',
+    'scripts/install-router.mjs': 'synthetic router setup', 'scripts/install-antigravity-participant.mjs': 'synthetic participant setup',
+    'scripts/pair-antigravity-participant.mjs': 'synthetic participant pairing' };
   const sourceFiles = {};
   for (const [path, content] of Object.entries(sources)) {
     const file = join(app, path); mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, content);
@@ -98,10 +100,10 @@ test('preparation refuses leftover state before copying or following any runtime
   assert.equal(readFileSync(forbidden, 'utf8'), 'SYNTHETIC CONTENT MUST BE PRESERVED');
 });
 
-test('both reviewed client scripts are shipped, covered by the manifest and verified before launch', async t => {
+test('review client and participant setup scripts are shipped, covered by the manifest and verified before launch', async t => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   const preparation = readFileSync(new URL('../scripts/prepare-package.mjs', import.meta.url), 'utf8');
-  for (const name of ['scripts/business-agent.mjs','scripts/pair-review-client.mjs','scripts/antigravity-mcp.mjs']) {
+  for (const name of ['scripts/business-agent.mjs','scripts/pair-review-client.mjs','scripts/antigravity-mcp.mjs','scripts/install-router.mjs','scripts/install-antigravity-participant.mjs','scripts/pair-antigravity-participant.mjs']) {
     assert.ok(pkg.build.files.includes(name), name);
     assert.ok(preparation.includes(JSON.stringify(name)), name);
     const missing = fixture(t, { omitted:name });

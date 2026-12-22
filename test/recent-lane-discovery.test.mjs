@@ -4,6 +4,25 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {WorkspaceMap} from '../app/workspace-map.mjs';
+import {COMPANION_SOURCE_HOST} from '../app/remote-host.mjs';
+
+test('explicit participant setup survives a concurrent scan without enabling history discovery',async t=>{
+ const root=mkdtempSync(join(tmpdir(),'as-inbox-catalog-'));
+ t.after(()=>rmSync(root,{recursive:true,force:true}));
+ const host=COMPANION_SOURCE_HOST;
+ const profile={id:'scope',account:'owner',hosts:[host],providers:['codex'],active:true,policy:'local-retrieval',indexFiles:false,exclusions:{},roots:{}};
+ const engine={store:{root,data:{projects:{},grants:{}},audit(){}},catalog:[],cache:new Map(),tools:[],
+   nativeFactory:()=>assert.fail('inbox providers do not expose transcript adapters')};
+ const map=new WorkspaceMap(engine);map.index={schema:1,profile,nodes:[],edges:[],sessions:[]};
+ engine.probe=async()=>{profile.providers.push('antigravity');};
+ await map.scan(profile,{catalogOnly:true});
+ assert.deepEqual(map.index.profile.providers,['codex','antigravity']);
+ engine.tools=[{host,provider:'antigravity',adapterCompatible:true}];
+ await map.scan(map.index.profile,{recentOnly:true,catalogOnly:true});
+ assert.equal(map.index.errors.some(row=>row.provider==='antigravity'),false);
+ await map.scan({...map.index.profile,providers:['codex']},{recentOnly:true,catalogOnly:true});
+ assert.deepEqual(map.index.profile.providers,['codex']);
+});
 test('recent refresh observes one native metadata page without probing, models, file scans, scope changes or losing older rows',async()=>{
  const root=mkdtempSync(join(tmpdir(),'as-recent-lanes-'));let reads=0;
  try{

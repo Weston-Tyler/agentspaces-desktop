@@ -56,6 +56,34 @@ from versions without this interface require equivalent manual readiness checks.
 Host shutdowns, native app restarts and embedded process migration are outside
 this guarantee. The companion never promises a zero-disconnect update.
 
+### Keeping the agent guide current
+
+After an upgrade, the first normal start of the headless companion or Desktop
+checks the managed guide in that OS account. A Desktop window attached to a
+separate service uses its own installed guide on the client computer. Each
+computer therefore picks up guidance from its own build, without a remote
+write, an agent wake or a conversation restart. An open chat can read
+`~/.agentspaces-desktop/ROUTER.md` again to use the new instructions.
+
+Automatic refresh requires an existing managed guide and its installation
+record. It leaves custom edits and global Codex and Claude instructions alone.
+For first setup, or to review a skipped update on the companion host, use
+**Settings → Agent router instructions → Preview router**. Keep any local
+edits before resolving a conflict. A guide update never enables a provider,
+installs an MCP connection or changes sharing permissions.
+
+Tests, private-state preflights, isolated pilots with background discovery
+disabled, and separate Desktop profiles using `AGENTSPACES_DESKTOP_STATE`
+skip automatic guide updates.
+
+Run `node scripts/install-router.mjs local check` for a read-only status,
+or `node scripts/install-router.mjs local refresh` to refresh the existing
+guide without writing global pointers. Desktop checks its installed copy
+when it starts, without a network request. Installing a later release is
+separate from this check. When changing the template, increment
+`GUIDE_REVISION` and update the matching digest test so older builds leave
+newer guides alone.
+
 ### Native helper updates and bridge recovery
 
 Native helper installation uses stable managed entry points and a private verified

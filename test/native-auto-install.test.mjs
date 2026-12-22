@@ -6,6 +6,15 @@ import { tmpdir } from "node:os";
 import { installOnCurrentHost, NativeAutoInstaller } from "../app/native-auto-install.mjs";
 import { dependencyVersions } from "../app/dependency-versions.mjs";
 const TOKEN = "a".repeat(64);
+test("automatic startup setup leaves inbox-only clients to their explicit device registration", async () => {
+  const providers = ["grok", "antigravity"];
+  const engine = {store:{data:{}},probe:async()=>{},tools:providers.map(provider=>({host:"local",provider,installed:true}))};
+  const installer = new NativeAutoInstaller(engine,{sourceBindings:{profile:()=>({hosts:["local"],providers})}});
+  const attempted = [];
+  installer.install = async request => { attempted.push(request); return {}; };
+  assert.deepEqual((await installer.setup()).results, []);
+  assert.deepEqual(attempted, []);
+});
 function fixture(provider = "claude") {
   const home = mkdtempSync(join(realpathSync(tmpdir()), "as-auto-install-")), nativePath = join(home, provider === "claude" ? ".claude.json" : ".codex/config.toml"), calls = [];
   const binary = join(home, "native", provider === "claude" ? "versions/2.1.283" : "codex.exe");

@@ -291,3 +291,42 @@ test('an exclusion added during metadata resolution refuses a folder hint before
   await assert.rejects(pending,{code:'native_registration_source_excluded'});
   assert.equal(f.engine.catalog.length,0);assert.equal(Object.keys(f.engine.store.data.connectors).length,0);
 });
+
+test("Antigravity opt-in binds one signed hook call to one chat and checks revocation",async t=>{
+  const {generateKeyPairSync,sign,randomBytes}=await import('node:crypto');
+  const f=fixture(t);
+  const {privateKey,publicKey}=generateKeyPairSync('ed25519');
+  const hookKey=publicKey.export({format:'der',type:'spki'}).toString("base64");
+  const device=f.service.issueAntigravityDevice({host:"remote",hookKey});
+  assert.throws(()=>f.service.issueDevice({host:'remote',provider:'antigravity'}));
+  assert.throws(()=>f.service.issueAntigravityDevice({host:'remote',hookKey:'other'}));
+  function request(issuedAt=Date.now()){
+    const nonce=randomBytes(32).toString("hex"),workingCwd="/fixture/project";
+    const signature=sign(null,Buffer.from(JSON.stringify(['antigravity-hook','remote',thread,workingCwd,issuedAt,nonce])),privateKey).toString('base64');
+    return {nativeThreadId:thread,workingCwd,sourceProof:{kind:'antigravity-hook',issuedAt,nonce,signature}};
+  }
+  const invalid={code:'antigravity_native_session_required'};
+  for (const input of [{nativeThreadId:thread},{...request(),nativeThreadId:nativeSessionId},
+    {...request(),workingCwd:'/other'},request(Date.now()-120000),request(Date.now()+120000)])
+    await assert.rejects(f.service.register(device.token,input),invalid);
+  assert(!f.engine.catalog.some(s=>s.provider==="antigravity"));
+  await assert.rejects(f.service.register(device.token,{...request(),existingOnly:true}),invalid);
+  const input=request(),first=await f.service.register(device.token,input);
+  const row=f.engine.session(first.sessionId);
+  assert(Number.isFinite(Date.parse(row.updatedAt)));
+  row.updatedAt='2001-01-01T00:00:00.000Z';
+  await f.service.register(device.token,{...request(),existingOnly:true});
+  assert.equal(row.updatedAt,'2001-01-01T00:00:00.000Z');
+  await f.service.register(device.token,request());
+  assert(Date.parse(row.updatedAt)>Date.parse('2001-01-01'));
+  assert.equal(first.sessionId,'antigravity@remote:'+thread);
+  assert.equal(first.provider,'antigravity');
+  await assert.rejects(f.service.register(device.token,input),invalid);
+  const reopened=new SourceBindings(f.engine,{root:f.root,address:"http://127.0.0.1:43127"});
+  await assert.rejects(reopened.register(device.token,input),invalid);
+  assert.equal((await f.service.register(device.token,request())).token,first.token);
+  f.engine.grant(first.sessionId,{share:false});
+  await assert.rejects(f.service.register(device.token,request()),{code:'native_registration_source_revoked'});
+  f.engine.workspace.index.profile.providers=['claude','codex'];
+  assert.throws(()=>f.service.device(device.token),{code:'native_registration_device_revoked'});
+});

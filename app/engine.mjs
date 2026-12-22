@@ -176,6 +176,8 @@ export class Engine {
       throw new Error("Explicit source content grant required");
     if (s.provider === 'grok')
       throw new Error('Grok Build conversation history is unavailable. Use its shared room messages or published artifacts.');
+    if (s.provider === 'antigravity')
+      throw new Error('Antigravity conversation history is unavailable. Use its shared room messages or published artifacts.');
     let value = this.cache.get(id);
     if (!value) {
       if (s.fixture) {

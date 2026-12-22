@@ -65,11 +65,15 @@
       "scripts/business-agent.mjs",
       "scripts/pair-review-client.mjs",
       "scripts/antigravity-mcp.mjs",
+      "scripts/install-antigravity-participant.mjs",
+      "scripts/pair-antigravity-participant.mjs",
+      "scripts/install-router.mjs",
       "docs/provider-inventory.md",
       "docs/partner-spaces.md",
       "docs/business-agent.md",
       "docs/delivery-policy.md",
       "docs/review-clients.md",
+      "docs/antigravity.md",
       "!node_modules/@anthropic-ai/claude-agent-sdk-*/**"
     ],
     "extraResources": [

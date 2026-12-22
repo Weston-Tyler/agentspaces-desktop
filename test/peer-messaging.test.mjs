@@ -7,6 +7,8 @@ import { Engine } from "../app/engine.mjs";
 import { Store } from "../app/store.mjs";
 import { PeerMessaging } from "../app/peer-messaging.mjs";
 import { readGrokInbox, routeConversation } from "../app/conversation-routing.mjs";
+import { selectAgents } from "../app/agent-selection.mjs";
+import { ensureNativeConnection } from "../app/native-readiness.mjs";
 
 const uuid = index => "00000000-0000-4000-8000-" + String(index).padStart(12, "0");
 function fixture(t) {
@@ -92,6 +94,62 @@ test('Grok posts as itself and can read scoped replies without starting a native
   assert.equal(exact.messages[0].text,'Fixture reply');
   f.engine.grant(f.sources[0].id,{share:false});
   assert.deepEqual(readGrokInbox(f.engine,binding).items,[]);
+});
+
+test("an Antigravity participant can exchange scoped messages with Codex without a push to Antigravity", async t => {
+  const f = fixture(t);
+  const profile = f.engine.workspace.index.profile;
+  profile.providers.push("antigravity");
+  const agents = [5, 7].map(index => f.source(index, {
+    provider: "antigravity", surface: "Antigravity", id: "antigravity@local:" + uuid(index),
+  }));
+  f.engine.workspace.restore(agents);
+  const [binding, other] = agents.map(agent => f.engine.connector(f.engine.issueConnector(agent.id).token));
+  const readiness = ensureNativeConnection(f.engine, {}, binding).readiness;
+  assert.equal(readiness.transportConnected, false);
+  assert.equal(readiness.transportKind, "pull");
+  assert.match(readiness.nextStep, /read_native_inbox/);
+  assert.doesNotMatch(readiness.nextStep, /Grok|inboxMonitor/);
+  const selected = selectAgents(f.engine, f.bindings[0], { sessionIds: [agents[0].id] });
+  assert.deepEqual(selected.matches.map(row => row.id), [agents[0].id]);
+  const { sessionId, ...request } = f.input;
+  const send = { ...request, nativeThreadId: agents[0].nativeThreadId, provider: "antigravity", destination: "main" };
+  const result = await f.service.send(send, f.bindings[0]);
+  const room = f.engine.discussions.group(result.discussionId);
+  const requests = [];
+  const adapters = {
+    codexAgents: { dispatch: request => { requests.push(request); return { status: "synthetic-codex" }; } },
+    channels: { isConnected: () => assert.fail("must not use a Claude channel") },
+  };
+  await routeConversation(f.engine, adapters, room, room.messages[0]);
+  assert.equal(room.messages[0].targets[0].status, "available-in-native-inbox");
+  assert.deepEqual(requests, []);
+  const inbox = readGrokInbox(f.engine, binding);
+  assert.equal(inbox.nativeWake, false);
+  assert.deepEqual(inbox.items.map(row => row.messageId), [result.messageId]);
+  assert.deepEqual(readGrokInbox(f.engine, other).items, []);
+  assert.throws(() => readGrokInbox(f.engine, other, {sessionId: agents[0].id}));
+  assert.throws(() => readGrokInbox(f.engine, f.bindings[0]));
+  f.engine.discussions.contribute({id:room.id, replyTo:result.messageId, text:"My reply", nativeTurnId:"unreported", deliveryId:"antigravity-reply", destination:"main"}, binding);
+  const reply = room.messages.at(-1);
+  assert.equal(reply.source.sessionId, agents[0].id);
+  await routeConversation(f.engine, adapters, room, reply);
+  await routeConversation(f.engine, adapters, room, reply);
+  assert.deepEqual(requests.map(row => row.sessionId), [f.sources[0].id]);
+  await assert.rejects(f.engine.finding(agents[0].id), /history is unavailable/);
+  f.engine.grant(agents[0].id, {share:false});
+  assert.throws(() => readGrokInbox(f.engine, binding));
+  assert.equal(selectAgents(f.engine, f.bindings[0], {sessionIds:[agents[0].id]}).matches.length, 0);
+  await assert.rejects(f.service.send(send, f.bindings[0]));
+});
+
+test("a missing Antigravity participant cannot be synthesized by native metadata lookup", async t => {
+  const f = fixture(t);
+  f.engine.workspace.index.profile.providers.push("antigravity");
+  const calls = resolveUnknown(f);
+  await assert.rejects(f.service.send({ ...f.input, sessionId:undefined, provider:"antigravity", nativeThreadId:uuid(10) },f.bindings[0]), {code:"peer_target_unavailable"});
+  assert.deepEqual(calls, []);
+  assert.equal(f.engine.store.data.discussions.length, 0);
 });
 
 test("the resulting message wakes only its peer through the existing route, once", async t => {

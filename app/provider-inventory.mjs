@@ -29,7 +29,7 @@ export const providerDefinitions=[
   app('chatgpt','ChatGPT','App',['ChatGPT'],['ChatGPT/ChatGPT.exe'],[],['ChatGPT']),
   app('codex-app','Codex Desktop','App',['Codex'],['Codex/Codex.exe'],[],['Codex']),
   app('claude-app','Claude Desktop','App',['Claude'],['AnthropicClaude/claude.exe','Claude/Claude.exe'],[],['Claude']),
-  app('antigravity','Antigravity','App',['Antigravity'],['Antigravity/Antigravity.exe'],['antigravity'],['Antigravity']),
+  {...app('antigravity','Antigravity','App',['Antigravity'],['Antigravity/Antigravity.exe'],['antigravity'],['Antigravity']),native:'antigravity'},
   app('antigravity-ide','Antigravity IDE','IDE',['Antigravity IDE'],['Antigravity IDE/Antigravity IDE.exe'],['antigravity-ide'],['Antigravity IDE']),
   app('cursor','Cursor','IDE',['Cursor'],['cursor/Cursor.exe'],['cursor'],['Cursor']),
   app('code','Visual Studio Code','IDE',['Visual Studio Code','Visual Studio Code - Insiders'],['Microsoft VS Code/Code.exe','Microsoft VS Code Insiders/Code - Insiders.exe'],['code','code-insiders'],['Code','Code - Insiders']),
@@ -235,7 +235,8 @@ export function createProviderInventory({engine,observe=observeHost,inventoryHos
           (spec.id==='antigravity'&&c?.legacyAntigravity&&Object.values(devices).some(d=>d.realm===realm&&(d.client??'antigravity')==='antigravity')));
         const native=!!spec.native&&sessions>0;
         const connection=stale?'unavailable':presenceOnly?'inventory-only':native?'native':handoff?'handoff':'unconfigured';
-        const description=stale?'Last seen on an unavailable computer.':presenceOnly?'App presence only. No chats, files or delivery access.':native?
+        const description=stale?'Last seen on an unavailable computer.':presenceOnly?'App presence only. No chats, files or delivery access.':native&&spec.native==='antigravity'?
+          'Registered chats can check their own inbox. No automatic wake.':native?
           'Registered threads. Each chat has its own access and wake checks.':handoff?
           'Share a saved handoff with a paired device. Chat wake is unavailable.':
           spec.native?'Open the native connector to register a permitted thread.':'Detected. You can export a handoff for this tool.';
