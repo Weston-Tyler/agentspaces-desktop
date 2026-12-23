@@ -8,6 +8,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertUnlinkedParents } from './native-connections.mjs';
+import { linuxHubInstallation } from './antigravity-hook.mjs';
 import { readDeviceConfig } from './native-session-hook.mjs';
 import { executesHere } from './remote-host.mjs';
 
@@ -43,6 +44,15 @@ export function antigravityBinaries(platform = process.platform) {
     inspectPin(join(home,'.gemini','bin',windows ? 'agy.exe' : 'agy')),
   ].filter(Boolean);
   const surfaces = pins.length ? ['cli'] : [];
+  if (platform==='linux') {
+    const hub=linuxHubInstallation();
+    if(hub){
+      const server=inspectPin(hub.path);
+      if(!server||server.dev!==hub.dev||server.ino!==hub.ino)throw Error(blocked);
+      pins.push(server);
+      surfaces.push('app');
+    }
+  }
   if (windows) {
     const base = join(local,'Programs','Antigravity');
     const app = inspectPin(join(base,'Antigravity.exe'));

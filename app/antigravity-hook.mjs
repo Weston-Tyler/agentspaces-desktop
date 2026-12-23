@@ -4,7 +4,8 @@
 import { execFileSync } from 'node:child_process';
 import { createHash, createHmac, createPrivateKey, randomBytes, sign } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, opendirSync, openSync,
-  readFileSync, readlinkSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+  readFileSync, readlinkSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -105,8 +106,13 @@ function nativeAncestors() {
     const dir='/proc/'+pid, status=readFileSync(dir+'/status','utf8');
     check(Number(/^Uid:\s+(\d+)/m.exec(status)?.[1])===process.getuid());
     const exe=readlinkSync(dir+'/exe');
+    if(!isLauncher(exe)){
+      const {dev,ino}=statSync(dir+'/exe',{bigint:true});
+      check(readlinkSync(dir+'/exe')===exe);
+      chain.push({path:exe,dev,ino});
+      break;
+    }
     chain.push(exe);
-    if(!isLauncher(exe)) break;
     pid=Number(/^PPid:\s+(\d+)/m.exec(status)?.[1]);
   }
   return chain;
@@ -115,13 +121,75 @@ function isLauncher(exe) {
   return win ? /^(?:cmd|powershell|pwsh)\.exe$/i.test(basename(exe)) :
     /^\/(?:usr\/)?bin\/(?:sh|dash|bash|zsh)$/.test(exe);
 }
+// The Linux Hub uses versioned paths. A previous pairing for this exact
+// installation is required before following the native launcher's selection.
+// Never search PATH, run a launcher or choose the newest file in a directory.
+function hubVersion(home,path) {
+  const folder=dirname(path);
+  const match=/^(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})\.(0|[1-9]\d{0,7})-(x64|arm64)$/.exec(basename(folder));
+  if(!match||match[4]!==process.arch||
+     path!==join(home,'.antigravity-hub-server','bin',match[0],'language_server'))return null;
+  return match.slice(1,4).map(Number);
+}
+function newer(version,prior){
+  const i=version.findIndex((v,i)=>v!==prior[i]);
+  return i>=0&&version[i]>prior[i];
+}
+function trustedHubFile(home,path){
+  const uid=BigInt(process.getuid());
+  const root=lstatSync(home,{bigint:true});
+  check(root.isDirectory()&&root.uid===uid&&!(root.mode&0o022n));
+  for(let dir=dirname(path);dir!==home;dir=dirname(dir)){
+    check(dirname(dir)!==dir&&dir.startsWith(home+'/'));
+    const s=lstatSync(dir,{bigint:true});
+    // Some desktop installers use a group-writable .gemini below a
+    // private home. Nobody else can traverse that home.
+    const privateParent=dir===join(home,'.gemini')&&!(root.mode&0o077n);
+    check(s.isDirectory()&&s.uid===uid&&!(s.mode&(privateParent?0o002n:0o022n)));
+  }
+  const s=lstatSync(path,{bigint:true});
+  check(s.isFile()&&s.nlink===1n&&s.uid===uid&&(s.mode&0o100n)&&!(s.mode&0o6022n));
+  return s;
+}
+export function linuxHubInstallation(){
+  if(process.platform!=='linux')return null;
+  try {
+    const home=homedir(), launcher=join(home,'.gemini','antigravity','bin','agentapi');
+    check(localAbsolute(home)&&realpathSync.native(home)===home);
+    const expected=trustedHubFile(home,launcher);
+    const fd=openSync(launcher,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+    let path;
+    try {
+      const s=fstatSync(fd,{bigint:true});
+      check(s.dev===expected.dev&&s.ino===expected.ino&&s.size<=8192n);
+      const bytes=readFileSync(fd,'utf8');
+      const match=/^#!\/bin\/sh\nexec "([^"\n\r]+)" agentapi "\$@"\n?$/.exec(bytes);
+      check(match&&bounded(match[1],4096));
+      path=match[1];
+    } finally {closeSync(fd);}
+    const version=hubVersion(home,path);
+    check(version);
+    const {dev,ino}=trustedHubFile(home,path);
+    return {path,dev,ino,version};
+  } catch {return null;}
+}
+function followsHubUpgrade(pins,image) {
+  if(process.platform!=='linux'||!record(image)||!hubVersion(homedir(),image.path))return false;
+  const approved=pins.map(pin=>hubVersion(homedir(),pin)).filter(Boolean);
+  if(!approved.length)return false;
+  const selected=linuxHubInstallation();
+  return selected?.path===image.path&&selected.dev===image.dev&&selected.ino===image.ino&&
+    approved.every(version=>newer(selected.version,version));
+}
+
 function qualified(device,chain) {
   const pins=[device.nativeExecutable,...(device.nativeExecutables??[])];
   check(pins.length<=17 && pins.every(p=>typeof p==='string' && localAbsolute(p)));
-  for(const exe of chain.slice(0,3)) {
+  for(const image of chain.slice(0,3)) {
+    const exe=typeof image==='string'?image:image.path;
     if(/^(?:agy|antigravity(?:[ -]ide)?|language_server(?:_(?:windows|linux)_(?:x64|arm|arm64))?)(?:\.exe)?$/i.test(basename(exe)) &&
       pins.some(path=>win ? path.toLowerCase()===exe.toLowerCase() : path===exe)) return true;
-    if(!isLauncher(exe)) break;
+    if(!isLauncher(exe)) return followsHubUpgrade(pins,image);
   }
   return false;
 }

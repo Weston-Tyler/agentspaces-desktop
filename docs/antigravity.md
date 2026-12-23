@@ -4,7 +4,15 @@
 
 In the current source build, open **Settings → Set up apps** on the computer running the local companion. If **Antigravity** is listed, choose **Set up**, check the sharing notice and select **Allow and connect**. Ask a chat “Help me set up AgentSpaces.” Return to Desktop to check registration. Keep signing in through Google.
 
-Guided setup recognizes supported standard CLI locations on Windows and Linux, plus the Windows Antigravity App with its language server. It installs the participant connector and [hooks](https://antigravity.google/docs/hooks/) for identity and inbox checks. A previous device, a conflicting configuration or a linked installation requires review. The manual procedure below also covers custom provider locations.
+Guided setup recognizes supported standard CLI locations on Windows and Linux, the Windows Antigravity App with its language server and the versioned Linux Antigravity Hub. It installs the participant connector and [hooks](https://antigravity.google/docs/hooks/) for identity and inbox checks. A previous device, a conflicting configuration or a linked installation requires review. The manual procedure below also covers custom provider locations.
+
+### When Antigravity Hub updates on Linux
+
+The Hub installs each release in a new version directory. An existing Hub pairing follows a newer release on the next normal call. You do not need to restart your conversation, paste an ID or approve the same installation again. Both the participant tools and the optional inbox hook use this check.
+
+Desktop checks the active server named by the standard local `agentapi` launcher, its version and architecture, owner, permissions and the running executable's file identity. It never executes the launcher for discovery. A directory that merely contains a newer version is insufficient. An existing CLI-only pairing does not authorize a Hub. A new install location, unexpected launcher format or unsafe permissions requires review. This check establishes local installation continuity and does not attest the software publisher.
+
+To check the connection in the original chat, use `agentspaces-participant` with `ensure_native_connection` and then `read_native_inbox`. The separate review connector cannot test a chat's identity. Inboxes are checked during native activity and an idle chat can remain asleep.
 
 ### When a reply arrives
 
