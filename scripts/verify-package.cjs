@@ -1,5 +1,5 @@
 const { assertRuntimeContents } = require("./package-contents.cjs");
-const { existsSync, readFileSync, readdirSync } = require("node:fs");
+const { existsSync, readFileSync, readdirSync, realpathSync, mkdtempSync, rmSync } = require("node:fs");
 const { join } = require("node:path");
 const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
@@ -18,6 +18,7 @@ module.exports = async context => {
   const manifest = JSON.parse(readFileSync(join(runtime, "build-manifest.json"), "utf8"));
   if (manifest.platform !== context.electronPlatformName || manifest.architecture !== process.arch)
     throw new Error("Bundled worker runtime does not match the package target");
+  if (!manifest.sourceFiles?.["ui/setup-guide.txt"]) throw new Error("Application source manifest must include the offline setup guide");
   if (!manifest.sourceFiles?.["scripts/machine-run.py"]) throw new Error("Application source manifest must include the machine runner");
   for (const name of ["scripts/business-agent.mjs", "scripts/pair-review-client.mjs", "scripts/antigravity-mcp.mjs", "scripts/install-antigravity-participant.mjs", "scripts/pair-antigravity-participant.mjs", "scripts/install-router.mjs"])
     if (!manifest.sourceFiles?.[name]) throw new Error("Application source manifest must include review client script " + name);
@@ -34,6 +35,42 @@ module.exports = async context => {
   for (const path of [".local", ".state", "sessions", "transcripts", "exports", "logs", ".env", "auth.json", "credentials.json"])
     if (existsSync(join(app, path))) throw new Error("Private state is present in packaged app contents");
   execFileSync(binary, ["--input-type=module", "-e", "await import('@agentspaces/client'); await import('node-pty'); await import('@modelcontextprotocol/sdk/server/mcp.js'); await import('@anthropic-ai/claude-agent-sdk');"], { cwd: app, stdio: "inherit", timeout: 20000 });
+  // An installed desktop has Node and its own dependencies, but may have
+  // neither npm nor a developer shell. Exercise the fresh connector with the
+  // actual worker and a simulated provider in a disposable, empty account.
+  const home = mkdtempSync(join(realpathSync(require("node:os").tmpdir()), "as-setup-proof-"));
+  try {
+    const env = { ...process.env, HOME: home, USERPROFILE: home };
+    for (const name of Object.keys(env)) if (/^(?:AGENTSPACES_|NODE_OPTIONS$|NODE_PATH$)/i.test(name)) delete env[name];
+    execFileSync(binary, ["--input-type=module", "-e", `
+      const home = process.argv[1];
+      import { join } from "node:path";
+      import { pathToFileURL } from "node:url";
+      import { execFileSync } from "node:child_process";
+      import { NativeAutoInstaller, installOnCurrentHost } from "./app/native-auto-install.mjs";
+      const fakeProvider = join(home, "synthetic-provider");
+      const installer = new NativeAutoInstaller({ store: { data: {}, save() {} } }, {
+        address: "http://127.0.0.1:1",
+        sourceBindings: { issueDevice: scope => ({...scope, token: "a".repeat(64)}), device() {} },
+        installLocal: options => installOnCurrentHost({
+          ...options, home, resolveExecutable: () => fakeProvider,
+          runCLI(binary, args, options) {
+            if (binary === fakeProvider && args[0] === "mcp") return null;
+            if (binary !== process.execPath || args[0] !== "--input-type=module")
+              throw new Error("Packaged setup attempted to use an external package manager");
+            return execFileSync(binary, args, options);
+          }
+        })
+      });
+      const installed = await installer.install({host:"local", provider:"codex"});
+      const { ManagedNativeRuntime } = await import(pathToFileURL(installed.bootstrapPath).href);
+      const helper = new ManagedNativeRuntime({configPath: installed.configPath});
+      if (!(await helper.listTools()).some(tool => tool.name === "ensure_native_connection"))
+        throw new Error("Packaged offline connector failed");
+      await helper.close();
+      console.log("Packaged connector starts offline without npm or a real provider.");
+    `, home], { cwd: app, env, stdio: "inherit", timeout: 30000 });
+  } finally { rmSync(home, { recursive: true, force: true }); }
   const jose = join(app, "node_modules", "jose");
   if (!manifest.sourceFiles["app/business-sealed.mjs"] || !existsSync(join(jose, "LICENSE.md")) ||
       JSON.parse(readFileSync(join(jose, "package.json"), "utf8")).version !== require("../package.json").dependencies.jose)

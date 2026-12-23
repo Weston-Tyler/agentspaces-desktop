@@ -188,3 +188,55 @@ test('pending extra observations are dropped when a profile is revoked', async t
  const response=api.refresh();await ready.promise;engine.workspace.index.profile.active=false;probe.resolve();
  assert.deepEqual((await response).hosts,[]);assert.deepEqual(api.snapshot().providers,[]);
 });
+
+test('client detection never attributes a family registration to every app or to the Gemini CLI',async t=>{
+ const engine=fixture(),session=engine.catalog[0];
+ engine.workspace.index.profile.providers.push('antigravity');
+ session.provider=engine.store.data.nativeSourceBindings.visible.identity.provider='antigravity';
+ const paired='c'.repeat(64),realm=JSON.stringify(['scope','owner']);
+ engine.store.data.antigravityReviews={devices:{[paired]:{realm,client:'gemini'}}};
+ const api=inventory(t,{engine,observe:async()=>({...result(sample('agy',true),sample('antigravity-ide'),sample('gemini',true)),
+   reviewDevices:[{id:paired,client:'gemini'}]})});
+ const {providers}=await api.refresh();
+ const family=providers.filter(p=>p.family==='antigravity');
+ assert.equal(family.length,3);
+ assert.equal(family.reduce((total,p)=>total+p.sessions,0),1);
+ const primary=family.find(p=>p.sessions);
+ assert.equal(primary.installed,false);
+ assert.equal(primary.accessLabel,'1 chat registered');
+ assert.equal(primary.inbound,'inbox');assert.equal(primary.inboundLabel,'Inbox only');
+ assert.match(primary.description,/idle/i);
+ for(const row of family.filter(p=>!p.sessions)){
+   assert.equal(row.connection,'unconfigured');
+   assert.equal(row.inbound,'unknown');
+   assert.match(row.description,/Threads/);
+ }
+ const gemini=providers.find(p=>p.id==='gemini');
+ assert.equal(gemini.family,null);
+ assert.equal(gemini.inbound,'none');assert.equal(gemini.accessLabel,'Shared reviews only');
+ assert.match(gemini.description,/Antigravity/);
+ engine.permissions=()=>({share:false});
+ assert.ok(api.snapshot().providers.every(p=>!p.sessions&&p.inbound==='none'));
+});
+
+test('provider access reflects active grants, review pairing and stale hosts without checking chat routes',async t=>{
+ const engine=fixture(),session=engine.catalog[0];
+ engine.nativeWakeReadiness=()=>assert.fail('Only inspect a route on the specific chat');
+ const pair='f'.repeat(64);
+ engine.store.data.antigravityReviews={devices:{[pair]:{client:'antigravity',realm:JSON.stringify(['scope','owner'])}}};
+ let connected=true;
+ const api=inventory(t,{engine,observe:async()=>connected?{...result(sample('antigravity'),sample('codex-app'),sample('claude-app'),sample('grok')),reviewDevices:[{client:'antigravity',id:pair}]}:null});
+ await api.refresh();
+ for(const [provider,inbound] of Object.entries({codex:'per-chat',claude:'per-chat',grok:'monitor',antigravity:'inbox'})){
+   session.provider=engine.store.data.nativeSourceBindings.visible.identity.provider=provider;
+   const rows=api.snapshot().providers;
+   const matched=rows.filter(p=>p.sessions);
+   assert.equal(matched.length,1);
+   assert.equal(matched[0].family,provider);
+   assert.equal(matched[0].inbound,inbound);
+   assert.equal(matched[0].reviewPaired,provider==='antigravity');
+ }
+ connected=false;
+ const stale=await api.refresh();
+ assert.ok(stale.providers.every(p=>p.inbound==='unknown'&&!p.reviewPaired&&p.connection==='unavailable'));
+});

@@ -1,4 +1,5 @@
 import { REMOTE_HOST, COMPANION_SOURCE_HOST, executesHere } from "./remote-host.mjs";
+import { isDeepStrictEqual } from "node:util";
 import { randomBytes, createHash, randomUUID, createPublicKey, verify } from "node:crypto";
 import { mkdirSync, writeFileSync, readFileSync, lstatSync, existsSync, renameSync } from "node:fs";
 import { join, isAbsolute, dirname } from "node:path";
@@ -11,6 +12,7 @@ const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const hash = value => createHash("sha256").update(value).digest("hex");
 const failure = code => Object.assign(new Error(code), { code });
 export class SourceBindings {
+  #firstAntigravityPairing = false;
   constructor(engine, { root, address, resolveMetadata = async () => null, observeGrok = observeGrokSource } = {}) {
     if (typeof root !== "string" || !isAbsolute(root) || !/^http:\/\/127\.0\.0\.1:\d+$/.test(address ?? "") || !new URL(address).port || typeof resolveMetadata !== "function") throw failure("invalid_registration_configuration");
     Object.assign(this, { engine, root, address, resolveMetadata, observeGrok });
@@ -32,7 +34,7 @@ export class SourceBindings {
     return { token, host, provider };
   }
   // A separate owner pairing, never a promotion of a shared review token.
-  issueAntigravityDevice({host, hookKey}) {
+  #checkAntigravityDevice(host, hookKey) {
     const profile = this.profile();
     if (!["local",REMOTE_HOST].includes(host) || !profile.hosts.includes(host) ||
         typeof hookKey !== 'string' || !/^[A-Za-z0-9+/]{59}=$/.test(hookKey))
@@ -40,7 +42,10 @@ export class SourceBindings {
     const key = createPublicKey({key:Buffer.from(hookKey,'base64'),type:'spki',format:'der'});
     if (key.asymmetricKeyType !== 'ed25519' || key.export({type:'spki',format:'der'}).toString('base64') !== hookKey)
       throw failure('antigravity_device_setup_invalid');
-    const provider = 'antigravity', token = randomBytes(32).toString('hex');
+    return profile;
+  }
+  #saveAntigravityDevice(profile, {host,hookKey,token}) {
+    const provider = 'antigravity';
     if (!profile.providers.includes(provider)) {
       profile.providers = [...profile.providers, provider];
       this.engine.workspace.save();
@@ -54,6 +59,50 @@ export class SourceBindings {
       role:'native-registration-only',at:new Date().toISOString()};
     this.engine.store.save();
     return {token,host,provider};
+  }
+  issueAntigravityDevice({host, hookKey}) {
+    if (host === 'local' && this.#firstAntigravityPairing) throw failure('antigravity_setup_busy');
+    const profile = this.#checkAntigravityDevice(host, hookKey);
+    return this.#saveAntigravityDevice(profile, {host,hookKey,token:randomBytes(32).toString('hex')});
+  }
+  hasLocalAntigravityDevice(profile) {
+    return Object.values(this.engine.store.data.nativeRegistrationDevices)
+      .some(d => d.provider === 'antigravity' && d.host === 'local' &&
+        (!profile || (d.scopeId === profile.id && d.account === profile.account && d.role === 'native-registration-only')));
+  }
+  // Keep the registration inactive while the owner-controlled installer runs.
+  // The regular admin pairing can rotate keys. First-run must never do that.
+  async pairFirstLocalAntigravity(hookKey, install) {
+    const host = 'local';
+    const approved = structuredClone(this.#checkAntigravityDevice(host, hookKey));
+    const check = () => {
+      const current = this.profile();
+      if (!executesHere(host) || !isDeepStrictEqual(current, approved) ||
+          !current.hosts.includes(host) || this.hasLocalAntigravityDevice())
+        throw failure('antigravity_first_pairing_unavailable');
+      return current;
+    };
+    check();
+    if (this.#firstAntigravityPairing) throw failure('antigravity_setup_busy');
+    this.#firstAntigravityPairing = true;
+    try {
+      const token = randomBytes(32).toString('hex');
+      await install({host,provider:'antigravity',token});
+      const profile = check();
+      const providers = profile.providers;
+      try {
+        this.#saveAntigravityDevice(profile, {host, hookKey, token});
+      } catch (error) {
+        delete this.engine.store.data.nativeRegistrationDevices[hash(token)];
+        if (profile.providers !== providers) {
+          profile.providers = providers;
+          this.engine.workspace.save();
+        }
+        throw error;
+      }
+    } finally {
+      this.#firstAntigravityPairing = false;
+    }
   }
   verifyAntigravityCall(device, input, token) {
     const {kind, issuedAt, nonce, signature} = input.sourceProof ?? {};

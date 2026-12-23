@@ -19,7 +19,7 @@ function fixture(t, { runnerInManifest = true, omitted } = {}) {
   const binaryName = platform === 'win32' ? 'node.exe' : 'node';
   writeFileSync(join(runtime, binaryName), 'synthetic runtime');
   writeFileSync(join(runtime, 'NODE-LICENSE.txt'), 'Synthetic license');
-  const sources = { 'app/desktop.mjs': 'synthetic desktop', 'ui/index.html': 'synthetic UI', 'assets/agentspaces.png': 'synthetic image', LICENSE: 'synthetic license', NOTICE: 'synthetic notice', 'scripts/machine-run.py': 'synthetic machine runner',
+  const sources = { 'app/desktop.mjs': 'synthetic desktop', 'ui/index.html': 'synthetic UI', 'ui/setup-guide.txt': 'synthetic help', 'assets/agentspaces.png': 'synthetic image', LICENSE: 'synthetic license', NOTICE: 'synthetic notice', 'scripts/machine-run.py': 'synthetic machine runner',
     'scripts/business-agent.mjs': 'synthetic partner connector', 'scripts/pair-review-client.mjs': 'synthetic owner pairing', 'scripts/antigravity-mcp.mjs': 'synthetic adapter',
     'scripts/install-router.mjs': 'synthetic router setup', 'scripts/install-antigravity-participant.mjs': 'synthetic participant setup',
     'scripts/pair-antigravity-participant.mjs': 'synthetic participant pairing' };
@@ -112,4 +112,13 @@ test('review client and participant setup scripts are shipped, covered by the ma
     writeFileSync(join(changed.app, name), 'modified adapter');
     await assert.rejects(verifyPackage(changed.context), /Packaged source changed/);
   }
+});
+
+test('the offline setup guide must be in the source inventory and match the package', async t => {
+  const name = 'ui/setup-guide.txt';
+  const missing = fixture(t, { omitted: name });
+  await assert.rejects(verifyPackage(missing.context), /manifest.*setup guide/i);
+  const changed = fixture(t);
+  writeFileSync(join(changed.app, name), 'changed setup instructions');
+  await assert.rejects(verifyPackage(changed.context), /Packaged source changed.*setup-guide/);
 });

@@ -11,11 +11,25 @@ export function messageDelivery(message) {
   const uncertain=targets.some(target=>target.status==='uncertain-native-transport');
   const deliveryPending=targets.some(target=>['dispatch-allocated','waiting-for-native-transport','waiting-for-native-delivery-capacity','pending native eligibility check; no wake dispatched'].includes(target.status));
   const sidePending = targets.length > 0 && targets.every(target=>target.status==='side-chat-unavailable');
-  const inboxOnly = targets.length > 0 && targets.every(target => target.status === 'available-in-native-inbox');
+  const inbox=targets.filter(t=>t.status==='available-in-native-inbox');
+  const inboxOnly=inbox.length>0&&inbox.length===targets.length;
+  const warnings=[];
+  if(sidePending)warnings.push('Saved to room; recipient not notified because automatic side chat is unavailable. Explicit destination main requests queued delivery to the work thread under its native permissions. Use a new delivery ID; existing side-only messages are not replayed.');
+  else if(blockedReason)warnings.push('Posted to room. '+blockedReason);
+  else if(uncertain)warnings.push('Posted to room; native acknowledgement is uncertain. Keep the same delivery ID and reconcile the saved receipt before retrying.');
+  else if(held)warnings.push('Saved in the room. Quiet delivery held '+held+' of '+targets.length+' notifications for the digest. No native wake was requested for those recipients.');
+  else if(!targets.length)warnings.push('Posted to room; no agent notified. Mention a recipient to request another turn.');
+  if(inbox.length){
+    warnings.push(inbox.length===1?'One message is in the recipient’s AgentSpaces inbox.':inbox.length+' recipients received an inbox item.');
+    if(inbox.some(t=>t.sessionId?.startsWith('antigravity@')))warnings.push('Antigravity can read it during its next turn. An idle chat stays asleep.');
+    if(inbox.some(t=>t.sessionId?.startsWith('grok@')))warnings.push('Grok needs a running monitor for notifications between turns.');
+    warnings.push('No native turn was started for these inbox items. Avoid resending.');
+  }
   return { ...(blockedReason?{routingStatus:message.routing.status}:{}),messageId: message?.id, roomPosted: !!message, selectedRecipients: targets.length,
-    notificationStatus: blockedReason ? 'routing-limited' : !targets.length ? 'no-recipients' : sidePending ? 'side-chat-unavailable' : uncertain ? 'delivery-uncertain' : deliveryPending ? 'delivery-pending' : held === targets.length ? 'held-for-digest' : held ? 'some-held-for-digest' : 'see-recipient-receipts',
+    notificationStatus: blockedReason ? 'routing-limited' : !targets.length ? 'no-recipients' : inboxOnly ? 'inbox-only' : sidePending ? 'side-chat-unavailable' : uncertain ? 'delivery-uncertain' : deliveryPending ? 'delivery-pending' : held === targets.length ? 'held-for-digest' : held ? 'some-held-for-digest' : 'see-recipient-receipts',
     targets: targets.slice(0,32).map(currentDeliveryTarget).map(t=>({sessionId:t.sessionId,status:t.status,deliveryMode:t.deliveryMode??null,reasonCode:['accepted','replied'].includes(deliveryState(t))?null:t.reasonCode??null})),
-    ...(inboxOnly ? {warning:'Available in the recipient’s AgentSpaces inbox. The recipient can read it during its next tool call; no native turn was started.'} : sidePending ? {warning:'Saved to room; recipient not notified because automatic side chat is unavailable. Explicit destination main requests queued delivery to the work thread under its native permissions. Use a new delivery ID; existing side-only messages are not replayed.'} : blockedReason ? {warning:'Posted to room. '+blockedReason} : uncertain ? {warning:'Posted to room; native acknowledgement is uncertain. Keep the same delivery ID and reconcile the saved receipt before retrying.'} : held ? {warning:'Saved in the room. Quiet delivery held '+held+' of '+targets.length+' notifications for the digest. No native wake was requested for those recipients.'} : targets.length ? {} : { warning: 'Posted to room; no agent notified. Mention a recipient to request another turn.' }),
+    ...(inbox.length?{inboxRecipients:inbox.length}:{}),
+    ...(warnings.length?{warning:warnings.join(' ')}:{}),
     workExecution:'not-attested',
     nativeAnswerConfirmed: targets.some(target => ['native-agent-replied', 'native-participant-contributed'].includes(target.status)) };
 }

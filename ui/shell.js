@@ -4,7 +4,7 @@ const rail=byId("navigation"),toggle=byId("nav-open"),shade=byId("nav-shade");
 const jump=byId("jump"),field=byId("jump-query"),items=byId("jump-items");
 const narrow=matchMedia("(max-width: 900px)");
 const destinations=[...rail.querySelectorAll("button[data-page]")];
-const shortcuts={board:"tasks projects",machines:"schedule queue",decisions:"inbox approvals",workspace:"map",network:"apps providers wake",discover:"chats search",partners:"business companies shared folders",usage:"costs spending",digest:"messages",native:"terminal",home:"questions"};
+const shortcuts={setup:"first run install onboarding agent help",board:"tasks projects",machines:"schedule queue",decisions:"inbox approvals",workspace:"map",network:"apps providers wake",discover:"chats search",partners:"business companies shared folders",usage:"costs spending",digest:"messages",native:"terminal",home:"questions"};
 let current;
 function navigation(open=false) {
  const visible=narrow.matches && open;

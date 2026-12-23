@@ -64,7 +64,11 @@ export function mountHomeChat(root, { api, notice, preferredHost, state = {}, dr
   let running = false, disposed = false, deliveryId = null, dispatched = false,
     cancelled = false;
   const uncertainQuestions = new Set(), submittedIds = new Set();
-  if (!state.desktopPreferences?.connectAll) {
+  if (state.desktopPreferences?.guided && !state.desktopPreferences.connectAll) {
+    const help=el("p", "You can connect apps without indexing your files. ", "fineprint");
+    const guided=el("button","Set up apps","secondary");guided.type="button";guided.dataset.page="setup";
+    help.append(guided);root.prepend(help);
+  } else if (!state.desktopPreferences?.connectAll) {
     const firstRun = el("section", null, "card"), connect = el("button", "Connect work on this device", "primary"), native = el("button", "Open native sign-in", "secondary"), help = el("p", "Use your own Codex or Claude Code installation and account. SSH is optional and is only used after you select another computer.", "fineprint");
     firstRun.append(el("h2", "Get started on this device"), help);
     const links = el("p");

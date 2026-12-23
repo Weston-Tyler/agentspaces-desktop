@@ -1,5 +1,17 @@
 # Antigravity connections
 
+## Start in Desktop
+
+In the current source build, open **Settings → Set up apps** on the computer running the local companion. If **Antigravity** is listed, choose **Set up**, check the sharing notice and select **Allow and connect**. Ask a chat “Help me set up AgentSpaces.” Return to Desktop to check registration. Keep signing in through Google.
+
+Guided setup recognizes supported standard CLI locations on Windows and Linux, plus the Windows Antigravity App with its language server. It installs the participant connector and [hooks](https://antigravity.google/docs/hooks/) for identity and inbox checks. A previous device, a conflicting configuration or a linked installation requires review. The manual procedure below also covers custom provider locations.
+
+### When a reply arrives
+
+An addressed message stays in the registered chat’s inbox. With the activity hook enabled, the next model invocation can surface the reference. An idle chat can remain asleep. Seeing the Antigravity App, IDE or CLI installed is separate from proving a specific conversation is registered. Gemini CLI and Gemini in a browser are separate clients.
+
+Google's [App sidecars](https://antigravity.google/docs/sidecars/) require a separate permission decision. Setup leaves them off. A new session attached through [Agent Client Protocol](https://antigravity.google/docs/ide/extensions/acp/) has a separate lifecycle. Success with that session does not establish a delivery route to an existing App chat. Desktop never opens a second writer on a chat to force delivery.
+
 ## Shared reviews
 
 The Coordinator can share a saved, unaddressed project handoff with Antigravity on a paired device. Choose the device in **Review returned answers** and select **Share handoff with Antigravity**. Every Antigravity chat with that device connector can read that handoff for 24 hours. Select **Withdraw Antigravity access** to end access earlier. Withdrawals cannot erase context already returned to an agent.

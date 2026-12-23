@@ -1,6 +1,6 @@
 import { REMOTE_HOST, SSH_ALIAS, executesHere, sshAliasForHost } from "./remote-host.mjs";
-import { readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync, renameSync, lstatSync, realpathSync, chmodSync, statSync, accessSync, constants } from 'node:fs';
-import { join, dirname, resolve, isAbsolute } from 'node:path';
+import { readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync, unlinkSync, renameSync, lstatSync, realpathSync, chmodSync, statSync, accessSync, constants } from 'node:fs';
+import { join, dirname, resolve, isAbsolute, relative, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync, execFile, spawn } from 'node:child_process';
@@ -16,7 +16,24 @@ function noLinks(path) {
 }
 function savePrivate(path, text) {
   noLinks(path); mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const temp = path + '.' + randomUUID() + '.tmp'; writeFileSync(temp, text, { flag: 'wx', mode: 0o600 }); renameSync(temp, path);
+  // Do not churn the shared pointer or watched modules on a retry. On
+  // Windows, a live reader can also hold a transient lock during replacement.
+  const old=lstatSync(path,{throwIfNoEntry:false});
+  if(old?.isFile() && old.nlink===1 && old.size===Buffer.byteLength(text) &&
+     (process.platform==='win32'||(old.uid===process.getuid() && (old.mode&0o777)===0o600)) &&
+     readFileSync(path).equals(Buffer.from(text)))return;
+  const temp=path+'.'+randomUUID()+'.tmp';
+  writeFileSync(temp,text,{flag:'wx',mode:0o600});
+  try {
+    for(let attempt=0;;attempt++){
+      try{renameSync(temp,path);break;}
+      catch(error){
+        if(process.platform!=='win32'||attempt>=4||!['EBUSY','EPERM','EACCES'].includes(error.code))throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,8<<attempt);
+        noLinks(path);
+      }
+    }
+  }catch(error){try{unlinkSync(temp);}catch{}throw error;}
   if (process.platform !== 'win32') chmodSync(path, 0o600);
 }
 function privateBackup(path) {
@@ -66,12 +83,101 @@ export function mergeClaudeHooks(settings, command, { previousCommand, inboxComm
   }
   return result;
 }
-export async function installOnCurrentHost({ config, sources, versions, home = homedir(), nodeBinary = process.env.AGENTSPACES_NODE_BINARY ?? (process.versions.electron ? executable('node') : process.execPath), runCLI = cli, resolveExecutable = executable, installDependencies = true } = {}) {
+// The installed worker and this module share the same resources directory.
+// Source checkouts and the serialized SSH installer retain their own setup.
+function packagedWorker(binary) {
+  const worker = new URL('../../runtime/' + (process.platform === 'win32' ? 'node.exe' : 'node'), import.meta.url);
+  return isAbsolute(binary) && relative(fileURLToPath(worker), binary) === '';
+}
+
+// The private helpers run outside the application. Pin just their external
+// imports to the shipped files before hashing the payload. A pre-existing npm
+// tree under the user's home must not change what a packaged helper loads.
+function bundledSources(sources, dependencies) {
+  const modules = realpathSync.native(fileURLToPath(new URL('../node_modules/', import.meta.url)));
+  for (const [name, version] of Object.entries(dependencies)) {
+    const pkg = JSON.parse(readFileSync(join(modules, name, 'package.json'), 'utf8'));
+    if (pkg.name !== name || pkg.version !== version) throw new Error('Bundled native dependency version mismatch');
+  }
+  const imports = new Map();
+  const pin = (line, prefix, _quote, specifier) => {
+    if (specifier.startsWith('node:') || specifier.startsWith('./')) return line;
+    const pkg = Object.keys(dependencies).find(name => specifier === name || specifier.startsWith(name + '/'));
+    if (!pkg) throw new Error('Undeclared bundled native dependency');
+    const url = import.meta.resolve(specifier);
+    const path = relative(join(modules, pkg), realpathSync.native(fileURLToPath(url)));
+    if (isAbsolute(path) || path === '..' || path.startsWith('..' + sep))
+      throw new Error('Bundled native dependency outside the application');
+    imports.set(specifier, url);
+    return prefix + JSON.stringify(url);
+  };
+  const bound = Object.fromEntries(Object.entries(sources).map(([key, value]) =>
+    [key, value?.replace(/^(import[^;\n]*?\sfrom\s+)(['"])([^'"\n]+)\2/gm, pin)]));
+  return { bound, imports: [...imports.values()] };
+}
+export function ensureAutomaticRuntime(base) {
+  noLinks(base);
+  const owner = join(base, 'OWNER');
+  if (existsSync(base)) {
+    const stat = lstatSync(owner,{throwIfNoEntry:false});
+    if (!stat?.isFile() || stat.nlink !== 1 || stat.size !== marker.length || readFileSync(owner,'utf8') !== marker)
+      throw new Error('Unmanaged automatic runtime');
+  }
+  mkdirSync(base, { recursive: true, mode: 0o700 }); savePrivate(join(base, 'OWNER'), marker);
+  if (process.platform === 'win32') {
+    const sid = execFileSync('powershell.exe', ['-NoProfile', '-Command', '[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value'], { encoding: 'utf8', windowsHide: true }).trim();
+    if (!/^S-\d+(?:-\d+)+$/.test(sid)) throw new Error('Private native runtime owner unavailable');
+    execFileSync('icacls.exe', [base, '/inheritance:r', '/grant:r', '*' + sid + ':(OI)(CI)F'], { windowsHide: true, stdio: 'pipe' });
+  } else chmodSync(base, 0o700);
+}
+
+function deviceExists(provider,home=homedir()) {
+  const path=join(home,'.agentspaces-desktop-native','automatic',provider,'device.json');
+  try {
+    noLinks(path);
+    return !!lstatSync(path,{throwIfNoEntry:false});
+  }catch{return true;}
+}
+
+export async function installOnCurrentHost(options={}) {
+  if(!options.firstPairing)return installRuntime(options,savePrivate);
+  const provider=options.config?.provider;
+  if(!['codex','claude'].includes(provider)||deviceExists(provider,options.home))
+    throw Error('Native device already exists or cannot be inspected');
+  let created;
+  try{
+    return await installRuntime(options,(path,text)=>{
+      options.checkScope?.();
+      noLinks(path);
+      mkdirSync(dirname(path),{recursive:true,mode:0o700});
+      writeFileSync(path,text,{flag:'wx',mode:0o600});
+      created={path,text};
+    });
+  }catch(error){
+    // A fresh failure may be retried. Never remove another installer's bytes.
+    if(created)try{
+      const {path,text}=created;
+      noLinks(path);
+      const stat=lstatSync(path);
+      if(stat.isFile()&&stat.nlink===1&&stat.size===Buffer.byteLength(text)&&readFileSync(path,'utf8')===text)unlinkSync(path);
+    }catch{ /* Leave an uncertain device alone. */ }
+    throw error;
+  }
+}
+
+async function installRuntime({ config, sources, versions, home = homedir(), nodeBinary = process.env.AGENTSPACES_NODE_BINARY ?? (process.versions.electron ? executable('node') : process.execPath), runCLI = cli, resolveExecutable = executable, installDependencies = true, bundled = packagedWorker(nodeBinary) }, saveDevice) {
   if (config?.schemaVersion !== 1 || !['codex', 'claude'].includes(config.provider) || !/^[a-f0-9]{64}$/.test(config.token ?? '') || !sources?.bootstrap || !sources?.hook || !sources?.channel || sources.entry !== undefined && (typeof sources.entry !== 'string' || !sources.entry.length || sources.entry.length > 1048576) || sources.inbox !== undefined && (typeof sources.inbox !== 'string' || !sources.inbox.length || sources.inbox.length > 1048576)) throw new Error('Invalid automatic installation payload');
   if (!versions || ['mcp', 'zod', 'claude','ws'].some(key => {
     const value = versions[key];
     return typeof value !== 'string' || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.test(value) || value.includes('-') && value.slice(value.indexOf('-') + 1).split('.').some(part => /^\d+$/.test(part) && part.length > 1 && part.startsWith('0'));
   })) throw new Error('Exact managed dependency versions payload required');
+  const manifest = { private: true, type: 'module', dependencies: { '@modelcontextprotocol/sdk': versions.mcp, zod: versions.zod, '@anthropic-ai/claude-agent-sdk': versions.claude,ws:versions.ws } };
+  if (installDependencies && bundled) {
+    const pinned = bundledSources(sources, manifest.dependencies);
+    const probe = pinned.imports.map(url => 'await import(' + JSON.stringify(url) + ');').join('');
+    await runCLI(nodeBinary, ['--input-type=module', '-e', probe], { timeout: 10000 });
+    sources = pinned.bound;
+  }
   const base = join(home, '.agentspaces-desktop-native', 'automatic'); noLinks(base);
   const settingsPath = join(home, '.claude', 'settings.json'); let settings = {};
   if (config.provider === 'claude') {
@@ -79,31 +185,24 @@ export async function installOnCurrentHost({ config, sources, versions, home = h
     if (existsSync(settingsPath)) { try { settings = JSON.parse(readFileSync(settingsPath, 'utf8')); } catch { throw new Error('Existing native settings are invalid'); } }
     mergeClaudeHooks(settings, 'preflight-only', { inboxCommand: sources.inbox ? 'preflight-inbox' : undefined });
   }
-  if (existsSync(base) && (!existsSync(join(base, 'OWNER')) || readFileSync(join(base, 'OWNER'), 'utf8') !== marker)) throw new Error('Unmanaged automatic runtime');
-  mkdirSync(base, { recursive: true, mode: 0o700 }); savePrivate(join(base, 'OWNER'), marker);
-  if (process.platform === 'win32') {
-    const sid = execFileSync('powershell.exe', ['-NoProfile', '-Command', '[System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value'], { encoding: 'utf8', windowsHide: true }).trim();
-    if (!/^S-\d+(?:-\d+)+$/.test(sid)) throw new Error('Private native runtime owner unavailable');
-    execFileSync('icacls.exe', [base, '/inheritance:r', '/grant:r', '*' + sid + ':(OI)(CI)F'], { windowsHide: true, stdio: 'pipe' });
-  } else chmodSync(base, 0o700);
+  ensureAutomaticRuntime(base);
   const bootstrapSource = sources.entry ? '// Managed implementation v1\n' + sources.bootstrap : sources.bootstrap;
   const runtime = join(base, 'runtime-' + digest(bootstrapSource + sources.hook + sources.channel + (sources.inbox ?? ''))); noLinks(runtime); mkdirSync(runtime, { recursive: true, mode: 0o700 });
   savePrivate(join(runtime, 'native-bootstrap-mcp.mjs'), bootstrapSource); savePrivate(join(runtime, 'native-session-hook.mjs'), sources.hook);savePrivate(join(runtime,'native-bootstrap-channel.mjs'),sources.channel);
   if (sources.inbox) savePrivate(join(runtime, 'native-inbox-hook.mjs'), sources.inbox);
-  const manifest = { private: true, type: 'module', dependencies: { '@modelcontextprotocol/sdk': versions.mcp, zod: versions.zod, '@anthropic-ai/claude-agent-sdk': versions.claude,ws:versions.ws } };
   savePrivate(join(base, 'package.json'), JSON.stringify(manifest));
   const dependenciesPresent = () => Object.entries(manifest.dependencies).every(([name, version]) => {
     const path = join(base, 'node_modules', name, 'package.json'); noLinks(path);
     try { return JSON.parse(readFileSync(path, 'utf8')).version === version; } catch { return false; }
   });
-  if (installDependencies && !dependenciesPresent()) {
+  if (installDependencies && !bundled && !dependenciesPresent()) {
     const npm = executable('npm');
     if (/\.(cmd|bat)$/i.test(npm)) {
       const npmJS = join(dirname(npm), 'node_modules', 'npm', 'bin', 'npm-cli.js');
       await runCLI(nodeBinary, [npmJS, 'install', '--prefix', base, '--ignore-scripts', '--no-audit', '--no-fund'], { timeout: 55000 });
     } else await runCLI(npm, ['install', '--prefix', base, '--ignore-scripts', '--no-audit', '--no-fund'], { timeout: 55000 });
   }
-  if (installDependencies) {
+  if (installDependencies && !bundled) {
     if (!dependenciesPresent()) throw new Error('Automatic native runtime dependencies are not ready');
     await runCLI(nodeBinary, ['--input-type=module', '-e', "await import('@modelcontextprotocol/sdk/server/index.js');await import('@modelcontextprotocol/sdk/server/stdio.js');await import('zod');await import('@anthropic-ai/claude-agent-sdk');await import('ws');"], { cwd: base, timeout: 10000 });
   }
@@ -136,7 +235,7 @@ export async function installOnCurrentHost({ config, sources, versions, home = h
       }
     }
   }
-  savePrivate(configPath, JSON.stringify(device));
+  saveDevice(configPath, JSON.stringify(device));
   const managed = join(base, 'managed'), stableBootstrap = join(managed, 'native-bootstrap-mcp.mjs');
   let bootstrap = sources.entry ? stableBootstrap : join(runtime, 'native-bootstrap-mcp.mjs');const name = 'agentspaces-desktop';
   const nativePath = config.provider === 'codex' ? join(home, '.codex', 'config.toml') : join(home, '.claude.json');
@@ -253,11 +352,14 @@ export class NativeAutoInstaller {
     Object.assign(this, { engine, sourceBindings, participantConnections, address, installLocal, installRemote, refreshNative }); this.pending = new Map(); this.hostPending = new Map();
     engine.store.data.nativeAutomaticInstallations ??= {};
   }
-  async install({ host, provider }) {
+  hasLocalDevice(provider) {
+    return this.installLocal===installOnCurrentHost && deviceExists(provider);
+  }
+  async install({ host, provider, checkScope, firstPairing=false }) {
     const key = host + ':' + provider;
     if (this.pending.has(key)) return this.pending.get(key);
     const prior=this.hostPending.get(host)??Promise.resolve();
-    const run=prior.catch(()=>{}).then(()=>this.run({host,provider})).finally(()=>{this.pending.delete(key);if(this.hostPending.get(host)===run)this.hostPending.delete(host);});
+    const run=prior.catch(()=>{}).then(()=>this.run({host,provider,checkScope,firstPairing})).finally(()=>{this.pending.delete(key);if(this.hostPending.get(host)===run)this.hostPending.delete(host);});
     this.pending.set(key,run);this.hostPending.set(host,run);return run;
   }
   summary() {
@@ -277,10 +379,12 @@ export class NativeAutoInstaller {
     }
     return { results, modelCalls: 0 };
   }
-  async run({ host, provider }) {
+  async run({ host, provider, checkScope, firstPairing }) {
     const { dependencyVersions } = await import('./dependency-versions.mjs');
     const versions = dependencyVersions();
     const key = host + ':' + provider, records = this.engine.store.data.nativeAutomaticInstallations, old = records[key];
+    checkScope?.();
+    if(firstPairing && (old || !executesHere(host) || this.hasLocalDevice(provider)))throw Error("Native device already exists or cannot be inspected");
     let device, tunnel;
     if (old?.device) { this.sourceBindings.device(old.device.token); device = old.device; }
     else { const issued = this.sourceBindings.issueDevice({ host, provider }); device = { schemaVersion: 1, ...issued, address: this.address, authority: new URL(this.address).host }; }
@@ -288,7 +392,10 @@ export class NativeAutoInstaller {
     try {
     if (host === REMOTE_HOST) { tunnel = await this.participantConnections.tunnel(); device = { ...device, address: 'http://127.0.0.1:' + tunnel.remotePort }; }
     const sources = { entry: readFileSync(new URL('./native-managed-entry.mjs', import.meta.url), 'utf8'), bootstrap: readFileSync(new URL('./native-bootstrap-mcp.mjs', import.meta.url), 'utf8'), hook: readFileSync(new URL('./native-session-hook.mjs', import.meta.url), 'utf8'),channel:readFileSync(new URL('./native-bootstrap-channel.mjs',import.meta.url),'utf8'), inbox: readFileSync(new URL('./native-inbox-hook.mjs', import.meta.url), 'utf8') };
-      const result = await (!executesHere(host) ? this.installRemote : this.installLocal)({ config: device, sources, versions });
+      const result = !executesHere(host)
+        ? await this.installRemote({ config: device, sources, versions })
+        : await this.installLocal({ config: device, sources, versions, ...(firstPairing?{firstPairing,checkScope}:{}) });
+      checkScope?.();
       this.sourceBindings.device(device.token); // Recheck after installation; never undo a revocation.
       const refresh = provider === 'codex' ? await this.refreshNative(host) : { status: 'new-session-load-required' };
       result.nativeRefresh = provider === 'claude' && result.helperRefresh === 'verified-managed-entry' ? 'managed-entry-installed-source-check-required' : refresh.status;

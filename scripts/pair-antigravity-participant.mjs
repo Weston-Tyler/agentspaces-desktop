@@ -5,6 +5,7 @@ import {accessSync, constants, lstatSync, readFileSync, realpathSync, writeFileS
 import {homedir} from 'node:os';
 import {basename, isAbsolute, join, resolve} from 'node:path';
 import {parseArgs} from 'node:util';
+import {ensureAutomaticRuntime} from '../app/native-auto-install.mjs';
 import {assertUnlinkedParents} from '../app/native-connections.mjs';
 import {assertPrivateAntigravityPaths} from '../app/antigravity-hook.mjs';
 import {privateFile} from '../app/native-session-hook.mjs';
@@ -64,6 +65,7 @@ async function main(){
   requireValue(['linux','win32'].includes(process.platform));
   assertUnlinkedParents(path);
   if(v.prepare){
+    ensureAutomaticRuntime(join(homedir(),'.agentspaces-desktop-native','automatic'));
     if(!lstatSync(path,{throwIfNoEntry:false}))protectStateDirectory(path);
     assertPrivateAntigravityPaths([path]);
     requireValue(!lstatSync(join(path,'device.json'),{throwIfNoEntry:false}));

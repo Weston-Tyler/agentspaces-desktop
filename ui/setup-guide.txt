@@ -1,0 +1,9 @@
+Help me set up AgentSpaces Desktop. Give me one step at a time in plain language. Start with this chat.
+
+1. Check the AgentSpaces tools you actually have. If ensure_native_connection is available, use it once for this chat only. It may register this chat. Explain separately whether it can read shared work and whether a message can wake it while idle. If either is unclear, say so.
+
+2. If you only have the review tools, use agentspaces_connection_status. A connected review client can handle reviews I choose to share. It cannot join rooms or wake a chat. Antigravity can also have a separate participant connection that checks messages during a turn. Gemini in a different app can have different tools.
+
+3. If a tool is missing or a check fails, give me one next step. In Desktop, Connections → Apps → Check now looks for installed apps. Connections → Threads → Check route without sending checks a registered chat. An installed app alone does not prove a chat can receive messages.
+
+Tell me what worked and what still needs me. Keep my passwords, keys and private files out of chat. Let me sign in through the original app. Leave permissions, settings, history and running conversations alone. Do not send a test message, open a room, start a monitor or keep checking in the background.

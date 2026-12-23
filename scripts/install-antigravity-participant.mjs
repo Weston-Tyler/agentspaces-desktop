@@ -1,12 +1,12 @@
 // Owner-run, local only. Antigravity App, CLI and IDE share the same global
 // MCP and hook files. Do not change workspace trust or alter any review client.
 // https://antigravity.google/docs/mcp/ and https://antigravity.google/docs/hooks/
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync,
   readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 import { assertPrivateAntigravityPaths } from '../app/antigravity-hook.mjs';
 import { assertUnlinkedParents } from '../app/native-connections.mjs';
@@ -19,6 +19,7 @@ const usage = [
   'Adds a separate local MCP server and PreToolUse hook. --eager preloads three connection tools.',
   '--room-tools preloads those three and eight direct communication tools. It changes no permissions.',
   '--inbox adds a PreInvocation check on native turns. Use --no-inbox or --no-eager to undo either preference.',
+  '--new-only refuses to alter any existing participant entry.',
   'No existing chat is started or restarted. This does not test a live conversation.',
 ].join('\n');
 const name = 'agentspaces-participant';
@@ -55,7 +56,7 @@ function snapshot(path) {
   } finally { closeSync(fd); }
 }
 
-function plan(dir, file, base, extra, choice, nested = false, previous = []) {
+function plan(dir, file, base, extra, choice, nested = false, previous = [], fresh = false) {
   const path = join(dir, file), before = snapshot(path);
   const raw = before === null ? '{}' : new TextDecoder('utf-8', { fatal: true }).decode(before);
   const doc = JSON.parse(raw);
@@ -66,6 +67,7 @@ function plan(dir, file, base, extra, choice, nested = false, previous = []) {
   let selected = choice ? extra : {};
   const existing=scope[name];
   if (Object.hasOwn(scope, name)) {
+    if (fresh) fail('A participant entry already exists. Keep it and review its connection.');
     const recognized = [{base,extra}, ...previous].find(item =>
       isDeepStrictEqual(existing,item.base) || isDeepStrictEqual(existing,{...item.base,...item.extra}));
     if (!recognized) fail('An existing agentspaces-participant entry differs. Review it before installing.');
@@ -90,8 +92,12 @@ function install(changes, dir, state) {
     // Stage on the destination filesystem with private permissions, including
     // inherited Windows ACLs. Keep exact originals only in private device state.
     protectStateDirectory(temp);
-    for (const { file, before, after } of changes) {
-      if (before) writeFileSync(join(state, file + '.' + randomUUID() + '.backup'), before, privateWrite);
+    for (const row of changes) {
+      const {file, before, after} = row;
+      if (before) {
+        row.backup = file + '.' + randomUUID() + '.backup';
+        writeFileSync(join(state,row.backup), before, privateWrite);
+      }
       writeFileSync(join(temp, file), after, privateWrite);
     }
     for (const row of changes) {
@@ -115,10 +121,32 @@ function install(changes, dir, state) {
   } finally { rmSync(temp, { recursive: true, force: true }); }
 }
 
+// A fresh local pairing can still be rejected by the companion after the
+// installer finishes. Only undo the exact bytes this attempt wrote. A private
+// backup stays on disk until the restore and is never sent to the browser.
+const digest = data => data === null ? null : createHash('sha256').update(data).digest('hex');
+export function undoFreshParticipant(receipt) {
+  const state = join(homedir(),'.agentspaces-desktop-native','automatic','antigravity');
+  for (const item of receipt) {
+    if (!['mcp_config.json','hooks.json'].includes(item.file)) continue;
+    const path = join(homedir(),'.gemini','config',item.file);
+    try {
+      if (digest(snapshot(path)) !== item.after) continue;
+      if (item.before === null) rmSync(path);
+      else {
+        if (!item.backup?.startsWith(item.file+'.') || !/^[a-z_.]+\.[a-f0-9-]{36}\.backup$/.test(item.backup)) continue;
+        const backup = join(state,item.backup);
+        if (digest(snapshot(backup)) === item.before && digest(snapshot(path)) === item.after)
+          renameSync(backup,path);
+      }
+    } catch { /* An inaccessible or concurrently edited file stays untouched. */ }
+  }
+}
+
 async function main() {
   const { values } = parseArgs({ allowNegative: true, options: {
     config: { type:'string' }, 'app-dir': { type:'string' }, 'previous-app-dir': { type:'string' }, help: { type:'boolean' },
-    'room-tools': { type:'boolean' }, eager: { type:'boolean' }, inbox: { type:'boolean' }, install: { type:'boolean' },
+    'new-only': { type:'boolean' }, 'room-tools': { type:'boolean' }, eager: { type:'boolean' }, inbox: { type:'boolean' }, install: { type:'boolean' },
   } });
   if (values.help) { console.log(usage); return; }
   if (values['room-tools'] !== undefined && values.eager !== undefined) fail(usage);
@@ -166,18 +194,21 @@ async function main() {
   const dir = join(homedir(), '.gemini', 'config');
   // Always validate both documents before editing either one. Install the hook first.
   const changes = [
-    plan(dir, 'hooks.json', group.base, group.extra, values.inbox, false, priorHooks),
-    plan(dir, 'mcp_config.json', participant, { tools:preferredTools }, values['room-tools'] ?? values.eager, true, priorServers),
+    plan(dir, 'hooks.json', group.base, group.extra, values.inbox, false, priorHooks, values['new-only']),
+    plan(dir, 'mcp_config.json', participant, { tools:preferredTools }, values['room-tools'] ?? values.eager, true, priorServers, values['new-only']),
   ].filter(Boolean);
   if (changes.length && values.install) install(changes, dir, state);
   console.log(JSON.stringify({
     dryRun: !values.install, server: name, files: changes.map(row => row.file),
+    ...(values['new-only'] && values.install ? {rollback: changes.map(row => ({
+      file:row.file, backup:row.backup, before:digest(row.before), after:digest(row.after),
+    }))} : {}),
     status: !changes.length ? 'current' : values.install ? 'installed' : 'available',
     nativeSessionsRestarted: false, liveConnectionVerified: false,
   }));
 }
 
-main().catch(error => {
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main().catch(error => {
   console.error(error?.safe ? error.message : 'Setup incomplete. Check the private device, hook key, application directory and Antigravity settings.');
   process.exitCode = 1;
 });
