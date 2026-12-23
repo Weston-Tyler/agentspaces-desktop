@@ -109,12 +109,16 @@ export class SourceBindings {
     const {nativeThreadId, workingCwd} = input;
     const now = Date.now();
     const invalid = () => failure('antigravity_native_session_required');
+    const start = kind === 'antigravity-hub-start';
+    const {startedAt} = input.sourceProof ?? {};
     if (!nativeThreadId || input.nativeSessionId !== undefined || input.cwd !== undefined ||
-        !workingCwd || kind !== 'antigravity-hook' || !Number.isSafeInteger(issuedAt) ||
+        !workingCwd || (!start && kind !== 'antigravity-hook') || !Number.isSafeInteger(issuedAt) ||
+        (start && (input.existingOnly || !Number.isSafeInteger(startedAt) || startedAt>issuedAt ||
+          now-startedAt>86400000 || !this.engine.antigravityQueue?.acceptsNewChat?.(hash(token),startedAt))) ||
         issuedAt < now-90000 || issuedAt > now+10000 ||
         typeof nonce !== 'string' || !/^[a-f0-9]{64}$/.test(nonce) ||
         typeof signature !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(signature)) throw invalid();
-    const payload = JSON.stringify([kind, device.host, nativeThreadId, workingCwd, issuedAt, nonce]);
+    const payload = JSON.stringify([kind, device.host, nativeThreadId, workingCwd, issuedAt, nonce, ...(start ? [startedAt] : [])]);
     const publicKey = createPublicKey({key:Buffer.from(device.hookKey,'base64'),type:'spki',format:'der'});
     if (!verify(null, Buffer.from(payload), publicKey, Buffer.from(signature,'base64'))) throw invalid();
     // Keep the replay window across companion restarts. Never evict an unexpired call.
@@ -214,9 +218,11 @@ export class SourceBindings {
     if (device.provider === 'grok' && (input.sourceProof?.kind !== 'grok-stdio' || !Number.isSafeInteger(grokPid) ||
         !input.nativeThreadId || input.nativeSessionId || cwd !== undefined || workingCwd !== undefined))
       return Promise.reject(failure('grok_native_session_required'));
-    const key = hash(JSON.stringify([hash(token), input.nativeThreadId ?? null, input.nativeSessionId ?? null, cwd ?? null, workingCwd ?? null, grokPid ?? null, input.existingOnly === true]));
+    const hubStart = device.provider==='antigravity' && input.sourceProof?.kind==='antigravity-hub-start'
+      ? input.sourceProof.startedAt : null;
+    const key = hash(JSON.stringify([hash(token), hubStart, input.nativeThreadId ?? null, input.nativeSessionId ?? null, cwd ?? null, workingCwd ?? null, grokPid ?? null, input.existingOnly === true]));
     if (this.pending.has(key)) return this.pending.get(key);
-    const operation = this.bind(token, { nativeThreadId: input.nativeThreadId, nativeSessionId: input.nativeSessionId, cwd, workingCwd, grokPid, existingOnly:input.existingOnly===true });
+    const operation = this.bind(token, { nativeThreadId: input.nativeThreadId, nativeSessionId: input.nativeSessionId, cwd, workingCwd, grokPid, hubStart, existingOnly:input.existingOnly===true });
     this.pending.set(key, operation);
     return operation.finally(() => { if (this.pending.get(key) === operation) this.pending.delete(key); });
   }
@@ -278,11 +284,20 @@ export class SourceBindings {
     if (old?.connectorKey && !this.engine.store.data.connectors[old.connectorKey]) throw failure("source_connector_revoked");
     if (device.provider === 'antigravity' && input.existingOnly && old?.fingerprint !== fingerprint)
       throw failure('antigravity_native_session_required');
+    if (input.hubStart && old && (old.fingerprint !== fingerprint ||
+        old.firstHubBinding?.deviceKey !== hash(token))) throw failure('antigravity_native_session_required');
     if (old?.fingerprint === fingerprint) {
       if (!existsSync(configPath) || lstatSync(configPath).isSymbolicLink() || !lstatSync(configPath).isFile()) throw failure("native_registration_private_config_unavailable");
       let config; try { config = JSON.parse(readFileSync(configPath, "utf8")); } catch { throw failure("native_registration_private_config_changed"); }
       if (config.schema !== 1 || config.address !== this.address || config.authority !== new URL(this.address).host || typeof config.token !== "string" || config.nativeThreadId !== source.nativeThreadId || config.sessionId !== source.id || config.host !== source.host || config.provider !== source.provider || hash(config.token) !== old.connectorKey) throw failure("native_registration_private_config_changed");
       this.engine.connector(config.token);
+      if(input.hubStart && !old.hubEnrollment) {
+        // A signed startup can race the first ordinary tool registration.
+        // A prior session's activity or re-pairing cannot promote a binding.
+        if (old.firstHubBinding.at < input.hubStart) throw failure('antigravity_native_session_required');
+        old.hubEnrollment = {deviceKey: hash(token), at: Date.now()};
+        this.engine.store.save();
+      }
       return this.result(config, configPath, true);
     }
     if (existsSync(configPath) && (lstatSync(configPath).isSymbolicLink() || !lstatSync(configPath).isFile())) throw failure("native_registration_private_config_linked");
@@ -294,6 +309,10 @@ export class SourceBindings {
       const temp = join(folder, "participant-" + randomUUID() + ".tmp"); writeFileSync(temp, JSON.stringify(config), { flag: "wx", mode: 0o600 }); renameSync(temp, configPath);
       if (old?.connectorKey) delete this.engine.store.data.connectors[old.connectorKey];
       records[key] = { fingerprint, connectorKey: hash(connector.token), configPath, identity, provenance: { nativeClientSupplied: true, attribution: "locally bound; native caller not cryptographically verified" } };
+      if(device.provider==='antigravity' && !old && this.engine.antigravityQueue?.acceptsNewChat?.(hash(token),Date.now())){
+        records[key].firstHubBinding = {deviceKey:hash(token),at:Date.now()};
+        if(input.hubStart)records[key].hubEnrollment = {...records[key].firstHubBinding};
+      }
       this.engine.store.save(); return this.result(config, configPath, false);
     } catch { delete this.engine.store.data.connectors[hash(connector.token)]; this.engine.store.save(); throw failure("native_registration_binding_failed"); }
   }

@@ -1,3 +1,4 @@
+import {startAntigravityQueue} from './antigravity-queue.mjs';
 import {createPairingHost} from './device-pairing.mjs';
 import {desktopSetup,startGuidedSetup} from './desktop-setup.mjs';
 import { isDirectApi, directApiStatus } from './api-answer.mjs';
@@ -193,6 +194,7 @@ export async function startServer({
   const updateGate = new UpdateGate({ blockers: () => {
     const blockers = [];
     if (activeMutations) blockers.push('request-in-progress');
+    if (engine.antigravityQueue?.busy) blockers.push('native-submission-unacknowledged');
     if (engine.workspace.running) blockers.push('workspace-indexing');
     if (engine.workBoard.writing) blockers.push('work-board-saving');
     if (codexAgents.reconciling || continuationWaker.running) blockers.push('native-observation-in-progress');
@@ -1158,6 +1160,18 @@ export async function startServer({
   refreshRouterAtStartup({
     liveDiscovery, port, provided: !!provided, allowDemo, fixture: desktopStartup?.fixtureCacheIgnored,
   });
+  if(process.platform==='linux'&&backgroundNative&&!provided&&!allowDemo&&port===43127&&COMPANION_ROLE==='primary'){
+    try {
+      engine.antigravityQueue=await startAntigravityQueue(engine,{
+        // A live socket must stay outside the state copied by update preflight.
+        directory:join(homedir(),'.agentspaces-desktop-native','automatic','antigravity',
+          'queue-'+createHash('sha256').update(resolve(root)).digest('hex').slice(0,12)),
+        host:COMPANION_SOURCE_HOST});
+    } catch {
+      // The existing participant inbox remains usable when local setup needs attention.
+      console.warn('Antigravity queue unavailable. Check the private queue settings.');
+    }
+  }
   const updateResumeTimer = setInterval(() => {
     if (!engine.dispatchAllowed()) return;
     for (const sessionId of channels.connections.keys()) void channels.flush(sessionId).catch(() => {});
@@ -1169,6 +1183,7 @@ export async function startServer({
   if (backgroundNative) continuationWaker.start();
   async function close() {
     closing = true;
+    engine.antigravityQueue?.close();
     await devicePairing?.close();
     clearTimeout(startupCheck);clearInterval(catalogTimer);inventory.close();await partners.close();
     clearInterval(broadcastTimer);

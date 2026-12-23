@@ -330,3 +330,53 @@ test("Antigravity opt-in binds one signed hook call to one chat and checks revoc
   f.engine.workspace.index.profile.providers=['claude','codex'];
   assert.throws(()=>f.service.device(device.token),{code:'native_registration_device_revoked'});
 });
+
+test('only a signed Hub start after local opt-in enables a new chat, preserving the original pairing and scope',async t=>{
+  const {generateKeyPairSync,sign,randomBytes,randomUUID}=await import('node:crypto');
+  const {createAntigravityQueue}=await import('../app/antigravity-queue.mjs');
+  const f=fixture(t,{known:false}),{privateKey,publicKey}=generateKeyPairSync('ed25519');
+  const hookKey=publicKey.export({format:'der',type:'spki'}).toString('base64');
+  const device=f.service.issueAntigravityDevice({host:'remote',hookKey});
+  const deviceKey=createHash('sha256').update(device.token).digest('hex');
+  const since=Date.now()-100;
+  const make=(nativeThreadId=thread,kind='antigravity-hub-start',startedAt=Date.now())=>{
+    const nonce=randomBytes(32).toString('hex'),workingCwd='/fixture/example',issuedAt=Date.now();
+    const fields=[kind,device.host,nativeThreadId,workingCwd,issuedAt,nonce];
+    const app=kind==='antigravity-hub-start';
+    if(app)fields.push(startedAt);
+    return {nativeThreadId,workingCwd,sourceProof:{kind,issuedAt,nonce,...(app?{startedAt}:{}),
+      signature:sign(null,Buffer.from(JSON.stringify(fields)),privateKey).toString('base64')}};
+  };
+  const register=body=>f.service.register(device.token,body);
+  const denied={code:'antigravity_native_session_required'};
+  await assert.rejects(register(make()),denied);
+  assert.equal(f.engine.catalog.length,0);
+  const prior=await register(make(nativeSessionId,'antigravity-hook'));
+  const config={threads:[],host:'remote',enabledAt:since,newChats:{deviceKey,since}};
+  const q=f.engine.antigravityQueue=createAntigravityQueue(f.engine,config);
+  assert.equal(q.claim(),null);
+  assert.equal(q.ready(prior.sessionId),false);
+  await assert.rejects(register(make(thread,undefined,since-1)),denied);
+  const forged=make(); forged.sourceProof.startedAt--;
+  await assert.rejects(register(forged),denied);
+  const spoof=make(thread,'antigravity-hook');spoof.sourceProof.kind='antigravity-hub-start';spoof.sourceProof.startedAt=Date.now();
+  await assert.rejects(register(spoof),denied);
+  const input=make(),first=await register(input);
+  await assert.rejects(register(input),denied);
+  assert.equal(q.ready(first.sessionId),true);
+  assert.equal((await register(make())).token,first.token);
+  assert.equal((await register(make(thread,'antigravity-hook'))).token,first.token);
+  const again=createAntigravityQueue(f.engine,config);again.claim();
+  assert.equal(again.ready(first.sessionId),true);
+  assert.equal(again.ready(prior.sessionId),false);
+  const blocked=randomUUID();
+  f.engine.store.data.grants['antigravity@remote:'+blocked]={share:false};
+  await assert.rejects(register(make(blocked)),{code:'native_registration_source_revoked'});
+  assert(!f.engine.catalog.some(s=>s.nativeThreadId===blocked));
+  f.engine.workspace.index.profile.exclusions.remote=['/fixture'];
+  assert.equal(q.ready(first.sessionId),false);
+  f.engine.workspace.index.profile.exclusions.remote=[];
+  assert.equal(q.ready(first.sessionId),true);
+  f.service.issueAntigravityDevice({host:'remote',hookKey});
+  assert.equal(q.ready(first.sessionId),false);
+});

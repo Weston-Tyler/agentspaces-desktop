@@ -12,22 +12,33 @@ export function messageDelivery(message) {
   const deliveryPending=targets.some(target=>['dispatch-allocated','waiting-for-native-transport','waiting-for-native-delivery-capacity','pending native eligibility check; no wake dispatched'].includes(target.status));
   const sidePending = targets.length > 0 && targets.every(target=>target.status==='side-chat-unavailable');
   const inbox=targets.filter(t=>t.status==='available-in-native-inbox');
+  const signal=inbox.length===1?inbox[0].nativeQueue?.state:null;
   const inboxOnly=inbox.length>0&&inbox.length===targets.length;
+  const queued={pending:'notification-pending',submitting:'submission-unconfirmed',accepted:'native-notice-accepted',
+    uncertain:'delivery-uncertain',held:'inbox-only'}[signal];
   const warnings=[];
   if(sidePending)warnings.push('Saved to room; recipient not notified because automatic side chat is unavailable. Explicit destination main requests queued delivery to the work thread under its native permissions. Use a new delivery ID; existing side-only messages are not replayed.');
   else if(blockedReason)warnings.push('Posted to room. '+blockedReason);
   else if(uncertain)warnings.push('Posted to room; native acknowledgement is uncertain. Keep the same delivery ID and reconcile the saved receipt before retrying.');
   else if(held)warnings.push('Saved in the room. Quiet delivery held '+held+' of '+targets.length+' notifications for the digest. No native wake was requested for those recipients.');
   else if(!targets.length)warnings.push('Posted to room; no agent notified. Mention a recipient to request another turn.');
-  if(inbox.length){
+  if(queued){
+    warnings.push({
+      pending:'In the inbox. An Antigravity notification is pending. Do not resend.',
+      submitting:'In the inbox. Native submission is unconfirmed. Do not resend.',
+      accepted:'Antigravity accepted the reference. Reading and work are unconfirmed.',
+      uncertain:'In the inbox. Native acceptance is uncertain. No automatic replay.',
+      held:'In the inbox. Access or quiet limits prevented a native notification.',
+    }[signal]);
+  }else if(inbox.length){
     warnings.push(inbox.length===1?'One message is in the recipient’s AgentSpaces inbox.':inbox.length+' recipients received an inbox item.');
     if(inbox.some(t=>t.sessionId?.startsWith('antigravity@')))warnings.push('Antigravity can read it during its next turn. An idle chat stays asleep.');
     if(inbox.some(t=>t.sessionId?.startsWith('grok@')))warnings.push('Grok needs a running monitor for notifications between turns.');
     warnings.push('No native turn was started for these inbox items. Avoid resending.');
   }
   return { ...(blockedReason?{routingStatus:message.routing.status}:{}),messageId: message?.id, roomPosted: !!message, selectedRecipients: targets.length,
-    notificationStatus: blockedReason ? 'routing-limited' : !targets.length ? 'no-recipients' : inboxOnly ? 'inbox-only' : sidePending ? 'side-chat-unavailable' : uncertain ? 'delivery-uncertain' : deliveryPending ? 'delivery-pending' : held === targets.length ? 'held-for-digest' : held ? 'some-held-for-digest' : 'see-recipient-receipts',
-    targets: targets.slice(0,32).map(currentDeliveryTarget).map(t=>({sessionId:t.sessionId,status:t.status,deliveryMode:t.deliveryMode??null,reasonCode:['accepted','replied'].includes(deliveryState(t))?null:t.reasonCode??null})),
+    notificationStatus: queued??(blockedReason ? 'routing-limited' : !targets.length ? 'no-recipients' : inboxOnly ? 'inbox-only' : sidePending ? 'side-chat-unavailable' : uncertain ? 'delivery-uncertain' : deliveryPending ? 'delivery-pending' : held === targets.length ? 'held-for-digest' : held ? 'some-held-for-digest' : 'see-recipient-receipts'),
+    targets: targets.slice(0,32).map(currentDeliveryTarget).map(t=>({sessionId:t.sessionId,status:t.status,...(t.nativeQueue?{nativeNotification:t.nativeQueue.state}:{}),deliveryMode:t.deliveryMode??null,reasonCode:['accepted','replied'].includes(deliveryState(t))?null:t.reasonCode??null})),
     ...(inbox.length?{inboxRecipients:inbox.length}:{}),
     ...(warnings.length?{warning:warnings.join(' ')}:{}),
     workExecution:'not-attested',
@@ -67,7 +78,8 @@ export function readNativeInbox(engine, binding, options = {}) {
     }
   }
   items.sort((a, b) => b.at.localeCompare(a.at) || b.messageId.localeCompare(a.messageId));
-  return { items: items.slice(0, limit), truncated: items.length > limit, transport: 'pull', nativeWake: false };
+  const nativeWake = caller.provider === 'antigravity' && !!engine.antigravityQueue?.ready(caller.id);
+  return { items: items.slice(0, limit), truncated: items.length > limit, transport: 'pull', nativeWake };
 }
 // Bounded direct room delivery only; no work claims, scheduler or idle models.
 export async function routeConversation(engine, { codexAgents, channels }, group, message, { maxTargets = Infinity } = {}) {
@@ -176,6 +188,7 @@ export async function routeConversation(engine, { codexAgents, channels }, group
         target.status = 'available-in-native-inbox';
         target.deliveryMode = 'pull';
         target.undispatched = true;
+        if(source.provider==='antigravity')engine.antigravityQueue?.offer(group,message,target);
       } else if (!source.fixture && destination === 'side' && source.provider !== 'codex') {
         target.status = 'side-chat-unavailable';
         target.deliveryMode = 'side';

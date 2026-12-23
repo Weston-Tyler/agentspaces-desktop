@@ -81,6 +81,11 @@ export function clearPreviousDeliveryFailure(record) {
   return record;
 }
 export function currentDeliveryTarget(target) {
+  if (target.nativeQueue?.state && target.status === 'available-in-native-inbox') {
+    const view = { ...target, nativeNotification: target.nativeQueue.state };
+    if (view.nativeNotification !== 'held') delete view.undispatched;
+    return view;
+  }
   if (!advancedDeliveryStates.has(target.status) ||
       !('reason' in target || 'reasonCode' in target || 'undispatched' in target)) return target;
   return clearPreviousDeliveryFailure({ ...target });
@@ -88,6 +93,6 @@ export function currentDeliveryTarget(target) {
 
 export function contributionReceipt(group,message,posting){
  const source=message.source?Object.fromEntries(['sessionId','nativeThreadId','provider','host'].map(key=>[key,message.source[key]])):null;
- const targets=(message.targets??[]).slice(0,32).map(currentDeliveryTarget).map(target=>Object.fromEntries(['sessionId','status','reasonCode','requestId','deliveryMode','undispatched'].filter(key=>target[key]!==undefined).map(key=>[key,target[key]])));
+ const targets=(message.targets??[]).slice(0,32).map(currentDeliveryTarget).map(target=>Object.fromEntries(['sessionId','status','reasonCode','requestId','deliveryMode','undispatched','nativeNotification'].filter(key=>target[key]!==undefined).map(key=>[key,target[key]])));
  return {id:group.id,title:group.title,version:group.version,messageId:message.id,historyPartial:true,receiptOnly:true,reference:messageReference(group,message),...(posting?{posting}:{}),storage:{messageCount:group.messages.length},messages:[{id:message.id,at:message.at,text:message.text.slice(0,240),contentOmitted:message.text.length>240,source,turnId:message.turnId,deliveryId:message.deliveryId,replyTo:message.replyTo,targets,targetCount:(message.targets??[]).length}]};
 }
