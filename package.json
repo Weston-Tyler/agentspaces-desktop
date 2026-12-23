@@ -156,6 +156,7 @@
     "@electron/universal": {
       "minimatch": "11.0.22"
     },
-    "tar": "8.1.12"
+    "tar": "8.1.12",
+    "node-gyp": "13.2.0"
   }
 }

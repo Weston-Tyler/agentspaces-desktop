@@ -109,3 +109,12 @@ test("dependency URLs reject account details, query credentials, untrusted origi
   ]) assert.equal(cleanSource("pkg", source), false);
   assert.equal(cleanSource("@agentspaces/client", "git+https://github.com/badmonkeyai/agentspaces-typescript.git#main"), false);
 });
+
+test("clean native builds use a node-gyp with support for the patched tar extraction API", () => {
+  const builders = Object.entries(lock.packages).filter(([path]) => path.endsWith("/node-gyp"));
+  assert.ok(builders.length);
+  for (const [path, builder] of builders) {
+    const [major, minor] = builder.version.split(".").map(Number);
+    assert.ok(major > 13 || (major === 13 && minor >= 2), path + " cannot extract headers with tar 8");
+  }
+});
