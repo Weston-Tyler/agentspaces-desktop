@@ -18,6 +18,12 @@ The root package manifest is the source of exact MCP, Zod and Claude read-SDK ve
 
 Dependabot maintains repository dependencies. It does not update a separately installed Codex/Claude binary, provide provider consent, restart other controllers or fix a breaking vendor protocol automatically. The app handles compatible Codex protocol updates; incompatible changes stay visible and need an adapter change. Native Claude channel loading, unsupported host/platform capabilities and provider policy remain separate boundaries.
 
+## Release dependency checks
+
+Run `npm ci`, `npm audit`, `npm run check`, `npm test` and `npm run package:dir` from a clean checkout. Linux CI checks the full dependency tree against the registry for high and critical advisories. Every platform also checks the lockfile offline, including nested dependencies, integrity hashes, exact application pins and the approved upstream HTTPS source. A clean audit covers published advisories at the time of the check. Verify the packaged runtime and review changes to the lockfile before distribution.
+
+The builder overrides for tar, minimatch and semver keep older transitive ranges from selecting affected versions. Revisit each override when upgrading the builder. Keep older minimatch consumers outside the affected range on their compatible API. The remote channel installer derives its SDK and transport versions from the same manifest as the application. Updated versions select a separate runtime directory. Existing native conversations may keep already loaded modules until they exit normally.
+
 ## Updates without cancelling native work
 
 Stage candidate source and dependencies in a separate folder first. Run
