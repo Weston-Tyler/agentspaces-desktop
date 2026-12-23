@@ -64,14 +64,17 @@ async function request(path,input){
   const socket=createConnection({path});
   try{
     return await new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>socket.destroy(Error('Timed out')),3000);
+      // Leave room for the companion's 12-second admission cutoff plus
+      // persistence. A late claim stays pending until the next fresh poll.
+      const timer=setTimeout(()=>socket.destroy(Error('Timed out')),18000);
+      const envelope=input.action==='claim'?{...input,requestedAt:Date.now()}:input;
       socket.once('close',()=>{clearTimeout(timer);reject(Error('No response'));});
       socket.once('error',reject);
       socket.once('connect',()=>{
         try{
           const live=privateEntry(path,'isSocket',0o600);
           check(live.ino===expected.ino&&live.dev===expected.dev);
-          socket.write(JSON.stringify(input)+'\n');
+          socket.write(JSON.stringify(envelope)+'\n');
         }catch{reject(Error('Local socket changed'));}
       });
       let bytes=Buffer.alloc(0);

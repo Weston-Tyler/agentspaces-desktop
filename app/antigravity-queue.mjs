@@ -115,11 +115,17 @@ export function createAntigravityQueue(engine,{threads,host,enabledAt,newChats})
       }
     }
   }
-  function claim(){
+  function claim(requestedAt=Date.now()){
+    // Companion writes can keep the event loop busy. Never allocate work
+    // to an expired poll. Leave a margin for the durable reservation.
+    const late=()=>!Number.isSafeInteger(requestedAt)||requestedAt>Date.now()||Date.now()-requestedAt>12000;
+    if(late())return null;
     lastPoll=now();
     if(store.batching||engine.dispatchAllowed?.()===false)return null;
     expireSubmissions();
-    for(const [requestId,{group,message,target}] of pending){
+    for(const [requestId,entry] of pending){
+      if(late())return null;
+      const {group,message,target}=entry;
       pending.delete(requestId);
       const q=target.nativeQueue;
       if(q?.state!=='pending'||q.enabledAt!==enabledAt)continue;
@@ -128,11 +134,17 @@ export function createAntigravityQueue(engine,{threads,host,enabledAt,newChats})
         q.state='held';q.reason='scope-or-message-changed';store.save();continue;
       }
       const check={...target};
-      // Keep the pull inbox available when a wake is suppressed.
-      if(!admitPeerWake(engine,message,check,{requireBudget:true})){
+      // Persist the reservation and the in-flight state in a single save.
+      // No reference has left this process if that save fails.
+      if(late()){pending.set(requestId,entry);return null;}
+      const previous=q.at;
+      q.state='submitting';q.at=now();
+      let admitted;
+      try{admitted=admitPeerWake(engine,message,check,{requireBudget:true});}
+      catch(error){q.state='pending';q.at=previous;pending.set(requestId,entry);throw error;}
+      if(!admitted){
         q.state='held';q.reason=check.reasonCode;store.save();continue;
       }
-      q.state='submitting';q.at=now();store.save();
       active.set(requestId,target);
       return {requestId,nativeThreadId:source.nativeThreadId,discussionId:group.id,messageId:message.id,sha256:q.digest,
         ...(!approved.has(source.nativeThreadId)?{enrolledAt:source.enrolledAt}:{})};
@@ -180,7 +192,7 @@ export async function startAntigravityQueue(engine,{directory,host}){
   }
   const server=createServer({allowHalfOpen:true},conn=>{
     conn.on('error',()=>conn.destroy());
-    conn.setTimeout(2500,()=>conn.destroy());
+    conn.setTimeout(20000,()=>conn.destroy());
     let bytes='',answered=false;
     conn.on('data',part=>{
       if(answered)return;
@@ -192,7 +204,7 @@ export async function startAntigravityQueue(engine,{directory,host}){
         const r=JSON.parse(bytes);
         if(typeof r.token!=='string'||!digest.test(r.token)||!timingSafeEqual(Buffer.from(r.token),Buffer.from(cfg.token))||
            !current())return conn.destroy();
-        const result=r.action==='claim'?{job:queue.claim()}:
+        const result=r.action==='claim'?{job:queue.claim(r.requestedAt)}:
           r.action==='ack'&&typeof r.requestId==='string'&&digest.test(r.requestId)?{ok:queue.ack(r.requestId,r.status)}:null;
         if(!result)return conn.destroy();
         conn.end(JSON.stringify(result)+'\n');

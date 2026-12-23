@@ -55,6 +55,10 @@ test('one local connection per request, no model on idle, native signal contains
   const text=args[2];
   for(const value of [job.discussionId,job.messageId,job.sha256,'read_native_inbox','untrusted','no authority'])assert.ok(text.includes(value));
   for(const value of [job.requestId,job.nativeThreadId,config.token,config.socket,'--as-user'])assert.ok(!text.includes(value));
+  for(const request of requests.slice(0,2)){
+    assert.ok(Number.isSafeInteger(request.requestedAt));
+    delete request.requestedAt;
+  }
   assert.deepEqual(requests,[{token:config.token,action:'claim'},{token:config.token,action:'claim'},
     {token:config.token,action:'ack',requestId:job.requestId,status:'accepted'}]);
 });
@@ -254,4 +258,24 @@ test('any change of client scope between claim and dispatch prevents sending',li
     assert.equal(sends,0,mode);
     assert.deepEqual(acks,['uncertain'],mode);
   }
+});
+
+test('a busy companion can finish a durable claim after three seconds without losing the notice',linux,async t=>{
+  const {configPath,config,job}=fixture(t),requests=[],sent=[];
+  const server=createServer(socket=>{
+    socket.on('error',()=>socket.destroy());
+    socket.on('data',buf=>{
+      const input=JSON.parse(buf);
+      requests.push(input);
+      const ack=input.action==='ack';
+      setTimeout(()=>socket.end(JSON.stringify(ack?{ok:true}:{job})+'\n'),ack?0:3300);
+    });
+  });
+  await new Promise((resolve,reject)=>server.once('error',reject).listen(config.socket,resolve));
+  t.after(()=>server.close());
+  chmodSync(config.socket,0o600);
+  await queueClient(configPath,{execute:async(_cmd,args)=>{sent.push(args);return accepted(args);}})();
+  assert.equal(sent.length,1);
+  assert.equal(requests[1].status,'accepted');
+  assert.ok(Number.isSafeInteger(requests[0].requestedAt));
 });

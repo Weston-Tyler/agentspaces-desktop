@@ -332,3 +332,29 @@ test('automatic delivery requires a current App enrollment, excludes old items a
   f.data.nativeRegistrationDevices[deviceKey].account='different';
   assert.equal(q.ready(f.sessionId),false);
 });
+
+test('a stale sidecar poll leaves requests pending and consumes no budget, fresh admission saves only once',()=>{
+  const f=fixture();
+  const {target,offer}=f.post();offer();
+  assert.equal(f.queue.claim(Date.now()-13000),null);
+  assert.equal(target.nativeQueue.state,'pending');
+  assert.equal(deliveryPolicy(f.engine).reserved,0);
+  const records=[];
+  f.engine.store.save=()=>records.push([deliveryPolicy(f.engine).reserved,target.nativeQueue.state]);
+  const job=f.queue.claim(Date.now());
+  assert.ok(job);
+  assert.deepEqual(records,[[1,'submitting']]);
+  assert.equal(f.queue.claim(Date.now()),null);
+});
+
+test('when the reservation cannot be persisted, retry only before handing any reference to the helper',()=>{
+  const f=fixture();
+  const {target,offer}=f.post();offer();
+  f.engine.store.save=()=>{throw Error('save failed');};
+  assert.throws(()=>f.queue.claim(),/save failed/);
+  assert.equal(deliveryPolicy(f.engine).reserved,0);
+  assert.equal(target.nativeQueue.state,'pending');
+  f.engine.store.save=()=>{};
+  assert.equal(f.queue.claim().requestId,target.requestId);
+  assert.equal(f.queue.claim(),null);
+});
