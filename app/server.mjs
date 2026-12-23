@@ -1,3 +1,4 @@
+import {desktopSetup,startGuidedSetup} from './desktop-setup.mjs';
 import { isDirectApi, directApiStatus } from './api-answer.mjs';
 import { scopedEvidence } from './agent-evidence.mjs';
 import {createProviderInventory} from './provider-inventory.mjs';
@@ -59,6 +60,9 @@ import { NativeAutoInstaller } from './native-auto-install.mjs';
 const ui = fileURLToPath(new URL("../ui/", import.meta.url));
 const staticFiles = {
   "/shell.js": "shell.js",
+  "/setup-guide.txt": "setup-guide.txt",
+  "/setup.js": "setup.js",
+  "/setup.css": "setup.css",
   "/product.css": "product.css",
   "/inter-latin.woff2": "inter-latin.woff2",
   "/optical-bridge.webp": "optical-bridge.webp",
@@ -112,6 +116,7 @@ export async function startServer({
   participantTunnelFactory,
   participantVerifyBridge,
   sourceMetadataResolver = resolveNativeSourceMetadata,
+  localAntigravity,
   automaticInstallLocal,
   automaticInstallRemote,
   nativeThreadAdapterFactory,
@@ -134,7 +139,8 @@ export async function startServer({
   if (!provided) await engine.initialize();
   const inventory=createProviderInventory({engine,background:desktopDiscovery&&backgroundNative,onChange:({host})=>refreshMetadata(host)});
   const partners=createPartnerRooms(engine,{canWrite:()=>!closing&&!updateGate.draining});
-  const desktopStartup = desktopDiscovery ? ensureDesktopDiscovery(engine) : null;
+  if(desktopDiscovery)startGuidedSetup(engine);
+  let desktopStartup = desktopDiscovery ? ensureDesktopDiscovery(engine) : null;
   let connectedWork = null;
   // A restart already has the owner's saved workspace. Reconnect using it
   // without repeating the filesystem inventory and its resource spikes.
@@ -166,7 +172,7 @@ export async function startServer({
       if (!store.data.codexDiscussionNativeReceipts?.[requestId]?.queuedSubmissionId) blockers.push('native-submission-unacknowledged');
     }
     if (Object.values(store.data.channelReceipts ?? {}).some(item => item.status === 'dispatch-allocated')) blockers.push('channel-submission-unacknowledged');
-    if (automaticConnections?.pending?.size) blockers.push('native-setup-running');
+    if (guidedSetup?.busy || automaticConnections?.pending?.size) blockers.push('native-setup-running');
     return blockers;
   } });
   engine.dispatchAllowed = () => backgroundNative && !closing && !updateGate.draining;
@@ -226,7 +232,7 @@ export async function startServer({
     }
   };
   const continuationWaker=new ContinuationWaker(engine,{inspect:id=>codexAgents.inspectContinuation(id),route:(group,message)=>routeConversation(engine,{codexAgents,channels},group,message),dispatchAllowed:()=>!closing&&(!engine.dispatchAllowed||engine.dispatchAllowed())});
-  let connections, participantConnections, sourceBindings, automaticConnections;
+  let connections, participantConnections, sourceBindings, automaticConnections, guidedSetup;
   const terminals = providedTerminals ?? new NativeTerminals({ resolveLaunch: options => connections.resolveLaunch(options) });
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 65536, perMessageDeflate: false });
   const json = (res, status, value) => {
@@ -273,6 +279,7 @@ export async function startServer({
       const file = staticFiles[url.pathname] ?? vendorFiles[url.pathname];
       res.setHeader(
         "Content-Type",
+        file.endsWith(".txt") ? "text/plain; charset=utf-8" :
         file.endsWith(".woff2") ? "font/woff2" :
         file.endsWith(".webp") ? "image/webp" :
         file.endsWith(".css")
@@ -350,7 +357,7 @@ export async function startServer({
         return;
       }
       if (req.method === "GET" && url.pathname === "/api/state" && !connector) {
-        json(res, 200, { ...engine.snapshot(), transportHealth: { bridge: participantConnections.health?.() ?? null, channels: channels.health?.() ?? null }, automaticNativeConnections: automaticConnections.summary(), demoAvailable: allowDemo, connectedWork: connectedWork ? { status: connectedWork.status, stage: connectedWork.stage, partial: connectedWork.partial } : null, desktopPreferences: { connectAll: !!store.data.desktopPreferences?.connectAll }, desktopStartup: desktopStartup ? { ready: desktopStartup.ready, status: desktopStartup.status, retryRequired: desktopStartup.retryRequired } : null });
+        json(res, 200, { ...engine.snapshot(), transportHealth: { bridge: participantConnections.health?.() ?? null, channels: channels.health?.() ?? null }, automaticNativeConnections: automaticConnections.summary(), demoAvailable: allowDemo, connectedWork: connectedWork ? { status: connectedWork.status, stage: connectedWork.stage, partial: connectedWork.partial } : null, desktopPreferences: { guided: !!store.data.desktopPreferences?.guidedSetup, showSetup: store.data.desktopPreferences?.guidedSetup?.show === true, connectAll: !!store.data.desktopPreferences?.connectAll }, desktopStartup: desktopStartup ? { ready: desktopStartup.ready, status: desktopStartup.status, retryRequired: desktopStartup.retryRequired } : null });
         return;
       }
       if (req.method !== "POST") {
@@ -828,6 +835,14 @@ export async function startServer({
         case "/api/discussions/create":
           result = connector ? engine.discussions.createFor(data, connector) : engine.discussions.create(data);
           break;
+        case '/api/desktop/setup':
+          if (data?.action==='check' && Object.keys(data).length===1 && desktopStartup?.retryRequired &&
+              store.data.desktopPreferences?.guidedSetup && !engine.workspace.index && executesHere('local')) {
+            desktopStartup=ensureDesktopDiscovery(engine,{retry:true});
+            await desktopStartup.promise;
+          }
+          result = await guidedSetup.action(data);
+          break;
         case "/api/desktop/connect-all":
           if (data.nativePolicyGranted === true) { store.data.desktopPreferences ??= {}; store.data.desktopPreferences.allowNativeFullAccess = true; store.save(); }
           connectedWork = connectAllOwnedWork(engine, { hosts: data.hosts });
@@ -1040,12 +1055,15 @@ export async function startServer({
   participantConnections = new ParticipantConnections(engine, { root, address, installRemote: participantInstallRemote, tunnelFactory: participantTunnelFactory, verifyBridge: participantVerifyBridge ?? (async options => { const nonce = randomBytes(32).toString('hex'); return bridgeHealth.verify(await probeRemoteBridge({ ...options, nonce }), nonce); }) });
   sourceBindings = new SourceBindings(engine, { root, address, resolveMetadata: sourceMetadataResolver });
   automaticConnections = new NativeAutoInstaller(engine, { sourceBindings, participantConnections, address, installLocal: automaticInstallLocal, installRemote: automaticInstallRemote, refreshNative: host => codexAgents.refreshTools(host) });
+  guidedSetup=desktopSetup({engine,sourceBindings,automaticConnections,address,localAntigravity,
+    platform:provided && localAntigravity && automaticInstallLocal ? localAntigravity.testPlatform : process.platform,
+    enabled:desktopDiscovery && (backgroundNative || !!(provided && automaticInstallLocal))});
   if (desktopDiscovery && store.data.desktopPreferences?.nativeAutoSetup) automaticConnections.setup().catch(() => {});
   // Observe native metadata only in a previously granted workspace. The owning
   // mapper debounces scans and will not attach, resume, or prompt a thread.
   function refreshMetadata(preferredHost){
     const p=engine.workspace.index?.profile;
-    if(!closing && engine.dispatchAllowed() && p?.active && !p.projectOnly && !engine.workspace.index?.fixture && !engine.workspace.running)
+    if(!closing && !guidedSetup?.busy && engine.dispatchAllowed() && p?.active && !p.projectOnly && !engine.workspace.index?.fixture && !engine.workspace.running)
       engine.workspace.refreshRecent({preferredHost});
   }
   const liveDiscovery=desktopDiscovery&&backgroundNative;
@@ -1095,5 +1113,5 @@ export async function startServer({
       if (current.instance === instance) unlinkSync(runtimePath);
     }
   }
-  return { server, engine, store, address, instance, admin, close, updateGate, terminals, channels, connections, participantConnections, sourceBindings, automaticConnections, codexAgents, continuationWaker, headlessJobs, desktopDiscovery: desktopStartup };
+  return { server, engine, store, address, instance, admin, close, updateGate, terminals, channels, connections, participantConnections, sourceBindings, automaticConnections, codexAgents, continuationWaker, headlessJobs, get desktopDiscovery(){return desktopStartup;} };
 }

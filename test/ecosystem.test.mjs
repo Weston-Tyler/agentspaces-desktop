@@ -55,3 +55,15 @@ test('read-only route check is exact, authorized, no bulk activation, revalidate
  await assert.rejects(inspectConnection(engine,{id:s.id},async id=>{permitted=false;return inspect(id)}));
  await assert.rejects(inspectConnection(engine,{id:s.id},inspect));assert.equal(checks,2);
 });
+
+test('Connections shows the difference between an inbox, an armed listener and an unchecked route',async()=>{
+ const {threadDeliveryLabel}=await import('../ui/ecosystem.js');
+ const registered={registered:true,connected:false};
+ assert.equal(threadDeliveryLabel({...registered,route:'native-inbox-pull',provider:'antigravity'}),'Inbox only');
+ assert.equal(threadDeliveryLabel({...registered,route:'native-inbox-pull',provider:'grok'}),'Inbox · optional monitor');
+ assert.equal(threadDeliveryLabel({...registered,route:'native-hook-armed',connected:true}),'Listening for messages');
+ assert.equal(threadDeliveryLabel({...registered,route:'waiting-for-native-hook'}),'Waiting for next turn');
+ assert.equal(threadDeliveryLabel({...registered,route:'native-route-available'}),'Check delivery');
+ assert.equal(threadDeliveryLabel({...registered,route:'unverified'}),'Check delivery');
+ assert.equal(threadDeliveryLabel({registration:'setup-required',connected:true}),'Needs setup');
+});

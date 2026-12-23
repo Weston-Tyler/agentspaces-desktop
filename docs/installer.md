@@ -40,4 +40,20 @@ A new setup uses the generic `remote` alias. Existing setups retain their curren
 
 ## First run on a new computer
 
-Open the installed application, use the provider setup links if no native tool is installed, sign in through Native chat, and select **Connect work on this device**. Discovery and Ask start locally. Adding a second computer is optional; select it in Connected work only after SSH setup. These setup features are included in the alpha.4 downloads.
+### Current source build
+
+On a fresh local workspace, open Desktop from the installed shortcut. Sign in to your AI app as usual. Desktop never needs your provider password.
+
+1. **Choose your first app.** On Windows and Linux, Desktop looks for Codex, Claude Code and supported local Antigravity installations. If your app is missing, use its install link, then choose **Check again**. **I use another app** opens Connections to show what each client supports.
+2. **Review sharing.** Select **Set up** beside one app. **Allow and connect** lets eligible chats in that app share work locally and installs the connector. Blocked chats stay blocked. Setup leaves file indexing off and sends no messages. If installation fails, the sharing choice may already be saved. Review it in **Connected work** before retrying.
+3. **Check a chat.** In that app, ask “Help me set up AgentSpaces.” When you come back, Desktop checks its local registration records. You can also choose **Check for chats**. A saved connector means the settings are in place. A registered chat means Desktop has seen that chat. **Connections → Threads → Check route without sending** tells you whether the chat has a way to receive messages while idle.
+
+**Help from my agent** has [short instructions](../ui/setup-guide.txt) that work offline. The agent can explain one step at a time. Any model usage for that conversation follows your provider’s plan. Desktop itself runs no model for setup.
+
+Choose **Maybe later** to explore. **Settings → Set up apps** lets you return or add another app. If you close the window after adding a connector, the check resumes when you reopen the fresh workspace. Existing workspaces keep their original startup and sharing choices. Setup stops if a device already belongs to another installation.
+
+Use **Connections** for linked computers, custom installations, and other clients. Guided pairing runs only on the local Windows or Linux companion. A linked window, macOS and browser-only apps may show manual steps or detection only. A phone or second computer is optional.
+
+### Published alpha.4
+
+Open the installed app, use the provider setup links if needed, sign in through **Native chat** and select **Connect work on this device**. Add a second computer in **Connected work** only after configuring SSH.

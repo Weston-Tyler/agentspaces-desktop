@@ -14,7 +14,7 @@ const ops=['status','list','reply'];const send=x=>process.stdout.write(JSON.stri
 let init=false;for await(const line of createInterface({input:process.stdin,crlfDelay:Infinity})){
  let m;try{if(line.length>50000)continue;m=JSON.parse(line);if(m.jsonrpc!=='2.0'||m.id===undefined)continue;
  let result;
- if(m.method==='initialize'){init=true;const version=m.params?.protocolVersion;result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(version)?version:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'agentspaces-desktop-reviews',version:'1.0.0'}};}
+ if(m.method==='initialize'){init=true;const version=m.params?.protocolVersion;result={protocolVersion:['2024-11-05','2025-03-26','2025-06-18','2025-11-25'].includes(version)?version:'2025-11-25',capabilities:{tools:{}},instructions:'This connector handles shared reviews only. For setup help, check agentspaces_connection_status. Explain that review access alone cannot join rooms or wake chats. A separate participant connector may be available.',serverInfo:{name:'agentspaces-desktop-reviews',version:'1.0.0'}};}
  else if(!init)throw Error('Initialize first');
  else if(m.method==='ping')result={};
  else if(m.method==='tools/list')result={tools};

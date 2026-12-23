@@ -42,3 +42,21 @@ test('uncertain transport receipt tells callers to reconcile instead of claiming
  const receipt=messageDelivery({id:'saved-message',targets:[{sessionId:'target',status:'uncertain-native-transport'}]});
  assert.equal(receipt.roomPosted,true);assert.equal(receipt.notificationStatus,'delivery-uncertain');assert.equal(receipt.nativeAnswerConfirmed,false);assert.match(receipt.warning,/same delivery ID/);
 });
+
+test('inbox delivery explains Antigravity idle behavior even alongside active recipients',()=>{
+ const inbox={sessionId:'antigravity@local:one',status:'available-in-native-inbox',deliveryMode:'pull'};
+ const active={sessionId:'codex@local:two',status:'queued-awaiting-reply'};
+ const direct=messageDelivery({id:'one',targets:[inbox]});
+ assert.equal(direct.notificationStatus,'inbox-only');
+ assert.match(direct.warning,/Antigravity.*idle/i);
+ const mixed=messageDelivery({id:'two',targets:[inbox,active]});
+ assert.equal(mixed.inboxRecipients,1);
+ assert.match(mixed.warning,/Antigravity/);
+ assert.equal(mixed.nativeAnswerConfirmed,false);
+ const hazard=messageDelivery({id:'three',targets:[inbox,{...active,status:'uncertain-native-transport'}]});
+ assert.equal(hazard.notificationStatus,'delivery-uncertain');
+ assert.match(hazard.warning,/uncertain/);
+ assert.match(hazard.warning,/Antigravity/);
+ assert.doesNotMatch(messageDelivery({targets:[{...inbox,sessionId:'grok@local:other'}]}).warning,/Antigravity/);
+ assert.equal(messageDelivery({targets:[active]}).warning,undefined);
+});

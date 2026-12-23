@@ -84,6 +84,10 @@ The [earlier 0.4.0 transport guide](docs/upstream-040.md) explains compatibility
 
 Download the [v0.1.0-alpha.4 builds](https://github.com/Weston-Tyler/agentspaces-desktop/releases/tag/v0.1.0-alpha.4), then follow the [installation guide](docs/installer.md). Windows setup adds AgentSpaces Desktop to Start/search and Installed apps. The Linux archive includes a per-user applications-menu installer. Existing Codex/Claude tools and sign-in remain prerequisites; packaged builds include their own application Node runtime. [All releases](https://github.com/Weston-Tyler/agentspaces-desktop/releases) retain their version-specific artifacts and checksums.
 
+**Current source build** opens a [three-step setup](docs/installer.md#first-run-on-a-new-computer) on a fresh local workspace. Pick one app, review sharing and check that a chat registers. You can skip setup and return through **Settings → Set up apps**. Ask a connected agent “Help me set up AgentSpaces.” The [instructions](ui/setup-guide.txt) ship inside Desktop and are available offline.
+
+**Published alpha.4** uses the earlier flow.
+
 1. Open AgentSpaces Desktop through its installed launcher.
 2. Use the first-run links to install a supported native tool if needed, then sign in through Native chat. The published alpha uses Codex for Home Ask. In this development branch you can explicitly choose Codex or a cost-limited Claude API answer on a configured computer.
 3. Choose **Connect work on this device**. SSH is optional; select another computer only after configuring its connection.

@@ -246,3 +246,73 @@ test('a client using a cached legacy command reaches updates without native conf
  assert.equal((await client.callTool({name:'fixture',arguments:{}})).content[0].text,'new');assert.equal(transport.pid,pid);
  assert.equal(readFileSync(f.nativePath,'utf8'),nativeBefore);assert.equal(f.calls.filter(c=>c.args[1]==='add').length,1);
 });
+
+test('fresh packaged setup loads the installed dependencies offline and serves the real tool catalog', async t => {
+  const { existsSync, rmSync } = await import('node:fs');
+  const { execFileSync } = await import('node:child_process');
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+  const f = fixture('codex');
+  let client;
+  t.after(async()=>{
+    try{ await client?.close(); }
+    finally{ rmSync(f.home,{recursive:true,force:true,maxRetries:4}); }
+  });
+  const read = name => readFileSync(new URL('../app/native-' + name + '.mjs', import.meta.url), 'utf8');
+  const sources = { entry: read('managed-entry'), bootstrap: read('bootstrap-mcp'), channel: read('bootstrap-channel'), hook: read('session-hook'), inbox: read('inbox-hook') };
+  const options = {
+    ...f.options, sources, nodeBinary: process.execPath, installDependencies: true, bundled: true,
+    runCLI(binary, args, options) {
+      if (binary === f.binary) return f.options.runCLI(binary, args, options);
+      assert.equal(binary, process.execPath, 'no package manager or shell is required');
+      assert.equal(args[0], '--input-type=module');
+      return execFileSync(binary, args, options);
+    }
+  };
+  const setup = await installOnCurrentHost(options);
+  const base = join(f.home, '.agentspaces-desktop-native', 'automatic');
+  assert.equal(existsSync(join(base, 'node_modules')), false);
+  const transport = new StdioClientTransport({command:process.execPath, args:[setup.bootstrapPath, '--config', setup.configPath], cwd:f.home, stderr:'pipe'});
+  client = new Client({name:'offline-setup-test',version:'1.0.0'});
+  await client.connect(transport);
+  const selection=join(base,'managed','current.json');
+  const before=statSync(selection,{bigint:true}).mtimeNs;
+  assert.ok((await client.listTools()).tools.some(tool => tool.name === 'ensure_native_connection'));
+  await installOnCurrentHost(options);
+  assert.equal(statSync(selection,{bigint:true}).mtimeNs,before,'An identical setup must leave the live pointer alone');
+  assert.equal(f.calls.filter(c=>c.args[1]==='add').length, 1);
+  assert.ok((await client.listTools()).tools.some(tool => tool.name === 'register_native_source'));
+});
+
+test('packaged setup refuses a stale bundled dependency before changing native configuration', async t => {
+  const { rmSync } = await import('node:fs');
+  const f = fixture('claude');
+  t.after(() => rmSync(f.home,{recursive:true,force:true}));
+  const before = readFileSync(f.nativePath, 'utf8');
+  await assert.rejects(installOnCurrentHost({...f.options,installDependencies:true,bundled:true,versions:{...f.options.versions,ws:'0.0.1'}}), /Bundled native dependency/);
+  assert.equal(f.calls.length, 0);
+  assert.equal(readFileSync(f.nativePath, 'utf8'), before);
+});
+
+test('first pairing preserves another companion’s device and leaves no device after a failed CLI write',async t=>{
+  const {existsSync,rmSync}=await import('node:fs');
+  for(const provider of ['claude','codex']){
+    const f=fixture(provider),opts={...f.options,firstPairing:true};
+    t.after(()=>rmSync(f.home,{recursive:true,force:true}));
+    const base=join(f.home,'.agentspaces-desktop-native','automatic');
+    const first=await installOnCurrentHost(f.options);
+    const original=readFileSync(first.configPath,'utf8');
+    await assert.rejects(installOnCurrentHost({...opts,config:{...opts.config,token:'b'.repeat(64)}}),/device already exists/);
+    assert.equal(readFileSync(first.configPath,'utf8'),original);
+    assert.equal(readFileSync(join(base,'OWNER'),'utf8'),'agentspaces-automatic-native-v1');
+    const g=fixture(provider);
+    t.after(()=>rmSync(g.home,{recursive:true,force:true}));
+    const device=join(g.home,'.agentspaces-desktop-native','automatic',provider,'device.json');
+    await assert.rejects(installOnCurrentHost({...g.options,firstPairing:true,runCLI:(file,args)=>{
+      if(args[1]==='add')throw Error('failed add');
+      return g.options.runCLI(file,args);
+    }}),/failed add/);
+    assert.equal(existsSync(device),false);
+    assert.equal((await installOnCurrentHost({...g.options,firstPairing:true})).status,'native-config-installed');
+  }
+});

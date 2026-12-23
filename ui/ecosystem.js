@@ -22,6 +22,37 @@ function stat(box,num,label){const x=el('div');x.append(el('b',num),el('span',la
 function field(title,input){if(input.matches('input,select,textarea'))input.setAttribute('aria-label',title);const label=el('label',title);label.append(input);return label}
 function link(page,title){const b=el('button',title);b.type='button';b.dataset.page=page;return b}
 function error(node,e){node.textContent=e.message||'Please check the companion and try again.'}
+export function threadDeliveryLabel(chat){
+ if(!chat.registered)return {'awaiting-native-use':'Waiting for first use','connector-only':'Confirm in chat',
+   'needs-reverification':'Verify again','setup-required':'Needs setup'}[chat.registration]??'Check setup';
+ if(chat.route==='native-inbox-pull')return chat.provider==='grok'?'Inbox · optional monitor':'Inbox only';
+ if(chat.route==='waiting-for-native-hook')return 'Waiting for next turn';
+ if(chat.route==='native-opt-in-or-connection-required')return 'Connection needed';
+ if(['source-grant-unavailable','native-wake-route-unavailable'].includes(chat.route))return 'Delivery unavailable';
+ return chat.connected?'Listening for messages':'Check delivery';
+}
+function appStatus(p){
+ const status=p.running?'Running':p.installed?'Installed':'Last seen';
+ return p.name+' · '+status+(p.reviewPaired?' · Shared reviews paired':'');
+}
+function showApps(host,providers){
+ const families=new Set();
+ // List registration once per provider. The executable that was detected
+ // might not be the client that registered a particular conversation.
+ for(const p of providers.filter(p=>p.connection==='native'&&p.family)){
+   families.add(p.family);
+   const entry=row(host,p.familyLabel+' chats',p.description,tag(p.accessLabel,true),tag(p.inboundLabel));
+   const clients=providers.filter(q=>q.family===p.family&&(q.installed||q.running||q.reviewPaired));
+   if(clients.length)entry.firstChild.append(el('small',clients.map(appStatus).join('  /  ')));
+ }
+ for(const p of providers){
+   if(families.has(p.family))continue;
+   const status=p.connection==='unavailable'?'Last seen':p.running?'Running':p.installed?'Installed':'Saved registration';
+   const label=p.accessLabel??(p.connection==='native'?p.sessions+' registered':p.connection==='handoff'?'Shared reviews only':'Check setup');
+   row(host,p.name,p.description,tag(status),tag(label,p.connection==='native'||p.connection==='handoff'));
+ }
+ if(!providers.length)host.append(el('p','No apps found yet. Open a supported app, then choose Check now.'));
+}
 function tabs(root,options,first){
  const group=el('div',null,'eco-tabs'),body=el('div');root.append(group,body);
  const nodes=options.map(([label,mount])=>{
@@ -47,12 +78,12 @@ async function network(root,api,notice){
  root.replaceChildren();const stats=el('section',null,'eco-stats');root.append(stats);
  function summary(){
    stats.replaceChildren();const {inventory:i,directory:d,policy:p}=data;
-   stat(stats,i.providers.filter(p=>p.installed||p.running).length,'App entries');stat(stats,d.total.toLocaleString(),'Eligible threads');stat(stats,d.registered.toLocaleString(),'Registered');
+   stat(stats,i.providers.filter(p=>p.installed||p.running).length,'Apps found');stat(stats,d.total.toLocaleString(),'Eligible threads');stat(stats,d.registered.toLocaleString(),'Registered');
    stat(stats,p.enabled?p.remaining:'Off',p.enabled?'Wakes left today':'Wake limits');
  }
  summary();
  tabs(root,[['Apps',box=>{
-   const section=panel(box,'On your computers','Checks app and process names on connected computers. No conversation is opened.');
+   const section=panel(box,'On your computers','An installed app can have many chats. Select Threads to check which ones can receive messages. Checking never starts a chat.');
    const list=el('div'),progress=el('p');progress.setAttribute('role','status');
    const refresh=async manual=>{
      try{
@@ -75,13 +106,12 @@ async function network(root,api,notice){
        list.append(help);
      }
      for(const h of i.hosts){
-       const host=el('div',null,'eco-host');line(host,el('h3',h.label+' · '+(h.platform??h.id)),tag(h.status,h.status==='ready'),el('small',date(h.observedAt)));list.append(host);
+       const platform={win32:'Windows',darwin:'macOS',linux:'Linux'}[h.platform];
+       const host=el('div',null,'eco-host');line(host,el('h3',platform?h.label+' · '+platform:h.label),tag(h.status,h.status==='ready'),el('small',date(h.observedAt)));list.append(host);
        if(h.presenceOnly)host.append(el('small','Read-only app inventory'));
        if(h.error)host.append(el('p',h.error));
-       for(const p of i.providers.filter(p=>p.host===h.id)){
-         const label={'inventory-only':'Presence only',native:p.sessions+' registered',handoff:'Saved handoff',unconfigured:'Setup needed',unavailable:'Last seen'}[p.connection];
-         row(host,p.name+' · '+p.kind,p.description,tag(h.status==='stale'?'Stale':p.running?'Running':p.installed?'Installed':'History'),tag(label,['native','handoff'].includes(p.connection)));
-       }
+       const apps=i.providers.filter(p=>p.host===h.id);
+       if(apps.length||h.status==='ready')showApps(host,apps);
      }
      if(!i.hosts.length)list.append(el('p','Choose a connected workspace to check your computers.'));
      if(i.changes.length){list.append(el('h3','Recent changes'));for(const v of i.changes.slice(0,8))row(list,v.name+' · '+v.type,v.host+' · '+date(v.at))}
@@ -104,8 +134,9 @@ async function network(root,api,notice){
        count.textContent=d.matched?(offset+1)+'–'+(offset+d.items.length)+' of '+d.matched+' matches':'No matching eligible threads';
        for(const x of d.items){
          const details=el('details'),head=el('summary',(x.title||'Untitled')+' · '+x.provider+' on '+x.host);
-         const registrationLabel={'awaiting-native-use':'Waiting for native use','connector-only':'Connector only','needs-reverification':'Verify again','setup-required':'Needs setup',registered:'Registered'};
-         head.append(tag(x.connected?'Transport connected':registrationLabel[x.registration]??'Check setup',x.connected));
+         const label=threadDeliveryLabel(x);
+         if(x.registered)head.append(tag('Registered',true));
+         head.append(tag(label,label==='Listening for messages'));
          const address=link('discussions','Prepare group chat');address.dataset.entry=x.id;
          details.append(head,el('p',x.detail),el('small',x.id+' · '+x.route+(x.lastActivity?' · Last activity '+date(x.lastActivity):'')));
          const controls=line(details,address,link('settings','Review setup'));

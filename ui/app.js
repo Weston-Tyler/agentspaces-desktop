@@ -1,3 +1,4 @@
+import {mountSetup} from "./setup.js";
 import { syncShell } from "./shell.js";
 import {mountEcosystem} from './ecosystem.js';
 const ecosystemPage=new URL(location.href).searchParams.get('view');
@@ -20,6 +21,7 @@ import {
   workspaceFilter,
 } from "./workspace.js";
 function preferredLanding(){try{return localStorage.getItem("as.open.coordinator")!=="no"?"coordinator":"home";}catch{return "home";}}
+let initialPage=true;
 let state,
   page = discussionLocation(location.href)?'discussions':['network','partners'].includes(ecosystemPage)?ecosystemPage:
     new URL(location.href).searchParams.get("view") === "coordinator" ? "coordinator" : new URL(location.href).searchParams.get("view") === "advanced"
@@ -95,6 +97,10 @@ function notice(message, error = false) {
 }
 async function refresh() {
   state = await api("state");
+  if (initialPage && ecosystemPage==="setup")page="setup";
+  if (initialPage && !ecosystemPage && !discussionLocation(location.href) &&
+      state.desktopPreferences?.showSetup && state.mode!=="fixture") page="setup";
+  initialPage=false;
   render();
   scheduleDiscoveryPoll();
 }
@@ -106,7 +112,7 @@ function scheduleDiscoveryPoll() {
     try {
       state = await api("state");
       // Keep a running terminal intact while its source list updates.
-      if (["network","partners","home","coordinator"].includes(page) || (page === "native" && document.querySelector("#view .xterm")))
+      if (["setup","network","partners","home","coordinator"].includes(page) || (page === "native" && document.querySelector("#view .xterm")))
         window.dispatchEvent(new CustomEvent("agentspaces-catalog", { detail: state }));
       else render();
       scheduleDiscoveryPoll();
@@ -114,6 +120,7 @@ function scheduleDiscoveryPoll() {
   }, 1500);
 }
 const titles = {
+  setup: ["Set up apps","Set up apps","Connect your own tools."],
   network: ["Connections","Apps and conversations","Check how a request will reach someone before you send it."],
   partners: ["Partner spaces","Work across companies","Keep shared decisions separate from private work."],
   digest: ["Digest", "Recent shared evidence.", "Read room, work, decision and artifact records without waking agents."],
@@ -199,7 +206,7 @@ function render() {
       ? "Synthetic sample workspace"
       : state.localOS + " alpha";
   $("#view").innerHTML = {
-    network: () => "", partners: () => "",
+    setup: () => "", network: () => "", partners: () => "",
     coordinator: () => "",
     home: () => "",
     native: () => "",
@@ -222,13 +229,32 @@ function render() {
       filters.project = "all";
     showResults();
   }
+  if (state.desktopPreferences?.guided && state.mode!=="fixture" &&
+      (!state.workspace?.profile?.active || state.workspace.profile.policy!=="local-retrieval") &&
+      ["coordinator","board","decisions","machines"].includes(page)) {
+    $("#view").innerHTML = `<section class="card setup-empty"><h2>Start when you’re ready.</h2>
+      <p>Connect one app to bring questions, decisions and updates into this workspace. You can also look around before choosing what to share.</p>
+      <div class="actions"><button class="primary" data-page="setup">Set up an app</button>
+      <button class="secondary" data-page="network">See available apps</button>
+      <button class="subtle" data-page="workspace">Review sharing settings</button></div></section>`;
+    return;
+  }
+  if (page==="setup") mountSetup($("#view"), {api, state, leave:async destination=>{
+    page=destination??preferredLanding();
+    await refresh();
+  }});
   if (["network","partners"].includes(page)) mountEcosystem($("#view"),{api,notice,page});
   if (page==="coordinator") mountCoordinator($("#view"),{api,notice,openDraft:async draft=>{modelDraft=draft;page="home";await refresh();}});
   if (["decisions","machines"].includes(page)) mountCoordination($("#view"), { api, notice, page, targetEntry });
   if (page === "usage") mountProviderRouting($("#provider-routing"), { api, notice });
   if (page === "digest") mountDigest($("#view"), { api, notice });
   if (page === "board") mountWorkBoard($("#view"), { api, notice, targetEntry });
-  if (page === "settings") nativeControls(state, { api, notice });
+  if (page === "settings") {
+    nativeControls(state, { api, notice });
+    const button=document.createElement("button");
+    button.className="primary setup-return";button.textContent="Set up apps";button.dataset.page="setup";
+    $("#view").prepend(button);
+  }
   if (page === "home") {mountHomeChat($("#view"), { api, notice, state, draft:modelDraft });modelDraft=null;}
   if (page === "native") mountNativeChat($("#view"), state, { api, notice });
   if (page === "advanced")

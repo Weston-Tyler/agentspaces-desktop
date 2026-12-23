@@ -42,6 +42,37 @@ export const providerDefinitions=[
 ];
 const byId=new Map(providerDefinitions.map(d=>[d.id,d]));
 
+// A binding identifies a provider and computer, not which of its apps owns
+// the chat. Keep counts on a single row even when several apps are visible.
+const relatedClients={'codex-app':'codex','claude-app':'claude',agy:'antigravity','antigravity-ide':'antigravity'};
+const familyNames={codex:'Codex',claude:'Claude',grok:'Grok Build',antigravity:'Antigravity'};
+const inboundNames={'per-chat':'Check each chat',inbox:'Inbox only',monitor:'Inbox · optional monitor',
+  none:'No chat delivery',unknown:'Check connection'};
+
+function connectionInfo(spec,family,connection,sessions,relatedChats,platform){
+  const info=(accessLabel,inbound,description)=>({accessLabel,inbound,inboundLabel:inboundNames[inbound],description});
+  if(connection==='unavailable')return info('Last seen','unknown','Reconnect this computer to check its apps and chats.');
+  if(connection==='inventory-only')return info('Presence only','none','Only app names are visible. Chats and files stay private.');
+  if(connection==='native'){
+    const access=sessions===1?'1 chat registered':sessions+' chats registered';
+    if(family==='antigravity')return info(access,'inbox',
+      'Chats can read their inbox. With inbox checks on, new messages appear during normal activity. Idle chats stay asleep.');
+    if(family==='grok')return info(access,'monitor',
+      'Chats can read their inbox. Automatic notifications need a monitor running in that Grok chat.');
+    return info(access,'per-chat','Open Threads to check whether a specific chat can receive a message while idle.');
+  }
+  const separate=spec.id==='gemini'?'Gemini CLI is separate from Antigravity. ':'';
+  if(connection==='handoff')return info('Shared reviews only','none',
+    separate+'This client can answer reviews you share in Coordinator. It cannot receive chat messages.');
+  if(relatedChats)return info('See '+familyNames[family]+' chats','unknown',
+    'Open Threads to check a registered chat. Its registration does not identify which app it uses.');
+  if(family==='antigravity'&&['linux','win32'].includes(platform))return info('Setup needed','none',
+    'In an Antigravity workspace, use the participant connection to register this chat. A shared review alone cannot do this.');
+  if(spec.native&&family!=='antigravity')return info('Setup needed','none',
+    'Connect this tool in Settings, then ask the chat to check its AgentSpaces connection.');
+  return info('Manual handoff','none',separate+'Save a handoff in Coordinator to share a question with this tool.');
+}
+
 // Also runs over the already configured SSH route. The response contains known
 // identifiers and booleans only. No user-derived input enters a shell command.
 export async function observeProviderApps(definitions,options={}){
@@ -226,7 +257,9 @@ export function createProviderInventory({engine,observe=observeHost,inventoryHos
         platform:c?.platform??null,status:c?.rows?stale?'stale':'ready':stale?'unavailable':'pending',
         observedAt:c?.at??null,error:c?.error??(c?.processCheck===false?'Running apps could not be checked.':null)});
       for(const spec of providerDefinitions){
-        const row=c?.rows?.get(spec.id),sessions=!presenceOnly&&spec.native?active.get(id+':'+spec.native)??0:0;
+        const family=spec.native??relatedClients[spec.id]??null;
+        const relatedChats=!presenceOnly&&family?active.get(id+':'+family)??0:0;
+        const row=c?.rows?.get(spec.id),sessions=spec.native?relatedChats:0;
         if(!row&&!sessions)continue;
         const profile=engine.workspace.index?.profile;
         const realm=JSON.stringify([profile?.id,profile?.account]),devices=engine.store.data.antigravityReviews?.devices??{};
@@ -235,13 +268,11 @@ export function createProviderInventory({engine,observe=observeHost,inventoryHos
           (spec.id==='antigravity'&&c?.legacyAntigravity&&Object.values(devices).some(d=>d.realm===realm&&(d.client??'antigravity')==='antigravity')));
         const native=!!spec.native&&sessions>0;
         const connection=stale?'unavailable':presenceOnly?'inventory-only':native?'native':handoff?'handoff':'unconfigured';
-        const description=stale?'Last seen on an unavailable computer.':presenceOnly?'App presence only. No chats, files or delivery access.':native&&spec.native==='antigravity'?
-          'Registered chats can check their own inbox. No automatic wake.':native?
-          'Registered threads. Each chat has its own access and wake checks.':handoff?
-          'Share a saved handoff with a paired device. Chat wake is unavailable.':
-          spec.native?'Open the native connector to register a permitted thread.':'Detected. You can export a handoff for this tool.';
         providers.push({id:spec.id,name:spec.name,kind:spec.kind,host:id,installed:row?.installed??false,
-          running:!stale&&!!row?.running,connection,sessions,description,firstSeenAt:row?.since??null,lastSeenAt:row?c.at:null});
+          running:!stale&&!!row?.running,connection,sessions,family,familyLabel:familyNames[family]??null,
+          reviewPaired:!stale&&!presenceOnly&&!!handoff,
+          ...connectionInfo(spec,family,connection,sessions,relatedChats,c?.platform),
+          firstSeenAt:row?.since??null,lastSeenAt:row?c.at:null});
       }
     }
     const good=hosts.filter(h=>h.status==='ready').length;
