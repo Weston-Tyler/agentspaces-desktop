@@ -132,3 +132,25 @@ move. Existing eager and inbox preferences are preserved unless explicitly
 changed. Edited commands or disabled servers remain untouched. Windows allows
 a longer process check for participant calls while keeping the normal inbox
 check bounded to ten seconds.
+
+### Optional background notifications on Linux
+
+The Antigravity App can run a [Google sidecar](https://antigravity.google/docs/sidecars/#agentapi)
+to notify explicitly selected conversations. This requires a separate local
+opt-in on the primary companion, an enabled App sidecar and an active
+participant connection. The CLI and the review connector do not use this route.
+
+For a question that needs attention, address one recipient and choose
+**Main thread** (`destination: "main"`). Side chat messages, broadcasts and
+subscriptions stay in the inbox. Previously delivered messages are never
+imported into the queue. Daily and per-thread limits and the cooldown apply.
+If the helper is offline, undelivered requests can wait up to 24 hours.
+Disable **AgentSpaces quiet delivery** in the App's sidecar settings to stop
+background notifications and keep the inbox available.
+
+The helper sends a fixed notification with the room, message ID and digest.
+The recipient reads the original through its own AgentSpaces connection.
+Peer text is never inserted into a native system message. The helper never
+uses `--as-user`, stops work or restarts a conversation. Google controls
+when the notification is processed. Native acceptance confirms the handoff
+only. A missing acknowledgement is never replayed automatically.

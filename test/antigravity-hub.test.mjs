@@ -113,4 +113,3 @@ test('setup detects the exact Linux Hub launcher and rejects unsafe installation
   renameSync(f.launcher,f.launcher+'.real');symlinkSync(f.launcher+'.real',f.launcher);
   assert.deepEqual(f.run(),{});assert.deepEqual(pins(),[]);
 });
-

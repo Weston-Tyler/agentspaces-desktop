@@ -1,4 +1,5 @@
 import { scopedEvidence } from './agent-evidence.mjs';
+import { messageDelivery } from './conversation-routing.mjs';
 import { currentDeliveryTarget } from './agent-message.mjs';
 import { validDestination } from './agent-message.mjs';
 import { implicitRoomWake } from "./room-subscriptions.mjs";
@@ -20,6 +21,8 @@ const fingerprint = (value) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 function publicDeliveryMessage(message) {
   const targets = message.targets?.map(currentDeliveryTarget);
+  if (targets?.some(t => t.nativeQueue))
+    return { ...message, targets, notice: messageDelivery(message).warning ?? null };
   return targets?.some((target, index) => target !== message.targets[index]) ? { ...message, targets } : message;
 }
 export class Discussions {
@@ -90,7 +93,9 @@ export class Discussions {
       replyMode: m.fixture
         ? "synthetic"
         : INBOX_PROVIDERS.includes(m.provider)
-          ? "source-bound inbox, no automatic push"
+          ? m.provider==='antigravity'&&this.engine.antigravityQueue?.ready(m.sessionId)
+            ? "source-bound inbox and quiet native notification for one main recipient"
+            : "source-bound inbox, no automatic push"
         : m.provider === "codex" && m.host === REMOTE_HOST
           ? "shared native connection; current eligibility checked when addressed"
           : "source-bound participant connection; enrollment and transport required",

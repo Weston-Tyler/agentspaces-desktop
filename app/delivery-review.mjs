@@ -22,7 +22,12 @@ export function deliveryState(target,effect={},receipt={},channel={}) {
   // Steering may record an unrelated, already running turn even before dispatch.
   if(receipt.deliveryMode==='queue'&&receipt.nativeTurnId&&turnStates.has(receipt.status))return turnStates.get(receipt.status);
   if(states.some(s=>accepted.has(s))||records.some(row=>row.queuedSubmissionId||row.acceptedAt))return 'accepted';
-  if(states.includes('available-in-native-inbox'))return 'inbox';
+  if(states.includes('available-in-native-inbox')){
+    if(target.nativeQueue?.state==='accepted')return 'accepted';
+    if(target.nativeQueue?.state==='pending')return 'pending';
+    if(['uncertain','submitting'].includes(target.nativeQueue?.state))return 'unknown';
+    return 'inbox';
+  }
   if(records.some(row=>row.uncertainOutcome||row.nativeTurnId)||states.some(s=>uncertain.has(s)))return 'unknown';
   if(states.includes('held-for-digest'))return 'digest';
   if(states.includes('side-chat-unavailable'))return 'side-unavailable';

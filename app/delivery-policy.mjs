@@ -68,14 +68,14 @@ export function changeDeliveryPolicy(engine,input) {
 
 // Called once, synchronously, after room/grant checks and before a new native
 // effect. No wake is inferred from a receipt. Recovery owns the same reservation.
-export function admitPeerWake(engine,message,target) {
-  if (!message.source?.sessionId || message.nativeOwnerDecision || message.continuation ||
-      engine.store.data.deliveryPolicy?.settings?.enabled !== true) return true;
+export function admitPeerWake(engine,message,target,{requireBudget=false}={}) {
+  if (!requireBudget && (!message.source?.sessionId || message.nativeOwnerDecision || message.continuation ||
+      engine.store.data.deliveryPolicy?.settings?.enabled !== true)) return true;
   const now = engine.clock();
   const state = snapshot(engine,now);
   const {settings,reservations,reasons} = state;
   const recipient = hash(target.sessionId);
-  const fingerprint = hash([message.source.sessionId,recipient,target.destination,
+  const fingerprint = hash([message.source?.sessionId??'desktop-owner',recipient,target.destination,
     message.replyTo ?? null,message.text.trim()]);
   const broad = target.implicitSubscription || message.audienceBroadcast || message.targets.length > 1 ||
     message.deliveryClass === 'broadcast' || /(?:^|\s)@(?:all\b|topic\(|recent\()/i.test(message.text);
