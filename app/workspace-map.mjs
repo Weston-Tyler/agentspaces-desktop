@@ -21,7 +21,7 @@ function previousHostGraph(index, host) {
 export function scopePathExcluded(path, host, exclusions = []) {
   if (
     typeof path !== "string" ||
-    /(?:^|[\\/])(?:patent[ _-]?foundations|\.agentspaces-desktop(?:-native)?)(?:[\\/]|$)/i.test(path)
+    /(?:^|[\\/])(?:patent[ _-]?foundations|device-pairing|company-pairings|\.agentspaces-desktop(?:-native)?)(?:[\\/]|$)/i.test(path)
   )
     return true;
   const norm = (p) => normalizeHostPath(p, host);

@@ -213,7 +213,7 @@ test("MCP protocol advertises source and group tools and preserves native reques
   const client = new Client({ name: "fixture-native-bootstrap-client", version: "1" }), [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
   await bootstrap.server.connect(serverTransport); await client.connect(clientTransport);
   const advertised = (await client.listTools()).tools;
-  assert.equal(advertised.length, 43);
+  assert.equal(advertised.length, 47);
   assert.equal(advertised.find(t=>t.name==='search_historical_findings').annotations.readOnlyHint,true);
   assert.equal(advertised.find(t=>t.name==='read_historical_finding').annotations.readOnlyHint,true);
   const briefTool=advertised.find(tool=>tool.name==="read_workstream_brief");assert.equal(briefTool.annotations.readOnlyHint,true);assert.deepEqual(briefTool.inputSchema.required,["entryId"]);

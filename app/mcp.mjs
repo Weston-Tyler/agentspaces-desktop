@@ -1,4 +1,5 @@
 import { evidenceJson } from './agent-evidence.mjs';
+import { registerBusinessTools } from './native-bootstrap-mcp.mjs';
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -73,6 +74,7 @@ async function call(path, data) {
     };
   return { content: [{ type: "text", text: evidenceJson(value) }] };
 }
+registerBusinessTools(server,call);
 for (const [name, tool] of Object.entries(coordinationTools)) {
   server.registerTool(name,{description:tool.description,inputSchema:name==='read_fabric_observations'?tool.schema:tool.schema.shape,annotations:{readOnlyHint:!tool.write,destructiveHint:false,openWorldHint:false}},async args=>call(tool.path,tool.schema.parse(args)));
 }

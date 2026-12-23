@@ -1,0 +1,45 @@
+#view .business{container-type:inline-size;position:relative}
+#view .business :is(h2,h3,p,small,form,pre,dl,dd){margin:0}
+#view .business :is(h2,h3,p,small,dd){overflow-wrap:anywhere}
+#view .business h2{font-size:21px}
+#view .business h2:focus{outline:none}
+#view .biz-top,#view .biz-actions,#view .biz-draft{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+#view .biz-top,#view .biz-draft{justify-content:space-between}
+#view .biz-body,#view .business form{display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
+#view .biz-body:not(:empty){margin-top:15px}
+#view .business p{max-width:78ch}
+#view .business small{color:var(--muted);font-size:13px}
+#view .business label{display:grid;gap:7px;margin:0}
+#view .business :is(input:not([type=checkbox]),select,textarea){width:100%;font-size:14px;letter-spacing:-.01em;font-weight:430}
+#view .biz-grant,#view .biz-draft{border-top:1px solid var(--border);padding-top:17px}
+#view .biz-grant{display:grid;gap:12px 18px;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;padding-bottom:0}
+#view .biz-grant .biz-actions{justify-content:end}
+#view .biz-info{display:grid;gap:3px;flex:1 1 240px}
+#view .biz-info h3{font-size:17px}
+#view .biz-check{grid-column:1/-1;display:grid;gap:8px}
+#view .biz-check:empty,#view .business .biz-notice:empty{display:none}
+#view .biz-state{font-size:12px;font-weight:515;color:var(--muted)}
+#view .biz-state:before{content:"";display:inline-block;width:7px;height:7px;margin-right:6px;background:currentColor;border-radius:50%;vertical-align:1px}
+#view .biz-active{color:#136b48}
+#view .biz-facts{display:grid;gap:7px 20px;grid-template-columns:auto minmax(0,1fr);padding:16px 20px;border-radius:13px;background:var(--paper);font-size:13px;line-height:1.55}
+#view .biz-facts dt{color:var(--muted);font-weight:500}
+#view .biz-facts dd{unicode-bidi:plaintext}
+#view .business .biz-fields{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+#view .business label.biz-agree{display:flex;align-items:flex-start;font-size:14px;font-weight:465;cursor:pointer;gap:10px}
+#view .business .biz-agree input{flex:none;margin-top:2px}
+#view .business .biz-text{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext;max-height:36vh;overflow:auto;padding:19px 20px;background:white;border:1px solid #d9dbe2;border-radius:13px;color:var(--ink);font:430 15px/1.55 "AS Inter",system-ui,sans-serif}
+#view .business details{padding:0;border:none}
+#view .business summary{color:#145ab5}
+#view .biz-notice{margin-top:16px;padding:12px 16px;border-radius:12px;background:#eff5fc;color:#18457e}
+#view .biz-notice[role=alert]{color:#952e1c;background:#fff3ed}
+@container(max-width:850px){
+  #view .biz-grant{grid-template-columns:minmax(0,1fr) auto;align-items:start}
+  #view .biz-grant .biz-actions{grid-column:1/-1;justify-content:start}
+}
+@container(max-width:530px){
+  #view .biz-facts,#view .business .biz-fields{grid-template-columns:minmax(0,1fr)}
+  #view .biz-facts{gap:2px;padding:13px 15px}
+  #view .biz-facts dd+dt{margin-top:8px}
+  #view .business .biz-actions{gap:8px}
+  #view .business .biz-text{padding:14px}
+}

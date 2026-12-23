@@ -384,3 +384,12 @@ test('direct source roots and saved workspace rows cannot expose companion keys'
   }
   assert.equal(excludedPath('/shared/agentspaces-desktop/docs/overview.md'),false);
 });
+
+test('device keys and signed partner review files are excluded from direct and restored workspace roots',()=>{
+  for(const p of ['/var/local/desktop/company-pairings/id/agent-key/draft-sample.json',
+    'C:\\Data\\Desktop\\COMPANY-PAIRINGS\\id\\agent-key\\device.json','/srv/desktop/device-pairing/host/key.json']){
+    assert.equal(excludedPath(p),true);
+    assert.equal(scopePathExcluded(p,'remote'),true);
+  }
+  assert.equal(excludedPath('/shared/project/device-pairing.md'),false);
+});

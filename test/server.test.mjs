@@ -148,7 +148,7 @@ test("real MCP SDK transport retrieves a fixture finding without invoking a mode
     }),
   );
   const tools = await client.listTools();
-  assert.equal(tools.tools.length, 42);
+  assert.equal(tools.tools.length, 46);
   assert.equal(tools.tools.find(t=>t.name==='search_historical_findings').annotations.readOnlyHint,true);
   assert.equal(tools.tools.find(t=>t.name==="read_workstream_brief").annotations.readOnlyHint,true);
   assert.equal(tools.tools.find(tool=>tool.name==='read_fabric_observations').annotations.readOnlyHint, true);

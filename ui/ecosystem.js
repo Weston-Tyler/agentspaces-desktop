@@ -2,6 +2,7 @@ import {readCard} from './review-handoff.js';
 import {networkSurface,readSurface} from './space-surface.js';
 import {replyComposer} from './outbox-reply.js';
 import {folderPanel} from './shared-folder.js';
+import {federationPanel} from './federation.js';
 const el=(tag,text,cls)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(cls)n.className=cls;return n};
 const date=value=>value?new Date(value).toLocaleString([], {month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'Waiting for first check';
 function button(title,fn,primary=false){
@@ -65,7 +66,10 @@ function tabs(root,options,first){
 export function mountEcosystem(container,{api,notice,page}){
  const root=el('div',null,'eco');container.replaceChildren(root);
  if(page==='partners'){
-   tabs(root,[['Project spaces',box=>spaces(box,api)],['Synced folders',box=>{
+   tabs(root,[['Project spaces',box=>{
+     federationPanel(box,{api,el,button,field,link});
+     spaces(box,api);
+   }],['Synced folders',box=>{
      const editor=panel(box,'','');editor.hidden=true;
      folderPanel(panel(box,'',''),message=>replyComposer(editor,message));
    }]],0);
@@ -123,7 +127,7 @@ async function network(root,api,notice){
    const saved=el('p');section.append(saved);
    const input=el('input'),filter=el('select'),list=el('div'),count=el('p'),pages=el('div');input.type='search';input.placeholder='Title, service, computer or ID';input.maxLength=160;input.setAttribute('aria-label','Find a thread');
    filter.setAttribute('aria-label','Registration');for(const [v,t] of [['all','All eligible'],['registered','Registered'],['setup','All unregistered'],['awaiting-native-use','Waiting for native use'],['connector-only','Connector only'],['setup-required','Setup required'],['needs-reverification','Verify again']])filter.add(new Option(t,v));
-   line(section,input,filter,link('discussions','Open group chats'));section.append(count,list,pages);
+   line(section,input,filter,link('discussions','Open group chats'),link('partners','Business projects'));section.append(count,list,pages);
    let seq=0,timer;
    async function load(offset=0){
      const n=++seq;

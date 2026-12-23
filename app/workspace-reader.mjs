@@ -65,7 +65,7 @@ export function within(path, root) {
 }
 export function excludedPath(path, exclusions = []) {
   return (
-    /(?:^|[\\/])(?:patent[ _-]?foundations|\.agentspaces-desktop(?:-native)?)(?:[\\/]|$)/i.test(path) ||
+    /(?:^|[\\/])(?:patent[ _-]?foundations|device-pairing|company-pairings|\.agentspaces-desktop(?:-native)?)(?:[\\/]|$)/i.test(path) ||
     exclusions.some((root) => within(path, root))
   );
 }

@@ -5,6 +5,7 @@ import { scopedEvidence } from './agent-evidence.mjs';
 import {createProviderInventory} from './provider-inventory.mjs';
 import {connectionOverview,inspectConnection} from './connection-overview.mjs';
 import {deliveryPolicy,changeDeliveryPolicy} from './delivery-policy.mjs';
+import {createFederation} from './company-federation.mjs';
 import {createPartnerRooms} from './partner-rooms.mjs';
 import * as antigravity from './antigravity-reviews.mjs';
 import {COMPANION_ROLE,COMPANION_SOURCE_HOST,executesHere} from './remote-host.mjs';
@@ -64,6 +65,8 @@ const staticFiles = {
   "/setup-guide.txt": "setup-guide.txt",
   "/setup.js": "setup.js",
   "/setup.css": "setup.css",
+  "/federation.js": "federation.js",
+  "/federation.css": "federation.css",
   "/product.css": "product.css",
   "/inter-latin.woff2": "inter-latin.woff2",
   "/optical-bridge.webp": "optical-bridge.webp",
@@ -164,6 +167,7 @@ export async function startServer({
   if (!provided) addNativeToolPaths();
   if (!provided) await engine.initialize();
   const inventory=createProviderInventory({engine,background:desktopDiscovery&&backgroundNative,onChange:({host})=>refreshMetadata(host)});
+  const federation=createFederation(engine,{canWrite:()=>!closing&&!updateGate.draining});
   const partners=createPartnerRooms(engine,{canWrite:()=>!closing&&!updateGate.draining});
   if(desktopDiscovery)startGuidedSetup(engine);
   let desktopStartup = desktopDiscovery ? ensureDesktopDiscovery(engine) : null;
@@ -443,6 +447,7 @@ export async function startServer({
       if (
         connector &&
         ![
+          "/api/business/agent",
           "/api/coordinator/workstream",
           "/api/fabric/observations",
           "/api/providers/status",
@@ -500,6 +505,13 @@ export async function startServer({
       let result;
       if(url.pathname.startsWith('/api/ecosystem/') && (connector || registrationDevice || (!isAdmin && !ownerBrowser.valid(cookie))))throw Error('Owner access required');
       switch (url.pathname) {
+        case '/api/ecosystem/federation':
+          res.setHeader('Cache-Control','no-store');
+          result=await federation.owner(data);break;
+        case '/api/business/agent':
+          if(!connector||registrationDevice||isAdmin)throw Error('A registered participant connection is required.');
+          res.setHeader('Cache-Control','no-store');
+          result=await federation.agent(connector,data);break;
         case '/api/ecosystem/partners':
           result=await partners.owner(data);break;
         case '/api/ecosystem/network':
@@ -752,7 +764,7 @@ export async function startServer({
             headlessJobs: headlessJobs.capabilities(),
             availableTools: ['search_historical_findings','read_historical_finding','read_provider_status','report_native_availability','preview_provider_handoff','request_provider_handoff','ensure_native_connection','request_headless_job','list_headless_jobs','read_coordination_digest','list_room_subscriptions','change_room_subscription','list_work_continuations','list_agent_lanes','list_shared_artifacts','read_shared_artifact','publish_shared_artifact','read_fabric_observations','verify_owner_approval','list_decisions','change_decision','list_machine_queue','change_machine_request','list_work_items','change_work_item','register_native_source','discover_permitted_work','retrieve_permitted_finding','discover_group_discussions','discover_joinable_discussions','join_group_discussion','create_group_discussion','invite_group_participant','read_group_discussion','contribute_to_discussion','create_native_thread','search_workspace_context','read_workspace_artifact','compare_worktrees','describe_agent_capabilities','message_agent_thread','message_agents'],
             workAuthority: 'AgentSpaces work/claim/lease/result contracts', idleModelPolling: false };
-          result.availableTools.push('read_workstream_brief');
+          result.availableTools.push('read_workstream_brief','business_connections','business_inbox','business_read','business_draft');
           if (caller.provider === 'antigravity') result.availableTools.push('read_native_inbox');
           if (caller.provider === 'grok') result.availableTools.push('read_native_inbox','prepare_native_inbox_monitor');
           break;
@@ -1049,7 +1061,7 @@ export async function startServer({
       // Preserve owner, registration and signed approval verification contracts.
       if (connector && [
         '/api/discover', '/api/retrieve', '/api/digest', '/api/history/search',
-        '/api/coordinator/workstream', '/api/providers/handoff/preview', '/api/lanes/list',
+        '/api/business/agent', '/api/coordinator/workstream', '/api/providers/handoff/preview', '/api/lanes/list',
         '/api/work-board/list', '/api/work-board/change', '/api/work-board/continuations',
         '/api/decisions/list', '/api/artifacts/list', '/api/artifacts/create',
         '/api/workspace/search', '/api/workspace/inspect', '/api/workspace/compare',

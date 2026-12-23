@@ -221,3 +221,7 @@ The **Usage** page separates observed metrics from unknown provider quotas and s
 ### Keeping a project on track
 
 Track a lead, deadline and next step on an existing work item in [Coordinator](docs/coordinator-system.md#follow-a-commitment-through-to-review). Reopen the briefing to see what needs attention and review the exact result before accepting it. [Delivery receipts](docs/message-delivery.md) distinguish a room post from a reply. Set [daily model limits](docs/delivery-policy.md#daily-model-limits) in Usage. Reading these views wakes no agents.
+
+### Working with another company
+
+[Connect a single native thread to an encrypted Business project](docs/business-agent.md#connect-one-native-thread-in-desktop). Choose read access or allow local reply drafts. Each company controls its own releases. Service accounts and a privately operated Business deployment are required for cross-company use. The local guest preview remains available without a hosted project.
