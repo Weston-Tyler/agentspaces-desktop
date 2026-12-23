@@ -20,6 +20,15 @@ const make=(tag,text,cls)=>{
   if(cls)node.className=cls;
   return node;
 };
+// This blank intent only opens the local picker. No address comes from a page.
+export function computerLink(){
+  if(!globalThis.navigator?.userAgent?.includes('AgentSpacesLocal/1'))return null;
+  const link=make('a','Connect another computer','setup-link');
+  link.href='agentspaces://connect/';
+  link.target='_blank';
+  link.rel='noopener noreferrer';
+  return link;
+}
 const button=(label,action,cls='secondary')=>{
   const b=make('button',label,cls);b.type='button';b.onclick=action;return b;
 };
@@ -118,6 +127,8 @@ export function mountSetup(root,{api,state,leave}){
     body.append(list);
     actions.append(button('Check again',()=>run({action:'check'},next=>{choose(next);if(explanations[next.status])say(explanations[next.status]);}),'setup-text'),
       button('I use another app',()=>exit('later','network'),'setup-text'));
+    const link=computerLink();
+    if(link)actions.append(link);
     if(!configured&&!next.apps.some(a=>a.reason==='available'))say('You can explore the workspace without connecting an app. Choose Maybe later.');
   }
   function confirm(issue){

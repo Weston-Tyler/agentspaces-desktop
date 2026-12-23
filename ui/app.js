@@ -1,5 +1,5 @@
-import {mountSetup} from "./setup.js";
-import { syncShell } from "./shell.js";
+import {computerLink,mountSetup} from "./setup.js";
+import { syncShell, remoteViewer, availableHere } from "./shell.js";
 import {mountEcosystem} from './ecosystem.js';
 const ecosystemPage=new URL(location.href).searchParams.get('view');
 import { mountCoordinator } from "./coordinator.js";
@@ -97,8 +97,8 @@ function notice(message, error = false) {
 }
 async function refresh() {
   state = await api("state");
-  if (initialPage && ecosystemPage==="setup")page="setup";
-  if (initialPage && !ecosystemPage && !discussionLocation(location.href) &&
+  if (!remoteViewer && initialPage && ecosystemPage==="setup")page="setup";
+  if (!remoteViewer && initialPage && !ecosystemPage && !discussionLocation(location.href) &&
       state.desktopPreferences?.showSetup && state.mode!=="fixture") page="setup";
   initialPage=false;
   render();
@@ -116,7 +116,7 @@ function scheduleDiscoveryPoll() {
         window.dispatchEvent(new CustomEvent("agentspaces-catalog", { detail: state }));
       else render();
       scheduleDiscoveryPoll();
-    } catch { notice("Local companion is reconnecting. Your saved threads remain on this device.", true); }
+    } catch { notice(remoteViewer ? "Check the host connection. Work stays on the host." : "Local companion is reconnecting. Your saved threads remain on this device.", true); }
   }, 1500);
 }
 const titles = {
@@ -173,6 +173,7 @@ const titles = {
   ],
 };
 function render() {
+  if (!availableHere(page)) page="coordinator";
   syncShell(page);
   $("#view").dataset.homeChatMount = "";
   $("#view").dataset.nativeChatMount = "";
@@ -199,12 +200,19 @@ function render() {
     state.mode === "fixture"
       ? "Reload sample workspace"
       : "Open sample workspace";
-  $("#sample").hidden = !state.demoAvailable;
+  $("#sample").hidden = remoteViewer || !state.demoAvailable;
   $("#footer-fabric").textContent = "Background service running";
   $("#sidebar-mode").textContent =
     state.mode === "fixture"
       ? "Synthetic sample workspace"
       : state.localOS + " alpha";
+  if(remoteViewer){
+    $("#sidebar-mode").parentNode.firstChild.textContent = "Remote companion";
+    $(".local-label").textContent = "Remote workspace";
+    $("#sidebar-mode").textContent = "Apps managed on host";
+    $("#mode-pill").textContent = "Private connection";
+    $("#footer-fabric").textContent = "Manage apps on the host";
+  }
   $("#view").innerHTML = {
     setup: () => "", network: () => "", partners: () => "",
     coordinator: () => "",
@@ -229,7 +237,7 @@ function render() {
       filters.project = "all";
     showResults();
   }
-  if (state.desktopPreferences?.guided && state.mode!=="fixture" &&
+  if (!remoteViewer && state.desktopPreferences?.guided && state.mode!=="fixture" &&
       (!state.workspace?.profile?.active || state.workspace.profile.policy!=="local-retrieval") &&
       ["coordinator","board","decisions","machines"].includes(page)) {
     $("#view").innerHTML = `<section class="card setup-empty"><h2>Start when you’re ready.</h2>
@@ -254,6 +262,8 @@ function render() {
     const button=document.createElement("button");
     button.className="primary setup-return";button.textContent="Set up apps";button.dataset.page="setup";
     $("#view").prepend(button);
+    const link=computerLink();
+    if(link)button.after(" ",link);
   }
   if (page === "home") {mountHomeChat($("#view"), { api, notice, state, draft:modelDraft });modelDraft=null;}
   if (page === "native") mountNativeChat($("#view"), state, { api, notice });
@@ -447,6 +457,7 @@ document.addEventListener("click", async (event) => {
   if (!b) return;
   try {
     if (b.dataset.page) {
+      if(!availableHere(b.dataset.page))return notice("Open AgentSpaces on the host computer for this action.");
       targetEntry=b.dataset.entry??null;modelDraft=null;page = b.dataset.page;
       await refresh();
       return;

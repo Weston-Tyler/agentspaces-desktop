@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'; connect-src 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Remote workspace · AgentSpaces Desktop</title>
+  <link rel="stylesheet" href="companion-link.css">
+  <script defer src="companion-link.js"></script>
+</head>
+<body>
+  <header>
+    <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+    <strong>AgentSpaces</strong> Desktop
+  </header>
+  <main>
+    <section id="entry">
+      <h1>Open a remote workspace.</h1>
+      <p>Keep AgentSpaces running on a computer you control. Open its workspace here over a private connection.</p>
+      <form id="address" autocomplete="off">
+        <label for="host">Computer name or link</label>
+        <input id="host" type="text" placeholder="studio or agentspaces://connect/studio" required
+          spellcheck="false" autocapitalize="none" autocomplete="off" maxlength="300" aria-describedby="hint" disabled>
+        <small id="hint">Use a trusted SSH alias or private network name. Never paste a password or key.</small>
+        <div class="row saved" id="saved" hidden>
+          <span>Saved on this device · <bdi id="saved-host"></bdi></span>
+          <button type="button" id="forget" class="text">Forget</button>
+        </div>
+        <button type="submit" class="primary" id="review" disabled>Review address</button>
+      </form>
+      <details>
+        <summary>How do I set up the other computer?</summary>
+        <ol>
+          <li>On the computer that stays on, open AgentSpaces Desktop or run its companion service. Keep that computer awake.</li>
+          <li>Connect both computers to a private network, such as Tailscale. Verify the computer’s SSH host key and set up SSH access without a password prompt.</li>
+          <li>Enter the name this device uses to reach it. Review the address to copy a private link or connect. The link contains the name only. SSH access is still required.</li>
+        </ol>
+      </details>
+    </section>
+    <section id="confirm" hidden>
+      <h1 tabindex="-1">Check the computer.</h1>
+      <p>Only connect if you trust and control this computer. You’ll open its workspace with owner access.</p>
+      <div class="destination">
+        <div class="row">
+          <strong id="review-host" dir="ltr"></strong>
+          <button type="button" id="copy" class="text">Copy link</button>
+        </div>
+        <code id="review-link" dir="ltr"></code>
+      </div>
+      <label class="check" id="save-choice"><input id="remember" type="checkbox" aria-describedby="memory">Remember this computer</label>
+      <small id="memory">Save the address on this device. You choose when to connect.</small>
+      <small class="check" id="known" hidden>This computer is already saved here. To remove it, choose Edit address, then Forget.</small>
+      <p class="limit">Terminal sessions and local administration stay on the other computer.</p>
+      <div class="row">
+        <button type="button" id="edit" class="text">Edit address</button>
+        <button type="button" id="connect" class="primary">Connect</button>
+      </div>
+    </section>
+    <section id="done" hidden>
+      <h1 tabindex="-1">Workspace connected.</h1>
+      <p>Your remote workspace opened in a separate window.</p>
+      <button class="primary" id="choose" type="button">Choose a computer</button>
+    </section>
+    <p id="error" role="alert" hidden></p>
+    <p id="status" role="status">Checking for a saved address…</p>
+  </main>
+</body>
+</html>

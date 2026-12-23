@@ -1,5 +1,7 @@
 import { desktopUpdates } from './update-menu.mjs';
-import { app, dialog, BrowserWindow, Tray, Menu, nativeImage, session, shell } from "electron";
+import { clientOnly, createCompanionPicker } from './companion-picker.mjs';
+import { COMPANION_ROLE } from './remote-host.mjs';
+import { app, dialog, clipboard, ipcMain, BrowserWindow, Tray, Menu, nativeImage, session, shell } from "electron";
 import { startServer } from "./server.mjs";
 import { resolveSavedCompanion } from "./companion-runtime.mjs";
 import { refreshRouterAtStartup } from "./router-startup.mjs";
@@ -22,16 +24,31 @@ if (process.env.AGENTSPACES_DESKTOP_STATE) {
 let companion,
   window,
   tray,
+  picker,
   quitting = false;
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on("second-instance", () => {
+  function showPicker() {
+    void picker?.show().catch(() => dialog.showErrorBox('Connect another computer',
+      'The connection window could not open. Check your Desktop installation.'));
+  }
+  app.on("second-instance", (_event, args) => {
+    if (args.includes('--connect-computer') || !window) return showPicker();
     window?.show();
     window?.focus();
   });
   app
     .whenReady()
     .then(async () => {
+      picker = createCompanionPicker({userData:app.getPath('userData'),BrowserWindow,ipcMain,clipboard,session});
+      app.once('will-quit', () => picker.shutdown());
+      const standalone = async () => {
+        app.on('window-all-closed', () => app.quit());
+        await picker.show();
+      };
+      // A standalone viewer must never create another owner, recover a stale
+      // primary, or enroll the local machine as a workspace source.
+      if (process.argv.includes('--connect-computer')) return standalone();
       const locationPath = join(app.getPath('userData'),'workspace-location.json');
       let savedRoot = null;
       if (existsSync(locationPath)) {
@@ -41,13 +58,20 @@ else {
       const sourceRuntime = process.env.AGENTSPACES_STATE || savedRoot || app.isPackaged ? join(ownedRoot, "runtime.json") : fileURLToPath(new URL("../.local/runtime.json", import.meta.url));
       const sharedRuntime = process.env.AGENTSPACES_DESKTOP_RUNTIME ?? (!process.env.AGENTSPACES_DESKTOP_STATE && existsSync(sourceRuntime) ? sourceRuntime : null);
       if (sharedRuntime) {
-        const saved=await resolveSavedCompanion(sharedRuntime,{explicit:!!process.env.AGENTSPACES_DESKTOP_RUNTIME});
+        let saved;
+        try {
+          saved=await resolveSavedCompanion(sharedRuntime,{explicit:!!process.env.AGENTSPACES_DESKTOP_RUNTIME});
+        } catch (error) {
+          if (COMPANION_ROLE==='client') return standalone();
+          throw error;
+        }
         // An attached window does not own the headless background process.
         if (saved.status === 'attached') {
           companion = { address: saved.address, close: async () => {} };
           refreshRouterAtStartup({ attached: true });
         }
       }
+      if (clientOnly(COMPANION_ROLE,process.argv,!!companion)) return standalone();
       if (!companion) companion = await startServer({
         root: ownedRoot,
         port: 43127,
@@ -72,9 +96,14 @@ else {
             },
           });
           window.setMenuBarVisibility(false);
+          window.webContents.setUserAgent(window.webContents.getUserAgent()+' AgentSpacesLocal/1');
           window.loadURL(companion.address);
           window.webContents.setWindowOpenHandler(({ url }) => {
             try {
+              if (url==='agentspaces://connect/') {
+                showPicker();
+                return {action:'deny'};
+              }
               const target = new URL(url);
               const company = target.protocol === 'https:' && ['badmonkey.ai','www.badmonkey.ai'].includes(target.hostname);
               const project = target.protocol === 'https:' && target.hostname === 'github.com' && /^\/(?:badmonkeyai(?:\/|$)|Weston-Tyler\/agentspaces-desktop(?:\/|$))/.test(target.pathname);
@@ -134,6 +163,7 @@ else {
       function setMenu() {
         tray.setContextMenu(Menu.buildFromTemplate([
           { label: "Open companion", click: show },
+          { label: "Connect another computer…", click: showPicker },
           updates.menu(),
           { type: "separator" },
           { label: updates.ready() ? "Quit and install update" : "Quit", click: quitFromTray },

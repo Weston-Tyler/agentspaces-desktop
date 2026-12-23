@@ -3,7 +3,15 @@ const byId = id => document.getElementById(id);
 const rail=byId("navigation"),toggle=byId("nav-open"),shade=byId("nav-shade");
 const jump=byId("jump"),field=byId("jump-query"),items=byId("jump-items");
 const narrow=matchMedia("(max-width: 900px)");
-const destinations=[...rail.querySelectorAll("button[data-page]")];
+// Navigation hints are cosmetic. The connection enforces the route allowlist.
+export const remoteViewer=navigator.userAgent.includes("AgentSpacesRemote/1");
+const linkedPages=new Set(["home","coordinator","digest","discussions","board","decisions","workspace","activity"]);
+export const availableHere=page=>!remoteViewer||linkedPages.has(page);
+const destinations=[...rail.querySelectorAll("button[data-page]")].filter(button=>{
+ if(availableHere(button.dataset.page))return true;
+ button.remove();
+ return false;
+});
 const shortcuts={setup:"first run install onboarding agent help",board:"tasks projects",machines:"schedule queue",decisions:"inbox approvals",workspace:"map",network:"apps providers wake",discover:"chats search",partners:"business companies shared folders",usage:"costs spending",digest:"messages",native:"terminal",home:"questions"};
 let current;
 function navigation(open=false) {

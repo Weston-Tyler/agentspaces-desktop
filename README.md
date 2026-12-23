@@ -14,7 +14,7 @@
 
 Working across Codex, Claude and an SSH machine should not require carrying messages between chats. AgentSpaces Desktop connects your permitted native threads, repositories, worktrees and documents in one workspace. Ask “What have we done on retry handling?” and get an answer with sources. Ask relevant thread agents to compare their findings, update a table or join a discussion, then see their attributed replies together.
 
-**Runs headlessly—no desktop window required.** The companion service and agent interfaces work without launching the Electron desktop app. The desktop is an optional interface. The local companion keeps running while the window is closed. The current topology supports this device and one configured SSH host; additional-host onboarding is still outstanding. Your native tools keep their own login, permissions and conversations.
+**Runs headlessly—no desktop window required.** The companion service and agent interfaces work without launching the Electron desktop app. The desktop is an optional interface. The local companion keeps running while the window is closed. Use **Connect another computer** to open an existing workspace over a trusted SSH connection. [Private computer links](docs/installer.md#connect-another-computer) let you return to that host by name. Each workspace retains its own primary and its configured source host. Your native tools keep their own login, permissions and conversations.
 
 In **Coordinator → Prepare a handoff**, select one work item, choose the evidence and preview exactly what will go into another tool. Copy the text or save a file. This works without connecting a new provider or waking an agent. [Research and product rationale](docs/multi-service-research.md).
 
