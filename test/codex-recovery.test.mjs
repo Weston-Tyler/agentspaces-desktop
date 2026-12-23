@@ -337,3 +337,27 @@ test('owner HTTP recovery of the selected receipt queues it once and preserves t
   assert.equal((await post('recover-delivery',{requestId:args.requestId})).code,400);
   assert.equal(f.calls.length,1);assert.equal(f.calls[0].clientId,args.requestId);assert.equal(f.group.messages.length,1);
 });
+
+test('an old preflight failure cannot replay a pending or ambiguous input even on explicit retry',async t=>{
+ const f=setup();t.after(()=>f.hub.close());const e=await f.failFirst(f.args());f.healthy();
+ const {requestId,sessionId}=e;
+ const assertBlocked=async label=>{
+   assert.equal(f.hub.recoveryEligible(e,{explicit:true}),false,label);
+   assert.deepEqual((await f.hub.recoverUndispatched()).recovered,[]);
+   assert.deepEqual((await f.hub.recoverUndispatched({requestIds:[requestId]})).recovered,[]);
+   assert.equal(f.counts.answers,0);
+ };
+ for(const patch of [{uncertainOutcome:true},{queuedSubmissionId:'accepted-input'},{acceptedAt:'today'},{nativeTurnId:'active-turn'},
+     ...['queued','awaiting-native-reply','native-reply-pending','connecting-native-agent','dispatch-allocated','new-provider-state'].map(status=>({status}))]){
+   f.message.targets=[{requestId,sessionId,undispatched:true,...patch}];
+   await assertBlocked(JSON.stringify(patch));
+ }
+ f.message.targets=[{requestId,sessionId,status:'native-agent-unavailable',undispatched:true}];
+ f.engine.store.data.channelReceipts={[requestId]:{status:'dispatch-allocated'}};
+ await assertBlocked('provider may already have the request');
+ delete f.engine.store.data.channelReceipts[requestId];
+ assert.equal(f.hub.recoveryEligible(e),true);
+ f.engine.discussions.contribute({id:f.group.id,text:'Read this when offline',nativeTurnId:'unreported',
+   deliveryId:'late-source-reply',replyTo:f.message.id},{sessionId});
+ await assertBlocked('recipient already answered the original question');
+});

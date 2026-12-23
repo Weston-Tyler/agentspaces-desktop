@@ -209,3 +209,13 @@ Each of the six focus choices supplies a short job description in the briefing a
 
 ### Running the first pilot
 For an unaddressed saved handoff, the owner may choose a new local provider turn. The preview names the provider and any earlier answer included. A request tied to a particular thread stays on its original path. Use the existing native answer adapter, limit concurrent launches, fence duplicate submissions before inference, recheck scope at dispatch and at return, and save the returned text as a versioned owner-visible board record with native provenance. Never infer acceptance. On reopen the coordinator should find pending reviews across the bounded project view without asking the owner to step through empty pages.
+
+## Follow a commitment through to review
+
+Open **Coordinator**, select the portfolio or project, and use **Tracked commitments** to add a lead, the next step and a due date to an existing work item. The reminder follows that exact item across views. It does not transfer a claim or grant an agent permission to start. The host owner can edit or remove it. A linked viewer can read the current status.
+
+The companion calculates waiting and overdue states from the work board and its clock. A completion still needs review. Open the result, inspect the head, summary and evidence, then record acceptance if it matches the commitment. A changed result, incomplete history or missing evidence invalidates acceptance. An acceptance is an owner's local record of this result and confers no publish, execution or merge authority.
+
+The record remains scoped to the current workspace profile, account and board. Existing access rules apply on every read. The portfolio is a bounded view of up to 200 visible items. A missing item does not mean the work finished. The owner note is independent of the briefing bookmark. Clearing a bookmark leaves the note in place. Open notes age out 90 days after the later of the edit or due date. Accepted and cleared records age out after 30 days. An expired source is unavailable even when a note has time left. No periodic model call is required.
+
+Headless owners can read the briefing with `node app/cli.mjs coordinator brief`. Supply the selected scope and item ID to `coordinator commitment` using JSON on standard input. Use the returned commitmentRevision for changes. A save requires lead, next and dueAt in Unix milliseconds. For acceptance, read `coordinator evidence` with the exact id, resultId and hash, then submit the same identifiers, head, revision and action set to accept. Use action clear to remove the follow-up.

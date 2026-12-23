@@ -1,3 +1,4 @@
+import {reserveAnswer} from './usage-controls.mjs';
 import { isDirectApi, requireApiConsent, DirectApiAnswer } from './api-answer.mjs';
 import { answerPrompt } from './agent-evidence.mjs';
 import { REMOTE_HOST } from "./remote-host.mjs";
@@ -400,14 +401,15 @@ export class Ask {
     // Retrieval/provider setup can yield. Recheck the fence after those awaits so
     // concurrent requests with the same delivery ID cannot both dispatch.
     if (receipts[deliveryId]) return this.answer(args, { signal });
-    const receipt = (receipts[deliveryId] = {
+    checkCancelled();
+    const receipt = {
       fingerprint,
       state: "uncertain",
       sources,
       nodes,
       at: new Date(this.engine.clock()).toISOString(),
-    });
-    this.engine.store.save();
+    };
+    const allowance = reserveAnswer(this.engine, {rows:receipts,key:deliveryId,receipt,provider:request.provider,budget});
     try {
       const result = await adapter.answer({
         question: request.question,
@@ -421,9 +423,11 @@ export class Ask {
             await this.engine.workspace.inspect({ nodeId: node.id });
           checkCancelled();
           this.checkSources(sources, nodes);
+          allowance.beforeDispatch();
         },
       });
       receipt.effectObserved = true;
+      allowance.observe(result?.usage);
       receipt.dispatchCounted = !result?.fixture;
       if (receipt.dispatchCounted) this.engine.modelCalls++;
       if (
@@ -471,6 +475,7 @@ export class Ask {
       this.engine.store.save();
       return receipt.result;
     } catch (error) {
+      allowance.observe(error?.reportedUsage);
       // An error after dispatch cannot prove that native inference did not occur.
       delete receipt.result;
       receipt.state =
@@ -488,6 +493,8 @@ export class Ask {
       }
       this.engine.store.save();
       throw error;
+    } finally {
+      allowance.finish();
     }
   }
 }

@@ -99,3 +99,59 @@ test('unavailable supplemental evidence keeps work readable and cannot overwrite
  assert.throws(()=>coordinator(e,'review',{scope,snapshot:brief.snapshot}),/unavailable/);
  delete a.checkpoint;coordinator(e,'objective',{scope,revision:1,objective:'Review',target:{metric:'blocked',maximum:0}});assert.equal(coordinator(e,'brief',{scope}).measure.state,'incomplete');
 });
+
+const commitmentInput={id:'a',action:'save',revision:0,lead:'Project lead',next:'Confirm all receipts',dueAt:1700000100000};
+function report(a){
+  a.status='completed';a.checkpoint.open=0;
+  a.results.push({entryId:'proof',hash:'a'.repeat(64),value:{status:'completed',head:'1'.repeat(40),summary:'Reviewed',branch:'feature',evidence:'E'.repeat(11000)}});
+}
+test('owner follow-ups persist across scopes and reopening, while the work claim stays untouched',()=>{
+  const {e,a,advance}=fixture();
+  const before=coordinator(e,'brief');
+  coordinator(e,'commitment',commitmentInput);
+  assert.equal(a.status,'available');
+  assert.throws(()=>coordinator(e,'review',{snapshot:before.snapshot}),/changed/);
+  assert.throws(()=>coordinator(e,'commitment',commitmentInput),/changed/);
+  e.store.data=JSON.parse(JSON.stringify(e.store.data));
+  const get=()=>coordinator(e,'brief',{scope:{repositories:['alpha'],item:'a'}}).work[0];
+  assert.equal(get().commitment.lead,'Project lead');
+  assert.equal(get().commitment.state,'upcoming');
+  a.checkpoint.blocked=1;
+  assert.equal(get().commitment.state,'waiting');
+  advance();assert.equal(get().commitment.state,'overdue');
+  assert.ok(coordinator(e,'brief').moves.some(m=>m.reason.includes('overdue')));
+  assert.equal(coordinator(e,'brief',{scope:{repositories:['beta']}}).work[0].commitment,null);
+  assert.throws(()=>coordinator(e,'commitment',{...commitmentInput,scope:{repositories:['beta']}}),/unavailable/);
+  e.workspace.index.profile.account='another';assert.equal(get().commitment,null);
+});
+test('owner accepts exact current evidence, with no native work or authority implied',()=>{
+  const {e,a}=fixture();coordinator(e,'commitment',commitmentInput);report(a);
+  const get=()=>coordinator(e,'brief').work[0];
+  assert.equal(get().commitment.state,'reported');assert.equal(get().acceptable,true);
+  assert.equal(get().latest.evidencePreview.length,240);
+  const ref={id:a.entryId,resultId:'proof',hash:a.results[0].hash};
+  assert.equal(coordinator(e,'evidence',ref).evidence.length,11000);
+  const accept={...ref,revision:1,action:'accept',head:'1'.repeat(40)};
+  for(const bad of [{head:'bad'},{resultId:'stale'},{hash:'stale'}])
+    assert.throws(()=>coordinator(e,'commitment',{...accept,...bad}),/changed/);
+  a.resultsTruncated=true;assert.equal(get().acceptable,false);a.resultsTruncated=false;
+  assert.throws(()=>coordinator(e,'commitment',{...accept,approval:true}),/Unknown/);
+  coordinator(e,'commitment',accept);
+  assert.equal(get().commitment.state,'accepted');
+  a.results[0].hash='b'.repeat(64);
+  assert.throws(()=>coordinator(e,'evidence',ref),/changed/);
+  assert.equal(get().commitment.state,'superseded');
+  assert.equal(get().commitment.acceptanceCurrent,false);
+  coordinator(e,'commitment',{id:'a',action:'clear',revision:2});
+  assert.equal(get().commitment,null);assert.equal(get().commitmentRevision,3);
+  assert.throws(()=>coordinator(e,'commitment',commitmentInput),/changed/);
+});
+test('commitment validation and failed writes preserve the original owner record',()=>{
+  const {e}=fixture();
+  for(const bad of [{next:' '},{lead:'x'.repeat(121)},{dueAt:0},{dueAt:1.5},{action:'accept'},{id:'missing'},{action:'approve'}])
+    assert.throws(()=>coordinator(e,'commitment',{...commitmentInput,...bad}));
+  coordinator(e,'commitment',commitmentInput);
+  e.store.save=()=>{throw Error('full');};
+  assert.throws(()=>coordinator(e,'commitment',{id:'a',action:'clear',revision:1}),/full/);
+  assert.equal(coordinator(e,'brief').work[0].commitment.next,commitmentInput.next);
+});

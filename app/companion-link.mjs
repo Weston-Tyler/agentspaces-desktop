@@ -136,7 +136,7 @@ const operations = new Set([
   'discussions/subscriptions','discussions/subscription','discussions/invite','discussions/joinable','discussions/join',
   'coordinator/workstream','coordinator/return-queue','coordinator/returns','coordinator/track','coordinator/reply',
   'coordinator/decide','coordinator/deliveries','coordinator/select','coordinator/scopes','coordinator/brief',
-  'coordinator/expertise','coordinator/review','coordinator/objective',
+  'coordinator/expertise','coordinator/evidence','coordinator/review','coordinator/objective',
   'workspace/search','workspace/inspect','workspace/compare','fabric/observations',
 ].map(name => '/api/' + name));
 const actionLimits = new Map([

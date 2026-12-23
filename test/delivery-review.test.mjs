@@ -34,3 +34,40 @@ test('return checks coalesce repeated notifications, stay silent while hidden, a
  await new Promise(r=>setTimeout(r,200));assert.deepEqual(shown,[1]);
  stop();win.dispatchEvent(new Event('online'));await new Promise(r=>setTimeout(r,150));assert.equal(reads,1);
 });
+
+test('a late direct room answer is visible even when the provider never acknowledged the input',()=>{
+ const f=setup(), messages=f.data.discussions[0].messages;
+ const reply={id:'actual-reply',at:'2026-01-02',source:member,replyTo:'msg',text:'PRIVATE_ANSWER'};
+ messages.push({...reply,id:'other',replyTo:'different'},{...reply,id:'sample',synthetic:true},
+   {...reply,id:'different-thread',source:{...member,nativeThreadId:'different'}});
+ assert.equal(f.read().items[0].state,'not-sent');
+ messages.push(reply);
+ const row=f.read().items[0];
+ assert.equal(row.state,'replied');assert.equal(row.replyMessageId,reply.id);
+ assert.equal(row.canRecover,false);assert.equal(row.workExecution,'not-attested');
+ assert.doesNotMatch(JSON.stringify(row),/PRIVATE_ANSWER|SECRET_DIAGNOSTIC/);
+ f.grant.share=false;assert.equal(f.read().total,0);
+});
+
+test('native queue progress is scoped to the input and distinct from a work result',()=>{
+ const f=setup(), r={clientId:'id',nativeThreadId:'thread',deliveryMode:'queue',queuedSubmissionId:'private-input',nativeTurnId:'private-turn'};
+ f.data.codexDiscussionNativeReceipts={id:r};
+ for(const [status,expected] of [['queued','accepted'],['running','turn-running'],['completed','turn-complete'],['failed','turn-failed'],['input-withdrawn','withdrawn']]){
+   r.status=status;const row=f.read().items[0];
+   assert.equal(row.state,expected);assert.equal(row.workExecution,'not-attested');assert.equal(row.canRecover,false);
+   assert.doesNotMatch(JSON.stringify(row),/private-input|private-turn/);
+ }
+ r.status='running';r.deliveryMode='steer';assert.equal(f.read().items[0].state,'accepted');
+ r.deliveryMode='queue';delete r.nativeTurnId;assert.equal(f.read().items[0].state,'accepted');
+ r.nativeTurnId='private-turn';r.nativeThreadId='other';assert.equal(f.read().items[0].state,'unknown');
+});
+
+test('channel and queue evidence win over stale preflight failures without exposing diagnostics',()=>{
+ const f=setup(), channel={requestId:'id',sessionId:'session',nativeThreadId:'thread',discussionId:'room',messageId:'msg'};
+ f.data.channelReceipts={id:channel};
+ for(const [status,expected] of [['waiting-for-native-transport','waiting'],['dispatch-allocated','unknown'],['delivered-to-native-transport','accepted'],['native-participant-contributed','replied']]){
+   channel.status=status;const row=f.read().items[0];
+   assert.equal(row.state,expected);assert.equal(row.canRecover,false);
+ }
+ channel.requestId='other';assert.equal(f.read().items[0].state,'unknown');
+});

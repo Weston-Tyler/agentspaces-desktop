@@ -78,6 +78,10 @@ const staticFiles = {
   "/native-controls.js": "native-controls.js",
   "/coordinator-preset.js":"coordinator-preset.js",
   "/coordinator-tools.js":"coordinator-tools.js",
+  "/commitments.css": "commitments.css",
+  "/commitments.js": "commitments.js",
+  "/usage-controls.js": "usage-controls.js",
+  "/usage-controls.css": "usage-controls.css",
   "/coordinator.js": "coordinator.js",
   "/work-checkpoint.js": "work-checkpoint.js",
   "/checkpoint-note.js": "checkpoint-note.js",
@@ -635,6 +639,18 @@ export async function startServer({
           }
           break;
         }
+        case "/api/usage/limits": {
+          if(connector||registrationDevice||(!isAdmin&&!ownerBrowser.valid(cookie)))throw Error("Owner access required");
+          const {changeUsageControls,usageControls}=await import("./usage-controls.mjs");
+          const current=usageControls(engine).settings;
+          if(!data?.expected||Object.keys(data).some(k=>!['settings','expected'].includes(k))||
+            Object.keys(current).some(key=>current[key]!==data.expected[key]))
+            throw Error('Limits changed. Refresh Usage before saving.');
+          result=changeUsageControls(engine,data.settings);
+          break;
+        }
+        case "/api/coordinator/evidence":
+        case "/api/coordinator/commitment":
         case "/api/coordinator/forget":
         case "/api/coordinator/select":
         case "/api/coordinator/scopes":

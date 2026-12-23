@@ -5,6 +5,7 @@ import { isAbsolute, resolve, posix } from "node:path";
 import { sampleSessions, sampleFindings } from "./fixtures.mjs";
 import { detectTools, CodexReadAdapter } from "./native.mjs";
 import { usageSummary } from "./usage.mjs";
+import { usageControls } from "./usage-controls.mjs";
 import { WorkBoard } from "./work-board-service.mjs";
 import { TYPES } from "./fabric.mjs";
 import { ClaudeReadAdapter } from "./claude-adapter.mjs";
@@ -570,6 +571,7 @@ export class Engine {
         .map((s) => ({ ...s, grants: this.permissions(s) })),
       activity: this.store.data.audit,
       usage: usageSummary(this.store),
+      usageControls: usageControls(this),
       modelCalls: this.modelCalls,
       fabric: this.fabric.diagnostics(),
       workspace: this.workspace.summary(),

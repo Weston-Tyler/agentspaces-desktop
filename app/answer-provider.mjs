@@ -439,14 +439,19 @@ export class NativeAnswerProvider {
             known: true,
           };
         }
+        if (!this.nativeLoginOnly && Number.isFinite(event.total_cost_usd) && event.total_cost_usd >= 0)
+          usage.costUsd = event.total_cost_usd;
         completed = true;
       }
+      // Preserve numeric provider evidence even when an over-limit answer
+      // cannot be shown. The response body never becomes part of the error.
+      const rejected = code => Object.assign(failure(code, true), {reportedUsage:usage});
       if (!completed || !text.trim())
-        throw failure("native_answer_incomplete", true);
+        throw rejected("native_answer_incomplete");
       if (text.length > budget.outputChars)
-        throw failure("answer_output_budget_exceeded", true);
+        throw rejected("answer_output_budget_exceeded");
       if (usage.known && usage.outputTokens > budget.maxOutputTokens)
-        throw failure("answer_token_budget_exceeded", true);
+        throw rejected("answer_token_budget_exceeded");
       return {
         provider: this.provider,
         host: this.host,

@@ -144,3 +144,21 @@ test('out-of-contract provider responses halt the cycle without replaying a poss
   await assert.rejects(f.send(),/unresolved/);
   assert.equal(f.calls.length,1);
 });
+
+test('daily allowance stops between review stages and resumes only the outstanding step',async t=>{
+  const {changeUsageControls,usageControls}=await import('../app/usage-controls.mjs');
+  const f=await setup(t);
+  changeUsageControls(f.engine,{dailyCalls:2,dailyPaidCalls:0,dailyOutputTokens:3000});
+  await assert.rejects(f.send(),/daily.*limit/i);
+  assert.deepEqual(f.calls.map(c=>c.provider),['codex','claude']);
+  f.reopen();
+  const spent=usageControls(f.engine);
+  assert.equal(spent.calls,2);assert.equal(spent.paidCalls,0);
+  assert.equal(spent.outputTokens,7);assert.equal(spent.reservedOutputTokens,1000);
+  assert.equal(spent.unknownUsageCalls,1);
+  await assert.rejects(f.send(),/daily.*limit/i);
+  changeUsageControls(f.engine,{dailyCalls:3});
+  assert.equal((await f.send()).steps.filter(s=>s.duplicate).length,2);
+  assert.equal((await f.send()).duplicate,true);
+  assert.equal(f.calls.length,3);assert.equal(usageControls(f.engine).calls,3);
+});

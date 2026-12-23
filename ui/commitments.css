@@ -1,0 +1,52 @@
+/* Keep a work item, its owner and the next step together at every width. */
+#view .commitments{grid-column:1/-1;container-type:inline-size;min-width:0;overflow-wrap:anywhere}
+#view .commitments :is(h2,h3,p,dl,dd,pre){margin:0}
+#view .commitments h2:focus{outline:none}
+#view .cm-header,#view .cm-actions{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+#view .cm-header{justify-content:space-between}
+#view .cm-content,#view .cm-detail,#view .cm-editor{display:grid;gap:13px;min-width:0;grid-template-columns:minmax(0,1fr)}
+#view .cm-content{margin-top:14px}
+#view .cm-header select{width:auto;font-size:13px;min-height:36px}
+#view .cm-row{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(155px,.75fr) minmax(155px,auto);gap:15px;align-items:center;border-top:1px solid var(--border);padding:17px 0}
+#view .cm-row:last-child{padding-bottom:0}
+#view .cm-row .cm-actions{justify-content:end}
+#view .cm-task,#view .cm-meta{display:grid;align-content:start;justify-items:start;gap:4px;min-width:0}
+#view .cm-meta strong{font-weight:540;font-size:14px}
+#view .cm-meta time,#view .cm-task small{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+#view .cm-task p{line-height:1.4;white-space:pre-line}
+#view .cm-state{display:inline-flex;align-items:center;gap:6px;color:#50535e;font-size:12px;font-weight:550}
+#view .cm-state:before{content:"";display:block;width:7px;height:7px;border-radius:100%;background:currentColor;flex:none}
+#view .cm-state:is([data-state=overdue],[data-state=superseded]){color:#aa391d}
+#view .cm-state[data-state=reported]{color:#155db7}
+#view .cm-state[data-state=waiting]{color:#906004}
+#view .cm-state[data-state=accepted]{color:#126b4d}
+#view .commitments .cm-link{background:none;border:0;padding:8px;color:var(--blue);font:535 13px/1.4 "AS Inter",sans-serif}
+#view .commitments .cm-link:hover{text-decoration:underline}
+#view .cm-fields{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+#view .cm-editor label{display:grid;gap:5px;min-width:0}
+#view .cm-editor :is(input,textarea,select){width:100%;font-size:14px}
+#view .cm-editor .cm-link{margin-left:auto;color:#a02d20}
+#view .cm-error,#view .cm-record{padding:12px 15px;border-radius:12px;color:#942e21;background:#fff3f1}
+#view .cm-record{color:#126b4d;background:#eff9f5}
+#view .cm-facts{display:grid;grid-template-columns:auto minmax(0,1fr);gap:7px 16px;font-size:13px;line-height:1.48;background:var(--paper);border-radius:13px;padding:15px 18px}
+#view .cm-facts dt{color:var(--muted);font-weight:510}
+#view .cm-facts code,#view .cm-evidence{display:block;font:12px/1.6 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;min-width:0}
+#view .cm-evidence{color:var(--ink);background:#f7f8fa;padding:15px 18px;border-radius:12px;max-height:300px;overflow-y:auto}
+#view .cm-source{white-space:pre-wrap;max-height:240px;overflow-y:auto}
+#view label.cm-confirm{display:flex;align-items:flex-start;gap:9px;font-size:14px;line-height:1.45;border-top:1px solid var(--border);padding-top:16px}
+#view .cm-confirm input{width:17px;height:17px;margin:2px 0 0;flex:none}
+#view .commitments[aria-busy=true]{cursor:progress}
+@container(max-width:720px){
+  #view .cm-row{grid-template-columns:minmax(0,1fr) minmax(145px,.55fr);gap:10px 14px}
+  #view .cm-row .cm-actions{grid-column:1/-1;justify-content:start}
+}
+@container(max-width:485px){
+  #view .cm-fields,#view .cm-row,#view .cm-facts{grid-template-columns:minmax(0,1fr)}
+  #view .cm-facts{gap:4px;padding:13px}
+  #view .cm-facts dd+dt{margin-top:6px}
+  #view .cm-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
+  #view .cm-meta time{flex-basis:100%}
+  #view .cm-meta strong{font-size:13px}
+  #view .cm-header .cm-actions{width:100%}
+  #view .cm-header select{min-width:0;flex:1}
+}

@@ -1,5 +1,5 @@
 import {replyFallbackFor} from './reply-fallback.mjs';
-import {deliveryState} from "./delivery-review.mjs";
+import {deliveryState,recipientReply} from "./delivery-review.mjs";
 import {answerCodexSide} from './codex-side-chat.mjs';
 import {clearPreviousDeliveryFailure,deliveryIntent,formatAgentMessage} from './agent-message.mjs';
 import { REMOTE_HOST } from "./remote-host.mjs";
@@ -351,7 +351,11 @@ export class CodexDiscussionHub {
   recoveryEligible(effect,{includeLegacy=false,explicit=false}={}) {
     if(!effect||effect.destination==='side'||effect.undispatched!==true||effect.uncertainOutcome||effect.nativeTurnId||effect.replyMessageId||this.aborters.has(effect.requestId)||this.engine.store.data.codexDiscussionNativeReceipts[effect.requestId])return false;
     try{
-      const message=this.engine.discussions.group(effect.discussionId).messages.find(m=>m.id===effect.messageId);
+      if(this.engine.store.data.channelReceipts?.[effect.requestId])return false;
+      const group=this.engine.discussions.group(effect.discussionId);
+      const member=group.members.find(m=>m.sessionId===effect.sessionId);
+      if(!member||group.messages.some(m=>m.replyTo===effect.messageId&&recipientReply(m,member)))return false;
+      const message=group.messages.find(m=>m.id===effect.messageId);
       const target=message?.targets?.find(t=>t.sessionId===effect.sessionId);
       if(!message||target?.destination==='side'||(target?.requestId&&target.requestId!==effect.requestId)||deliveryState(target??{},effect)!=='not-sent')return false;
     }catch{return false;}
