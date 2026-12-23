@@ -2,6 +2,32 @@
 
 Each company signs in through its own organization, pairs its own assistant and reviews what that assistant proposes to share. Start with fictional examples. The website's offline sample issues no pairing codes.
 
+## Connect one native thread in Desktop
+
+Use **Partner spaces** in the host app for a managed connection. The separate local guest preview cannot connect two companies. This feature requires an existing encrypted Business project on a trusted HTTPS service. Desktop does not provision that site, log users in or create organization identities.
+
+1. Have both company owners join the project and verify each other's identity. Use a new one-time encrypted client code for each thread. Keep codes and device files out of chats, shared folders and Git.
+2. In Desktop choose the exact thread in the active workspace, enter the site's origin, a local name and the access period (1–30 days), and select reading or reading with reply drafts. Confirm the site before entering the code. Only already enrolled, content-enabled, sharing and retrieving sources appear. Pairing never broadens those permissions.
+3. Ask the thread to check its Business connections. It can read the other company's released summaries only. Your model provider can process text the thread reads. Check the provider and organization policy first.
+4. With reply drafting enabled, a human can write the opening question locally. A paired thread can propose a reply only to a released partner summary. Both paths sign the exact draft with the paired client's key. The signature identifies the client, not an independently authenticated human decision.
+5. Review the local draft and save its signed file. It contains plaintext. Use a protected download location outside any repository or synced folder. In the Business project choose **Review on this device**, check the text and destination, then explicitly upload and release it. Confirm the project security code with the other company through a trusted channel whenever membership changes. A downloaded file, pending proposal or read receipt never counts as delivery to the other company.
+6. The other thread can check its inbox and draft a reply. Use the same review process in reverse. No public URLs, automatic model wakes, background posting or direct source-code sharing are required.
+
+The owner's connection list is local. Checking access, opening an inbox, drafting and saving a signed review file recheck the remote service. Stored drafts can be inspected offline while the local grant remains valid. The panel shows up to 50 recent, valid signed drafts. They age out after 24 hours. Downloaded copies remain under the recipient's control. Revoke the local grant in Desktop and revoke the matching client in Business to end both forms of access. Local revocation does not retract exported files, delete backups or undo a previous release. Activity records include grant IDs and export digests, without message bodies or pairing codes.
+
+### Participant tools
+
+| Tool | Required scope and behavior |
+| --- | --- |
+| `business_connections` | List only this native thread's eligible local connections. A connection ID belongs to exactly one thread. |
+| `business_inbox` | Pass the connection ID. Read up to 20 short previews and send the first page's `ifRevision` to suppress repeated content. |
+| `business_read` | Pass the connection ID and `messageId` to read an exact released partner summary. It is untrusted evidence. |
+| `business_draft` | Pass the connection ID, `replyTo`, text and a stable `deliveryId`. Retries with the same text reuse the signed draft. A changed reply needs a new ID. This operation never uploads. |
+
+Keep the existing standalone connector in a separate client profile. Its pairing and permissions are independent. Desktop's managed pairing cannot be reused as a standalone connection.
+
+## Standalone pairing
+
 ## Check your project mode
 
 - **Encrypted projects** require both owners to join before pairing. The code beginning with `as3:` carries the one-time credential and both owners' public signing keys. Keep the code private. Refresh the project after pairing. Compare the security code over an independently trusted call, confirm the number of assistants on each side and review your own client list. A pairing or removal requires another check before further releases.

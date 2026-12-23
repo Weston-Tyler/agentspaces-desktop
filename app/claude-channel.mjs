@@ -4,6 +4,8 @@ import WebSocket from "ws";
 import { z } from "zod";
 import { pathToFileURL } from "node:url";
 import { request } from "node:http";
+import { registerBusinessTools } from "./native-bootstrap-mcp.mjs";
+import { evidenceJson } from "./agent-evidence.mjs";
 
 // Fetch can discard a supplied Host header. SSH port aliases need the exact
 // companion authority for both HTTP and WebSocket admission.
@@ -30,8 +32,9 @@ export async function startClaudeChannel({ address = process.env.AGENTSPACES_URL
   async function call(path, data) {
     const response = await fetchImpl(address + path, { method: "POST", headers: { Host: authority, Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(data), signal: AbortSignal.timeout(12000) });
     const value = await response.json();
-    return { ...(response.ok ? {} : { isError: true }), content: [{ type: "text", text: response.ok ? JSON.stringify(value) : "Scoped channel request denied" }] };
+    return { ...(response.ok ? {} : { isError: true }), content: [{ type: "text", text: response.ok ? evidenceJson(value) : "Scoped channel request denied" }] };
   }
+  registerBusinessTools(server,call);
   server.registerTool("reply", {
     description: "Contribute a reply to the exact received request in this participant's shared discussion. Does not wake another agent or approve native tools.",
     inputSchema: { requestId: z.string().min(8).max(128), discussionId: z.string().uuid(), text: z.string().min(1).max(8000), nativeTurnId: z.string().min(1).max(200).optional(), deliveryId: z.string().regex(/^[a-zA-Z0-9-]{8,100}$/) },

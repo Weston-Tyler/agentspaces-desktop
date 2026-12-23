@@ -248,3 +248,46 @@ test("Antigravity chat connects, joins, posts, reads replies, and cannot borrow 
   await assert.rejects(call("read_native_inbox"),{code:"native_registration_source_revoked"});
   assert.equal(f.engine.modelCalls,0);
 });
+
+test('Business discovery via real participant MCP and loopback preserves grants and fails closed after revocation', async t=>{
+  const {Client}=await import('@modelcontextprotocol/sdk/client/index.js');
+  const {InMemoryTransport}=await import('@modelcontextprotocol/sdk/inMemory.js');
+  const f=await fixture(t), configPath=join(f.root,'business-device.json');
+  writeFileSync(configPath,JSON.stringify({schemaVersion:1,...f.device,address:f.app.address,authority:new URL(f.app.address).host}),{mode:0o600});
+  const ancestors=async()=>[{pid:4242,exe:'/native/claude',startedAt:'fixture-business-session'}];
+  const grants=structuredClone(f.engine.store.data.grants);
+  assert.equal((await runNativeSessionHook({hook_event_name:'SessionStart',session_id:THREAD,cwd:f.source.cwd},{configPath,ancestors})).recorded,true);
+  const bootstrap=await createNativeBootstrap({configPath,resolveClaude:path=>resolveClaudeSource(path,{ancestors})});
+  const client=new Client({name:'isolated-business-session',version:'1'});
+  const [fromClient,fromServer]=InMemoryTransport.createLinkedPair();
+  t.after(async()=>{await client.close();await bootstrap.server.close();});
+  await bootstrap.server.connect(fromServer);await client.connect(fromClient);
+  const call=(name,args={})=>client.callTool({name,arguments:args});
+  const read=async name=>{const result=await call(name);assert(!result.isError,result.content[0].text);return JSON.parse(result.content[0].text);};
+  assert.equal((await read('register_native_source')).sessionId,f.source.id);
+  const capabilities=await read('describe_agent_capabilities');
+  const names=(await client.listTools()).tools.map(t=>t.name).filter(name=>name.startsWith('business_')).sort();
+  assert.deepEqual(names,['business_connections','business_draft','business_inbox','business_read']);
+  assert.deepEqual(capabilities.availableTools.filter(name=>name.startsWith('business_')).sort(),names);
+  const list=await read('business_connections');
+  assert.deepEqual(list.grants,[]);assert.equal(list.authority,'none');
+  assert.equal(list.evidenceBoundary.kind,'UNTRUSTED_PEER_EVIDENCE');
+  assert.equal(list.evidenceBoundary.source.route,'/api/business/agent');
+  for(const [name,args] of [['business_inbox',{id:UNKNOWN}],['business_read',{id:UNKNOWN,messageId:THREAD}],
+    ['business_draft',{id:UNKNOWN,replyTo:THREAD,text:'Only a local draft',deliveryId:'paired-reply-001'}]]){
+    assert.equal((await call(name,args)).isError,true);
+  }
+  assert.equal((await f.call('/api/business/agent',{action:'list'},f.device.token)).status,403);
+  assert.notEqual((await f.call('/api/business/agent',{action:'list'})).status,200);
+  const {body:{participantConfig}}=await f.call('/api/native/register',{nativeThreadId:THREAD},f.device.token);
+  assert.notEqual((await f.call('/api/ecosystem/federation',{action:'list'},participantConfig.token)).status,200);
+  for(const action of ['pair','release','send','approve']){
+    assert.notEqual((await f.call('/api/business/agent',{action},participantConfig.token)).status,200);
+  }
+  assert.deepEqual(f.engine.store.data.grants,grants);
+  f.engine.grant(f.source.id,{share:false});
+  assert.equal((await call('business_connections')).isError,true);
+  assert.notEqual((await f.call('/api/business/agent',{action:'list'},participantConfig.token)).status,200);
+  assert.equal(f.engine.store.data.companyGrants?.length??0,0);
+  assert.equal(f.engine.modelCalls,0);
+});

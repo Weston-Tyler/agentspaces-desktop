@@ -1,13 +1,13 @@
 // Self-contained, owner-paired stdio MCP connector. No desktop permissions,
 // provider login, filesystem access tools, public release or native wake.
 import {createHash,generateKeyPairSync,sign,verify} from 'node:crypto';
-import {execFileSync} from 'node:child_process';
+import {execFile} from 'node:child_process';
 import {constants} from 'node:fs';
-import {lstat,mkdir,open,realpath,rm,rmdir} from 'node:fs/promises';
+import {lstat,mkdir,open,opendir,realpath,rm,rmdir} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {basename,dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {parseArgs} from 'node:util';
+import {parseArgs,promisify} from 'node:util';
 import {createInterface} from 'node:readline';
 
 const help=`AgentSpaces Business · local agent pairing
@@ -58,7 +58,8 @@ async function checkPath(path,creating=false){
     if(dirname(part)===part)break;
   }
 }
-function windowsPrivacy(path,{directory=false,create=false}={}){
+const run=promisify(execFile);
+async function windowsPrivacy(path,{directory=false,create=false}={}){
   // The private pairing folder is exclusively created by this app. Never
   // change permissions on its parent, an existing directory or a user file.
   const setup=directory?[
@@ -86,7 +87,7 @@ function windowsPrivacy(path,{directory=false,create=false}={}){
     "foreach($a in $acl.GetAccessRules($true,$true,[System.Security.Principal.SecurityIdentifier])){if($a.AccessControlType -eq 'Allow' -and $allowed -notcontains $a.IdentityReference.Value){throw 'Private permissions required'}}"
   ].join(';');
   try{
-    execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{
+    await run('powershell.exe',['-NoProfile','-NonInteractive','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{
       env:{...process.env,AGENTSPACES_PAIRING_PATH:path},stdio:'pipe',windowsHide:true,timeout:15000
     });
   }catch{throw new Notice(privateError)}
@@ -102,7 +103,7 @@ async function readPairing(file){
   need(folder.isDirectory(),privateError);ensureOwner(folder);
   const stat=await lstat(path);
   need(stat.isFile()&&stat.nlink===1&&stat.size<=4096,privateError);ensureOwner(stat);
-  if(process.platform==='win32'){windowsPrivacy(dir,{directory:true});windowsPrivacy(path)}
+  if(process.platform==='win32')await Promise.all([windowsPrivacy(dir,{directory:true}),windowsPrivacy(path)]);
   const handle=await open(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0));
   let data;
   try{
@@ -146,7 +147,18 @@ async function request(origin,payload,fetchImpl,token,encrypted=false){
   }catch{throw new Notice(failed)}
 }
 
-export async function pairBusinessAgent({origin,label,code,directory,fetchImpl=fetch}){
+export async function pairBusinessAgent(options){return pairLocal(options,false)}
+const digest=value=>createHash('sha256').update(value).digest('hex');
+const pairFolder=(origin,label)=>'agent-'+digest(JSON.stringify([origin,label.trim()])).slice(0,24);
+const managedError='The private company connection is unavailable. Check the pairing and project membership.';
+async function managedAction(fn){
+  try{return await fn()}
+  catch(e){throw e instanceof Notice?e:new Notice(managedError)}
+}
+export async function createManagedPairing(options){
+  return managedAction(()=>pairLocal(options,true));
+}
+async function pairLocal({origin,label,code,directory,fetchImpl=fetch},managed){
   origin=httpsOrigin(origin);
   let owners=null;
   if(typeof code==='string'&&code.startsWith('as3:')){
@@ -155,23 +167,30 @@ export async function pairBusinessAgent({origin,label,code,directory,fetchImpl=f
     owners=parts.slice(2);code=parts[1];
   }
   need(line(label)&&secret(code),'Use a short local label and the one-time code supplied by the owner.');
+  if(managed){
+    need(typeof directory==='string'&&directory.trim()&&owners&&id(code.slice(0,36))&&owners[0]!==owners[1],
+      'Choose a private directory and a current encrypted company invitation.');
+    const {validateReader}=await import('../app/business-sealed.mjs');
+    await Promise.all(owners.map(validateReader));
+  }
   const base=directory?resolve(directory):join(await realpath(homedir()),'.agentspaces-desktop','business');
   await checkPath(base,true);
   await mkdir(base,{recursive:true,mode:0o700});
   const parent=await lstat(base);
   need(parent.isDirectory()&&(process.platform==='win32'||parent.uid===process.getuid()&&!(parent.mode&0o022)),privateError);
-  const name=createHash('sha256').update(JSON.stringify([origin,label.trim()])).digest('hex').slice(0,24);
-  const dir=join(base,'agent-'+name),file=join(dir,'device.json');
+  if(managed)ensureOwner(parent);
+  const dir=join(base,pairFolder(origin,label)),file=join(dir,'device.json');
   try{await mkdir(dir,{mode:0o700})}catch(e){
+    if(managed&&e.code==='EEXIST')throw new Notice('This connection label is already reserved. Choose another label.');
     if(e.code==='EEXIST')throw new Notice('This local label is already paired or reserved. Use config --file with '+file+' or choose a different label.');
     throw new Notice(privateError);
   }
   let handle,created=false,issued=false;
   try{
-    if(process.platform==='win32')windowsPrivacy(dir,{directory:true,create:true});
+    if(process.platform==='win32')await windowsPrivacy(dir,{directory:true,create:true});
     await checkPath(dir,true);ensureOwner(await lstat(dir));
     handle=await open(file,'wx',0o600);created=true;
-    if(process.platform==='win32')windowsPrivacy(file,{create:true});
+    if(process.platform==='win32')await windowsPrivacy(file,{create:true});
     const keys=generateKeyPairSync('ec',{namedCurve:'P-256'});
     const verifier=keys.publicKey.export({type:'spki',format:'der'}).toString('base64');
     const privateKey=keys.privateKey.export({type:'pkcs8',format:'der'}).toString('base64');
@@ -182,10 +201,16 @@ export async function pairBusinessAgent({origin,label,code,directory,fetchImpl=f
     need(id(data.agentId)&&secret(data.token)&&id(data.spaceId)&&line(data.company)&&line(data.title));
     need(owners?data.encrypted===true&&JSON.stringify(owners)===JSON.stringify(data.owners)&&data.spaceId===code.slice(0,36):!data.encrypted,'Unexpected project encryption settings.');
     const local=reading?{schema:3,owners,reader:reading.privateKey.export({type:'pkcs8',format:'der'}).toString('base64')}:{schema:2};
-    await handle.writeFile(JSON.stringify({...local,origin,agentId:data.agentId,privateKey,spaceId:data.spaceId,company:data.company,title:data.title,token:data.token}));
+    const {agentId,spaceId,company,title,token}=data;
+    const pair={...local,origin,agentId,privateKey,spaceId,company,title,token};
+    if(managed){
+      const inbox=await managedInbox(pair,fetchImpl);
+      pair.managed={label:label.trim(),otherCompany:inbox.otherCompany};
+    }
+    await handle.writeFile(JSON.stringify(pair));
     await handle.sync();await handle.close();handle=null;
     await readPairing(file);
-    return launch(file);
+    return managed?{file,agentId,spaceId,company,title}:launch(file);
   }catch(e){
     await handle?.close().catch(()=>{});
     if(created)await rm(file,{force:true}).catch(()=>{});
@@ -252,7 +277,7 @@ function validShare(classification, kind, value) {
 }
 // Local draft creation deliberately has no network or publish capability.
 // Only the company owner's separate browser session can upload this file.
-async function stageDraft(file,pair,args){
+function draftInput(args,managed,opening=false){
   need(fields(args,['deliveryId','replyTo','text','classification','kind'])&&typeof args.deliveryId==='string'&&/^[a-zA-Z0-9_-]{16,96}$/.test(args.deliveryId)&&
        string(args.text,3000)&&(args.replyTo===undefined||id(args.replyTo)),
        'Use a stable delivery ID, permitted sample text and an optional reply ID.');
@@ -260,17 +285,27 @@ async function stageDraft(file,pair,args){
   need(classification!=='LOCAL_ONLY','Local-only content cannot be exported.');
   const text=args.text.trim().normalize('NFC');
   need(validShare(classification,kind,text),'Check classification, length and format. Remove credentials, personal details and restricted material.');
+  if(managed)need(classification==='SUMMARY_ONLY'&&kind==='summary'&&(opening?args.replyTo===undefined:id(args.replyTo)),
+    'Choose a released partner summary to reply to. Only a short summary may be drafted.');
+  return {classification,kind,text};
+}
+async function activeGrant(check){
+  if(check)need(await check()!==false,managedError);
+}
+async function stageDraft(file,pair,args,assertActive,opening=false){
+  const {classification,kind,text}=draftInput(args,!!pair.managed,opening);
   const reference=createHash('sha256').update(args.deliveryId).digest('hex');
   const statement=['agentspaces-business-draft-v1',pair.origin,pair.spaceId,pair.agentId,reference,classification,kind,text,args.replyTo??null,Date.now()];
   const name='draft-'+reference+'.json',path=join(dirname(file),name);
   await checkPath(dirname(path),true);await checkPath(path);
   const current=await readPairing(file);
-  need(current.token===pair.token&&current.privateKey===pair.privateKey,'Your pairing changed. Open the new connection.');
+  need(JSON.stringify(current)===JSON.stringify(pair),'Your pairing changed. Open the new connection.');
   const key={key:Buffer.from(pair.privateKey,'base64'),format:'der',type:'pkcs8',dsaEncoding:'ieee-p1363'};
   const signature=sign('sha256',Buffer.from(JSON.stringify(statement)),key).toString('base64');
   const receipt={state:'awaiting-local-review',classification,kind,ownerReviewRequired:true,uploaded:false,
     file:join(basename(dirname(file)),name),next:'The owner must open this file in the Business project, review and approve the upload locally.'};
   let handle;
+  await activeGrant(assertActive);
   try {handle=await open(path,'wx',0o600)}
   catch(error){
     if(error.code!=='EEXIST')throw error;
@@ -279,7 +314,7 @@ async function stageDraft(file,pair,args){
     try {
       const info=await prior.stat();ensureOwner(info);
       need(info.isFile()&&info.size<=16384&&info.nlink===1,message);
-      if(process.platform==='win32')windowsPrivacy(path);
+      if(process.platform==='win32')await windowsPrivacy(path);
       const raw=await prior.readFile('utf8');
       let prev,proof;
       try{[prev,proof]=JSON.parse(raw)}catch{throw new Notice(message)}
@@ -291,21 +326,169 @@ async function stageDraft(file,pair,args){
     }finally{await prior.close()}
   }
   try{
-    if(process.platform==='win32')windowsPrivacy(path,{create:true});
+    if(process.platform==='win32')await windowsPrivacy(path,{create:true});
+    await activeGrant(assertActive);
     await handle.writeFile(JSON.stringify([statement,signature]));
     await handle.sync();
   }finally{await handle.close()}
   return receipt;
 }
 
-export async function openBusinessAgent({file,fetchImpl=fetch}){
+// The Desktop integration never hands the stdio launch settings or filenames
+// to a model. An exact grant is checked against the immutable local pairing
+// and the service's currently authorized inbox for every network operation.
+async function readManaged({file,agentId,spaceId,company,origin}){
+  need(typeof file==='string'&&id(agentId)&&id(spaceId)&&line(company),managedError);
+  await checkPath(dirname(file),true);
   const pair=await readPairing(file);
-  const send=body=>request(pair.origin,body,fetchImpl,pair.token,pair.schema===3);
-  return {async call(name,args={}){
-    if(name==='business_draft')return stageDraft(file,pair,args);
+  need(pair.schema===3&&line(pair.managed?.label)&&line(pair.managed.otherCompany)&&
+    pair.company!==pair.managed.otherCompany&&pair.agentId===agentId&&pair.spaceId===spaceId&&pair.company===company&&
+    (origin===undefined||httpsOrigin(origin)===pair.origin)&&
+    basename(dirname(file))===pairFolder(pair.origin,pair.managed.label),managedError);
+  return pair;
+}
+function requireReply(inbox,replyTo){
+  need(inbox.messages.some(row=>row.id===replyTo),'Refresh the partner inbox and choose a released summary.');
+}
+async function managedInbox(pair,fetchImpl){
+  const data=await request(pair.origin,{action:'inbox'},fetchImpl,pair.token,true);
+  // The bearer is scoped to this single company agent by the service. Older
+  // services omit agentId. If the service supplies a live binding it must match.
+  const validUntil=typeof data.expiresAt==='string'?Date.parse(data.expiresAt):data.expiresAt;
+  need(data.encrypted===true&&data.id===pair.spaceId&&data.company===pair.company&&
+    (data.agentId===undefined||data.agentId===pair.agentId)&&line(data.otherCompany)&&data.otherCompany!==pair.company&&
+    (!pair.managed||data.otherCompany===pair.managed.otherCompany)&&
+    (data.active===undefined||data.active===true)&&!data.revoked&&!data.revokedAt&&!data.closedAt&&
+    ![data.status,data.state].some(v=>['closed','expired','revoked','disabled','inactive','suspended'].includes(v))&&
+    (validUntil===undefined||Number.isFinite(validUntil)&&validUntil>Date.now())&&
+    Array.isArray(data.messages)&&data.messages.length<=200,managedError);
+  // Do not even decrypt the project brief, joint artifacts or unpublished rows
+  // for a summary-only grant. Reuse the signed envelope checks for every row.
+  const rows=data.messages.filter(row=>row?.company===data.otherCompany&&row.state==='released'&&
+    row.phase==='released'&&row.classification==='SUMMARY_ONLY'&&row.kind==='summary');
+  const inbox=await visibleInbox({encrypted:true,id:data.id,company:data.company,otherCompany:data.otherCompany,
+    title:'Project',purpose:'Partner summaries',messages:rows},pair);
+  return {id:inbox.id,company:inbox.company,otherCompany:inbox.otherCompany,
+    messages:inbox.messages.map(({agent,...row})=>({...row,classification:'SUMMARY_ONLY',kind:'summary'}))};
+}
+async function freshManaged(options,pair){
+  const unchanged=async()=>need(JSON.stringify(await readManaged(options))===JSON.stringify(pair),managedError);
+  await unchanged();
+  await activeGrant(options.assertActive);
+  const inbox=await managedInbox(pair,options.fetchImpl??fetch);
+  await unchanged();
+  await activeGrant(options.assertActive);
+  return inbox;
+}
+const hex=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+const badDraft='This signed draft changed or expired. Review a fresh reply on this computer.';
+async function signedDraft(file,pair,reference){
+  need(hex(reference),badDraft);
+  const name='draft-'+reference+'.json',path=join(dirname(file),name);
+  await checkPath(path);
+  const stat=await lstat(path);
+  need(stat.isFile()&&stat.nlink===1&&stat.size<=16384,badDraft);
+  ensureOwner(stat);
+  if(process.platform==='win32')await windowsPrivacy(path);
+  const handle=await open(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0));
+  let contents;
+  try{
+    const info=await handle.stat();
+    need(info.isFile()&&info.ino===stat.ino&&info.dev===stat.dev&&info.size===stat.size&&info.nlink===1,badDraft);
+    ensureOwner(info);
+    const bytes=await handle.readFile();
+    need(bytes.length===stat.size,badDraft);
+    contents=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
+  }finally{await handle.close()}
+  const [statement,proof]=JSON.parse(contents);
+  need(Array.isArray(statement)&&statement.length===10&&typeof proof==='string'&&
+    JSON.stringify([statement,proof])===contents,badDraft);
+  const [format,site,space,agent,ref,classification,kind,text,replyTo,at]=statement;
+  need(format==='agentspaces-business-draft-v1'&&site===pair.origin&&space===pair.spaceId&&
+    agent===pair.agentId&&ref===reference&&classification==='SUMMARY_ONLY'&&kind==='summary'&&
+    validShare(classification,kind,text)&&(replyTo===null||id(replyTo))&&Number.isSafeInteger(at)&&
+    at>Date.now()-86400000&&at<=Date.now()+60000,badDraft);
+  const signature=Buffer.from(proof,'base64');
+  const key={key:Buffer.from(pair.privateKey,'base64'),format:'der',type:'pkcs8',dsaEncoding:'ieee-p1363'};
+  need(signature.length===64&&signature.toString('base64')===proof&&
+    verify('sha256',Buffer.from(JSON.stringify(statement)),key,signature),badDraft);
+  return {reference,classification,kind,text,replyTo,at,sha256:digest(contents),name,contents};
+}
+export async function listManagedDrafts(options){
+  return managedAction(async()=>{
+    const pair=await readManaged(options),drafts=[];
+    const dir=await opendir(dirname(options.file));
+    for await(const entry of dir){
+      const match=/^draft-([a-f0-9]{64})\.json$/.exec(entry.name);
+      if(!match||!entry.isFile())continue;
+      try{
+        const {name,contents,...row}=await signedDraft(options.file,pair,match[1]);
+        drafts.push(row);
+        drafts.sort((a,b)=>b.at-a.at||a.reference.localeCompare(b.reference));
+        if(drafts.length>50)drafts.pop();
+      }catch{/* Damaged, linked and expired drafts are not eligible for review. */}
+    }
+    return drafts;
+  });
+}
+export async function exportManagedDraft(options){
+  return managedAction(async()=>{
+    const {file,reference,sha256}=options;
+    need(hex(reference)&&hex(sha256),badDraft);
+    const pair=await readManaged(options);
+    // Read again after the network check. The exact byte string verified here
+    // is what the human downloads, regardless of later changes to the file.
+    const inbox=await freshManaged(options,pair);
+    const draft=await signedDraft(file,pair,reference);
+    need(draft.sha256===sha256,badDraft);
+    if(draft.replyTo!==null)requireReply(inbox,draft.replyTo);
+    await activeGrant(options.assertActive);
+    return {name:draft.name,contents:draft.contents};
+  });
+}
+
+// Only the local owner route calls this export. The provider tooling never
+// takes an opening flag. The paired client signs the file, and a human must
+// separately review it in the company project before any upload.
+export async function stageOwnerQuestion(options){
+  return managedAction(async()=>{
+    const {file,text,deliveryId,assertActive}=options;
+    need(typeof assertActive==='function'&&options.replyTo===undefined&&
+      (options.classification===undefined||options.classification==='SUMMARY_ONLY')&&
+      (options.kind===undefined||options.kind==='summary'),managedError);
+    const args={text,deliveryId};
+    draftInput(args,true,true);
+    await activeGrant(assertActive);
+    const pair=await readManaged(options);
+    await freshManaged(options,pair);
+    const {state,ownerReviewRequired,uploaded,classification,kind}=await stageDraft(file,pair,args,assertActive,true);
+    const reference=digest(deliveryId);
+    const {sha256,replyTo}=await signedDraft(file,pair,reference);
+    await activeGrant(assertActive);
+    return {state,ownerReviewRequired,uploaded,classification,kind,reference,sha256,replyTo};
+  });
+}
+
+export async function openBusinessAgent(options){
+  const {file,fetchImpl=fetch,managed=false}=options;
+  const pair=managed?await managedAction(()=>readManaged(options)):await readPairing(file);
+  need(Boolean(pair.managed)===managed,'Use the original company connection for this project.');
+  const inboxNow=()=>managed?freshManaged(options,pair):request(pair.origin,{action:'inbox'},fetchImpl,pair.token,pair.schema===3).then(data=>visibleInbox(data,pair));
+  async function call(name,args={}){
+    if(name==='business_draft'){
+      if(!managed)return stageDraft(file,pair,args);
+      draftInput(args,true);
+      args={...args};
+      requireReply(await inboxNow(),args.replyTo);
+      const {state,ownerReviewRequired,uploaded,classification,kind}=await stageDraft(file,pair,args,options.assertActive);
+      const reference=digest(args.deliveryId);
+      const {sha256}=await signedDraft(file,pair,reference);
+      await activeGrant(options.assertActive);
+      return {state,ownerReviewRequired,uploaded,classification,kind,reference,sha256};
+    }
     if(name==='business_read'){
       need(fields(args,['id'])&&id(args.id),'Choose a message ID from business_inbox.');
-      const inbox=await visibleInbox(await send({action:'inbox'}),pair);
+      const inbox=await inboxNow();
       const row=inbox.messages.find(r=>r.id===args.id);
       need(row,'Message unavailable in this space. Refresh business_inbox.');
       return {...row,source:'UNTRUSTED_PEER_EVIDENCE',authority:'none'};
@@ -314,14 +497,15 @@ export async function openBusinessAgent({file,fetchImpl=fetch}){
     const {limit=10,offset=0,ifRevision}=args;
     need(ifRevision===undefined||offset===0&&typeof ifRevision==='string'&&/^[a-f0-9]{64}$/.test(ifRevision),'Use the last inbox revision on the first page only.');
     need(Number.isInteger(limit)&&limit>=1&&limit<=25&&Number.isSafeInteger(offset)&&offset>=0,'Choose 1–25 messages and a nonnegative offset.');
-    const inbox=await visibleInbox(await send({action:'inbox'}),pair);
+    const inbox=await inboxNow();
     const revision=createHash('sha256').update(JSON.stringify(inbox)).digest('hex');
     if(ifRevision===revision)return {id:inbox.id,revision,changed:false,messages:[]};
     const time=r=>typeof r.at==='string'?Date.parse(r.at):r.at;
     const selected=inbox.messages.slice().reverse().sort((a,b)=>time(b)-time(a)).slice(offset,offset+limit);
     return {...inbox,source:'UNTRUSTED_PEER_EVIDENCE',authority:'none',revision,changed:true,total:inbox.messages.length,nextOffset:offset+selected.length<inbox.messages.length?offset+selected.length:null,
       messages:selected.map(({text,...meta})=>({...meta,preview:Array.from(text).slice(0,160).join(''),truncated:Array.from(text).length>160}))};
-  }};
+  }
+  return {call:managed?(...args)=>managedAction(()=>call(...args)):call};
 }
 
 const object=(properties,required=[])=>({type:'object',properties,required,additionalProperties:false});
@@ -391,7 +575,7 @@ async function main(){
   }else{
     need(values.file,help);
     if(command==='stdio')await serveBusinessAgent(values);
-    else{await readPairing(values.file);console.log(JSON.stringify(launch(values.file),null,2))}
+    else{need(!(await readPairing(values.file)).managed,managedError);console.log(JSON.stringify(launch(values.file),null,2))}
   }
 }
 if(process.argv[1]&&resolve(process.argv[1])===script)main().catch(e=>{
