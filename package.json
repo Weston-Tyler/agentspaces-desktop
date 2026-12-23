@@ -34,8 +34,8 @@
     "@xterm/xterm": "6.0.0",
     "jose": "6.2.12",
     "node-pty": "1.1.0",
-    "ws": "8.22.0",
-    "zod": "4.6.5"
+    "ws": "8.23.4",
+    "zod": "4.6.7"
   },
   "desktopName": "com.agentspaces.desktop.desktop",
   "build": {
@@ -144,8 +144,19 @@
   },
   "devDependencies": {
     "@types/node": "26.6.4",
-    "electron": "44.7.0",
-    "electron-builder": "26.17.0",
+    "electron": "44.13.3",
+    "electron-builder": "26.18.0",
     "typescript": "7.0.2"
+  },
+  "overrides": {
+    "app-builder-lib": {
+      "minimatch": "11.0.22",
+      "semver": "7.8.6"
+    },
+    "@electron/universal": {
+      "minimatch": "11.0.22"
+    },
+    "tar": "8.1.12",
+    "node-gyp": "13.2.0"
   }
 }

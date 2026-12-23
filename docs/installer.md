@@ -37,7 +37,7 @@ A configured client with an unavailable companion opens the picker and leaves th
 
 ## Build from source
 
-Build on the target Windows/Linux x64 host using Node.js 24. Install the pinned dependencies with `npm ci`, then run `npm run check` and `npm test`. `npm run package:win` creates the Windows installer; `npm run package:linux` creates the Linux archive; `npm run package:dir` creates an unpacked package for acceptance tests. Artifacts are written to `dist/`. These development commands do not publish artifacts. For distribution, use the [protected signed build and verification procedure](signed-installers.md).
+Build on the target Windows/Linux x64 host using Node.js 24.15.0 or newer within the 24.x line. Install the pinned dependencies with `npm ci`, then run `npm run check` and `npm test`. `npm run package:win` creates the Windows installer; `npm run package:linux` creates the Linux archive; `npm run package:dir` creates an unpacked package for acceptance tests. Artifacts are written to `dist/`. These development commands do not publish artifacts. For distribution, use the [protected signed build and verification procedure](signed-installers.md).
 
 If a development checkout borrows `node_modules` through a junction, preserve that junction and install build tools into a separate owned directory. Set `AGENTSPACES_PACKAGER_CLI` to that directory's absolute `node_modules/electron-builder/cli.js` path. The wrapper checks its exact repository pin before building; installing dependencies through a shared junction would change the original checkout.
 

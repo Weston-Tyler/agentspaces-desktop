@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID, createHash } from "node:crypto";
+import { dependencyVersions } from "../app/dependency-versions.mjs";
 import { NativeConnections, installChannelAssets } from "../app/native-connections.mjs";
 
 function fixture(t) {
@@ -72,10 +73,12 @@ test("remote preparation scopes reverse forwarding and revokes capability after 
 test("partial runtime never becomes ready; retry verifies before atomic immutable module/config creation", t => {
   const f = fixture(t), base = join(f.root, "remote-assets"), source = "export const fixture = true;", payload = { id: randomUUID(), source, address: "http://127.0.0.1:43127", token: "synthetic-app-capability" };
   let installs = 0, importsReady = false;
-  const runtime = join(base, "runtime-mcp-1.32.1-ws-8.22.0-zod-4.6.5");
+  const {mcp, ws, zod} = dependencyVersions();
+  const runtime = join(base, `runtime-mcp-${mcp}-ws-${ws}-zod-${zod}`);
   assert.throws(() => installChannelAssets({ base, payload, installDependencies: () => { installs++; return false; }, verifyDependencies: () => importsReady }), /not ready/);
   assert.ok(!existsSync(join(runtime, "READY"))); assert.ok(!existsSync(join(base, payload.id)));
   const file = installChannelAssets({ base, payload, installDependencies: () => { installs++; importsReady = true; return true; }, verifyDependencies: () => importsReady });
+  assert.deepEqual(JSON.parse(readFileSync(join(runtime, "package.json"), "utf8")).dependencies, {"@modelcontextprotocol/sdk":mcp, ws, zod});
   assert.equal(installs, 2); assert.ok(existsSync(join(runtime, "READY")));
   const first = JSON.parse(readFileSync(file, "utf8")).mcpServers.agentspaces.args[0];
   assert.equal(readFileSync(first, "utf8"), source); assert.ok(!readdirSync(runtime).some(name => name.endsWith(".tmp")));

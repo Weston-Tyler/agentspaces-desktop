@@ -1,3 +1,4 @@
+import { dependencyVersions } from "./dependency-versions.mjs";
 import { hostPaths } from "./platform.mjs";
 import { REMOTE_HOST, SSH_ALIAS, executesHere } from "./remote-host.mjs";
 import { randomUUID, randomInt, createHash } from "node:crypto";
@@ -17,21 +18,26 @@ export function assertUnlinkedParents(path) {
     const parent = dirname(current); if (parent === current) break; current = parent;
   }
 }
-export function installChannelAssets({ base, payload, installDependencies, verifyDependencies }) {
+function channelPackages() {
+  const {mcp, ws, zod} = dependencyVersions();
+  return {"@modelcontextprotocol/sdk": mcp, ws, zod};
+}
+export function installChannelAssets({ base, payload, installDependencies, verifyDependencies, packages=channelPackages() }) {
   if (!/^[a-f0-9-]{36}$/i.test(payload?.id ?? "") || typeof payload.source !== "string" || !payload.source || typeof payload.token !== "string" || !payload.token || !/^http:\/\/127\.0\.0\.1:\d+$/.test(payload.address ?? "")) throw new Error("Invalid native channel installation payload");
   assertUnlinkedParents(base);
   const marker = join(base, "OWNER");
   if (existsSync(base)) {
     if (!existsSync(marker) || lstatSync(marker).isSymbolicLink() || !lstatSync(marker).isFile() || readFileSync(marker, "utf8") !== "agentspaces-native-channel-v1") throw new Error("Unmanaged native bridge directory");
   } else { mkdirSync(base, { mode: 0o700 }); writeFileSync(marker, "agentspaces-native-channel-v1", { mode: 0o600, flag: "wx" }); }
-  const runtime = join(base, "runtime-mcp-1.32.1-ws-8.22.0-zod-4.6.5");
+  const {"@modelcontextprotocol/sdk": mcp, ws, zod} = packages;
+  const runtime = join(base, `runtime-mcp-${mcp}-ws-${ws}-zod-${zod}`);
   assertUnlinkedParents(runtime); mkdirSync(runtime, { mode: 0o700, recursive: true });
   const ready = join(runtime, "READY"), packageFile = join(runtime, "package.json");
   if (existsSync(ready) && (lstatSync(ready).isSymbolicLink() || !lstatSync(ready).isFile())) throw new Error("Linked native runtime readiness marker");
   const readyValid = existsSync(ready) && readFileSync(ready, "utf8") === "agentspaces-channel-dependencies-v1" && verifyDependencies(runtime);
   if (!readyValid) {
     if (existsSync(packageFile) && (lstatSync(packageFile).isSymbolicLink() || !lstatSync(packageFile).isFile())) throw new Error("Linked native dependency manifest");
-    writeFileSync(packageFile, JSON.stringify({ private: true, type: "module", dependencies: { "@modelcontextprotocol/sdk": "1.32.1", ws: "8.22.0", zod: "4.6.5" } }), { mode: 0o600 });
+    writeFileSync(packageFile, JSON.stringify({ private: true, type: "module", dependencies: packages }), { mode: 0o600 });
     if (!installDependencies(runtime) || !verifyDependencies(runtime)) throw new Error("Native bridge dependency preparation failed; runtime is not ready");
     const readyTemp = join(runtime, "READY-" + randomUUID()); writeFileSync(readyTemp, "agentspaces-channel-dependencies-v1", { flag: "wx", mode: 0o600 }); renameSync(readyTemp, ready);
   }
@@ -101,10 +107,10 @@ async function installRemoteChannel({ id, token, address, authority, source }) {
   const payload = { id, token, address, authority, source };
   const script = "import {mkdirSync,writeFileSync,existsSync,readFileSync,lstatSync,renameSync} from 'node:fs'; import {homedir} from 'node:os'; import {join,resolve,dirname} from 'node:path'; import {spawnSync} from 'node:child_process'; import {createHash,randomUUID} from 'node:crypto';\n" +
     assertUnlinkedParents.toString() + "\n" + installChannelAssets.toString() + "\n" +
-    "const payload=" + JSON.stringify(payload) + "; const base=join(homedir(),'.agentspaces-desktop-native');\n" +
+    "const packages=" + JSON.stringify(channelPackages()) + "; const payload=" + JSON.stringify(payload) + "; const base=join(homedir(),'.agentspaces-desktop-native');\n" +
     "const installDependencies=runtime=>spawnSync('npm',['install','--ignore-scripts','--no-audit','--no-fund'],{cwd:runtime,stdio:'ignore',timeout:90000}).status===0;\n" +
-    "const verifyDependencies=runtime=>spawnSync(process.execPath,['--input-type=module','-e',\"import{readFileSync}from'node:fs';for(const[name,version]of[['@modelcontextprotocol/sdk','1.32.1'],['ws','8.22.0'],['zod','4.6.5']]){if(JSON.parse(readFileSync('node_modules/'+name+'/package.json','utf8')).version!==version)throw Error('Dependency version mismatch');}await import('@modelcontextprotocol/sdk/server/mcp.js');await import('ws');await import('zod');\"],{cwd:runtime,stdio:'ignore',timeout:10000}).status===0;\n" +
-    "const configPath=installChannelAssets({base,payload,installDependencies,verifyDependencies});console.log(JSON.stringify({configPath}));";
+    "const verifyDependencies=runtime=>spawnSync(process.execPath,['--input-type=module','-e',\"import{readFileSync}from'node:fs';for(const[name,version]of Object.entries(JSON.parse(process.argv[1]))){if(JSON.parse(readFileSync('node_modules/'+name+'/package.json','utf8')).version!==version)throw Error('Dependency version mismatch');}await import('@modelcontextprotocol/sdk/server/mcp.js');await import('ws');await import('zod');\",JSON.stringify(packages)],{cwd:runtime,stdio:'ignore',timeout:10000}).status===0;\n" +
+    "const configPath=installChannelAssets({base,payload,installDependencies,verifyDependencies,packages});console.log(JSON.stringify({configPath}));";
   return new Promise((yes, no) => {
     const child = spawn(executesHere(REMOTE_HOST) ? process.execPath : "ssh", executesHere(REMOTE_HOST) ? ["--input-type=module", "-"] : [SSH_ALIAS, "node --input-type=module -"], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     let output = ""; const timeout = setTimeout(() => { child.kill(); no(new Error("Native bridge preparation timed out")); }, 100000);
