@@ -59,10 +59,33 @@ function lastComputer(userData){
 
 // This controller belongs to the local shell. No link, saved address, IPC
 // method or host credential is exposed to the remote renderer or owner API.
-export function createCompanionPicker({userData,BrowserWindow,ipcMain,clipboard,session,openLink=openCompanionLink}){
+export function createCompanionPicker({userData,BrowserWindow,ipcMain,clipboard,session,openLink=openCompanionLink,
+  pairHost=async()=>({unavailable:true}),
+  createClient=async options=>(await import('./device-pairing.mjs')).createPairingClient(options)}){
   const saved=lastComputer(userData);
   const views=new Map();
-  let picker,pending,closing=false;
+  let picker,pending,closing=false,clientPromise,invite,expiry;
+  const client=()=>clientPromise??=createClient({root:userData}).catch(e=>{clientPromise=null;throw e;});
+  function clearInvite(){
+    clearTimeout(expiry);
+    // Never clear unrelated clipboard data, even if the user copied it during pairing.
+    try{if(invite&&clipboard.readText?.()===invite.invitation)clipboard.clear();}catch{}
+    invite=null;
+  }
+  async function hostAction(input){
+    const state=await pairHost(input);
+    if(state.invitation){
+      clearInvite();
+      if(!closing&&picker){
+        invite=state;
+        expiry=setTimeout(clearInvite,Math.max(0,invite.expiresAt-Date.now()));
+        expiry.unref?.();
+      }
+      return {expiresAt:state.expiresAt};
+    }
+    if(state.pending||state.inviteExpiresAt!==invite?.expiresAt||invite?.expiresAt<=Date.now())clearInvite();
+    return state;
+  }
   const show=async()=>{
     if(closing)return;
     if(!picker||picker.isDestroyed()){
@@ -73,19 +96,19 @@ export function createCompanionPicker({userData,BrowserWindow,ipcMain,clipboard,
       dialog.webContents.setWindowOpenHandler(()=>({action:'deny'}));
       for(const event of ['will-navigate','will-redirect','will-attach-webview'])
         dialog.webContents.on(event,e=>e.preventDefault());
-      dialog.once('closed',()=>{if(picker===dialog){picker=null;pending?.abort();}});
+      dialog.once('closed',()=>{if(picker===dialog){picker=null;pending?.abort();clearInvite();}});
       await dialog.loadFile(page);
     }
     picker?.show();picker?.focus();
   };
 
-  async function connect(host,remember){
+  async function connect(host,remember,device){
     if(pending)return {error:'A connection is already being checked.'};
     const controller=pending=new AbortController();
     let bridge,view;
     try{
       if(!views.has(host)){
-        bridge=await openLink(host,{signal:controller.signal});
+        bridge=device?await device.api.open(device.id,{signal:controller.signal}):await openLink(host,{signal:controller.signal});
         controller.signal.throwIfAborted();
         const partition=session.fromPartition('private-companion-'+randomUUID(),{cache:false});
         await partition.setProxy({mode:'direct'});
@@ -94,7 +117,7 @@ export function createCompanionPicker({userData,BrowserWindow,ipcMain,clipboard,
         partition.setPermissionCheckHandler(()=>false);
         partition.on('will-download',e=>e.preventDefault());
         view=new BrowserWindow({width:1220,height:830,minWidth:720,minHeight:540,show:false,
-          title:'AgentSpaces · '+host,backgroundColor:'#f5f5f7',
+          title:'AgentSpaces · '+(device?.address??host),backgroundColor:'#f5f5f7',
           webPreferences:{session:partition,sandbox:true,contextIsolation:true,nodeIntegration:false}});
         const contents=view.webContents;
         contents.setUserAgent(contents.getUserAgent()+' AgentSpacesRemote/1');
@@ -127,13 +150,35 @@ export function createCompanionPicker({userData,BrowserWindow,ipcMain,clipboard,
     }catch(error){
       if(view){if(!view.isDestroyed())view.destroy();}
       else if(bridge)await bridge.close();
-      return {error:hints[error.code]??'Couldn’t open this workspace. Check the connection and try again.'};
+      return {error:error.pairing===true?error.message:hints[error.code]??'Couldn’t open this workspace. Check the connection and try again.'};
     }finally{pending=null;}
   }
   ipcMain.handle(channel,async(event,method,input,remember)=>{
     if(closing||!picker||picker.isDestroyed()||event.sender!==picker.webContents||
         event.senderFrame!==picker.webContents.mainFrame||event.senderFrame?.url!==pathToFileURL(page).href)
       throw Error('Only the local connection dialog can perform this action.');
+    try{
+      if(method==='pairHost')return await hostAction(input);
+      if(method==='copyInvite'){
+        await hostAction({action:'status'});
+        if(!invite||closing)return {error:'Create a new invitation on the host.'};
+        clipboard.writeText(invite.invitation);
+        return {ok:true};
+      }
+      if(method==='pairClient'){
+        const state=await (await client()).control(input);
+        if(input.action==='forget')views.get('device:'+input.id)?.destroy();
+        return state;
+      }
+      if(method==='openDevice'){
+        const api=await client();
+        const device=(await api.control({action:'status'})).devices.find(d=>d.id===input);
+        if(!device||closing)return {error:'Choose a saved computer.'};
+        return connect('device:'+device.id,false,{...device,api});
+      }
+    }catch(error){
+      return {error:error.pairing===true?error.message:'Couldn’t connect. Check that the companion is running and try again.'};
+    }
     if(method==='status')return {saved:saved.read()};
     if(method==='forget'){
       try{saved.forget();return {ok:true};}catch{return {error:'Couldn’t forget that address. Check the app’s storage permissions.'};}
@@ -146,7 +191,7 @@ export function createCompanionPicker({userData,BrowserWindow,ipcMain,clipboard,
     return {error:'Choose a valid connection action.'};
   });
   return {show,shutdown(){
-    closing=true;pending?.abort();ipcMain.removeHandler(channel);
+    closing=true;clearInvite();pending?.abort();void clientPromise?.then(api=>api.close()).catch(()=>{});ipcMain.removeHandler(channel);
     for(const view of views.values())view.destroy();
     if(picker&&!picker.isDestroyed())picker.destroy();
   }};

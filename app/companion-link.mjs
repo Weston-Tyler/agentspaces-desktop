@@ -203,7 +203,18 @@ function deny(res, status, error) {
 export async function openCompanionLink(value, {spawnProcess = spawn, timeoutMs = 8000, signal} = {}) {
   const host = parseCompanionLink(value);
   if (signal?.aborted) throw failure('closed');
-  const pool = sshPool(host, spawnProcess);
+  return openRestrictedViewer(sshPool(host, spawnProcess), timeoutMs, signal);
+}
+
+// Paired devices use the same host-enforced allowlist as SSH viewers. The
+// owner cookie remains on the host and no caller can select an upstream URL.
+export function openLocalViewer({signal,timeoutMs=8000}={}) {
+  if(signal?.aborted)throw failure('closed');
+  const agent=new http.Agent({keepAlive:true,maxSockets:4,maxFreeSockets:3});
+  return openRestrictedViewer({agent,close:()=>agent.destroy()},timeoutMs,signal);
+}
+
+async function openRestrictedViewer(pool,timeoutMs,signal) {
   const key = Buffer.from(randomBytes(32).toString('hex'));
   let address, cookie, closing;
   const server = http.createServer(async (req, res) => {

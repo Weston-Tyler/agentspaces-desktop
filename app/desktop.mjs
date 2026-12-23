@@ -40,7 +40,13 @@ else {
   app
     .whenReady()
     .then(async () => {
-      picker = createCompanionPicker({userData:app.getPath('userData'),BrowserWindow,ipcMain,clipboard,session});
+      let hostRuntime;
+      const pairHost=async body=>{
+        if(!hostRuntime||COMPANION_ROLE==='client')return {unavailable:true};
+        const {localDeviceControl}=await import('./local-device-control.mjs');
+        return localDeviceControl(JSON.parse(readFileSync(hostRuntime,'utf8')),body);
+      };
+      picker = createCompanionPicker({pairHost,userData:app.getPath('userData'),BrowserWindow,ipcMain,clipboard,session});
       app.once('will-quit', () => picker.shutdown());
       const standalone = async () => {
         app.on('window-all-closed', () => app.quit());
@@ -67,6 +73,7 @@ else {
         }
         // An attached window does not own the headless background process.
         if (saved.status === 'attached') {
+          hostRuntime=sharedRuntime;
           companion = { address: saved.address, close: async () => {} };
           refreshRouterAtStartup({ attached: true });
         }
@@ -76,6 +83,7 @@ else {
         root: ownedRoot,
         port: 43127,
       });
+      hostRuntime??=join(ownedRoot,'runtime.json');
       session.defaultSession.setPermissionRequestHandler((_w, _p, callback) =>
         callback(false),
       );

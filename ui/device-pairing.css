@@ -1,0 +1,37 @@
+.back{margin:-8px 0 15px}
+.back::before{content:"";display:inline-block;margin:0 6px 1px 3px;border:solid currentColor;border-width:0 0 1.5px 1.5px;padding:3px;transform:rotate(45deg)}
+.choices{margin-top:24px;border-block:1px solid #e2e4e9}
+.choices button{display:flex;align-items:center;text-align:left;padding:17px 4px;width:100%;background:white;gap:16px;font-size:16px;letter-spacing:-.035em}
+.choices button+button{border-top:1px solid #e2e4e9}
+.choices button:hover:enabled{background:#f7f9fc}
+.choices svg{width:28px;flex:none;stroke:#155eb5;fill:none;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round}
+.choices button::after{content:"";margin-left:auto;margin-right:5px;border:solid #82828a;border-width:1.5px 1.5px 0 0;padding:3px;transform:rotate(45deg)}
+#pairing small{margin:2px 0 0;font-weight:420;letter-spacing:-.01em}
+#pairing h1{outline:none}
+#pairing label{display:block;margin:17px 0 7px}
+#pairing form{margin-top:0}
+#pairing select,#invitation{border:1px solid #babdc6;border-radius:12px;padding:11px 12px;font:inherit;color:inherit;background:#fff;width:100%}
+#pairing select:focus-visible{outline:3px solid #1064cb;outline-offset:3px}
+#pairing :is(select,input)+small{margin-top:7px}
+#pairing .primary{padding:10px 20px}
+#network>.primary,#request>.primary,#pair-ready>.primary,#restart{display:block;margin-top:23px;width:100%}
+.actions,.machine{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.actions{margin-top:24px}
+.pair-panel{border-radius:18px;background:#f2f5fa;padding:21px 22px;margin:22px 0}
+.pair-panel .row{flex-wrap:wrap}
+.pair-panel span{font-size:15px;font-weight:580}
+.countdown{font-variant-numeric:tabular-nums}
+.code-panel{text-align:center;overflow-wrap:anywhere}
+#code{font-size:clamp(32px,8vw,50px);font-weight:580;letter-spacing:.12em;margin-right:-.12em;font-variant-numeric:tabular-nums;color:#1455a6}
+.waiting::before{content:"";display:inline-block;width:7px;height:7px;border-radius:100%;background:#2769c7;box-shadow:0 0 0 4px #e3ecfc;margin:0 10px 2px 4px}
+#pairing h2{font-size:14px;font-weight:590;letter-spacing:-.015em;margin:25px 0 5px}
+.machine{padding:10px 0;border-top:1px solid #e2e4e9}
+.machine>div{flex:1;min-width:110px;overflow-wrap:anywhere}
+.machine strong{font-size:15px;font-weight:580}
+#pairing .machine .primary{padding:7px 18px;min-height:36px}
+@media(max-height:650px),(max-width:420px){
+  body:has(#pairing:not([hidden])) header{height:84px}
+  body:has(#pairing:not([hidden])) main{padding-top:24px}
+  .choices button{padding:14px 4px}
+  .pair-panel{padding:16px;margin:17px 0}
+}

@@ -7,7 +7,9 @@
   <meta name="referrer" content="no-referrer">
   <title>Remote workspace · AgentSpaces Desktop</title>
   <link rel="stylesheet" href="companion-link.css">
+  <link rel="stylesheet" href="device-pairing.css">
   <script defer src="companion-link.js"></script>
+  <script defer src="device-pairing.js"></script>
 </head>
 <body>
   <header>
@@ -15,7 +17,108 @@
     <strong>AgentSpaces</strong> Desktop
   </header>
   <main>
-    <section id="entry">
+    <section id="pairing" hidden>
+      <button id="pair-back" class="text back">Back</button>
+      <div id="pair-home" hidden>
+        <h1>Connect your computers.</h1>
+        <p>Keep one workspace on the computer that stays on. Open it from another computer you trust.</p>
+        <div id="workspaces"></div>
+        <div class="choices">
+          <button id="join" aria-label="Use an invitation">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="m3 7 9 6 9-6"/></svg>
+            <span>Use an invitation<small>Open another computer’s workspace here.</small></span>
+          </button>
+          <button id="manage" aria-label="Share this workspace" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M12 18v3m-4 0h8M9 11l3-3 3 3m-3-3v6"/></svg>
+            <span>Share this workspace<small id="sharing-summary">Invite a computer on your private network.</small></span>
+          </button>
+          <button id="ssh" aria-label="Use SSH">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></svg>
+            <span>Use SSH<small>Connect with a verified computer name or link.</small></span>
+          </button>
+        </div>
+      </div>
+      <div id="pair-host" hidden>
+        <h1 id="host-title">Share this workspace.</h1>
+        <div id="network">
+          <p>Choose a network both computers use. An approved computer can read this workspace, send messages and update work.</p>
+          <label for="interface">Private network</label>
+          <select id="interface"></select>
+          <small id="network-help">Use a trusted home network or Tailscale. Keep the host computer awake. Sharing stays on until you turn it off.</small>
+          <button id="enable" class="primary">Turn on sharing</button>
+        </div>
+        <div id="sharing" hidden>
+          <p id="listening"></p>
+          <div class="actions">
+            <button id="invite" class="primary">Create invitation</button>
+            <button id="disable" class="text">Turn off sharing</button>
+          </div>
+        </div>
+        <div id="trusted"></div>
+      </div>
+      <div id="pair-invite" hidden>
+        <h1>Invite your other computer.</h1>
+        <p>Copy this one-time code and send it privately to yourself.</p>
+        <div class="pair-panel">
+          <div class="row">
+            <span>One-time invitation<small class="countdown"></small></span>
+            <button id="copy-invite" class="primary">Copy invitation</button>
+          </div>
+        </div>
+        <p>On your other computer, open <strong>Connect another computer</strong>, choose <strong>Use an invitation</strong> and paste the code.</p>
+        <div class="actions"><small class="waiting">Waiting for a request</small><button class="text" id="cancel-invite">Cancel invitation</button></div>
+      </div>
+      <div id="pair-join" hidden>
+        <h1>Use an invitation.</h1>
+        <p>On the computer with your workspace, choose <strong>Share this workspace</strong> and create an invitation. Keep both computers on the same private network.</p>
+        <form id="request" autocomplete="off">
+          <label for="nickname">Name for this computer</label>
+          <input id="nickname" type="text" placeholder="Travel laptop" maxlength="60" required autocomplete="off" spellcheck="false">
+          <label for="invitation">Invitation code</label>
+          <input id="invitation" type="password" maxlength="1028" placeholder="Paste your one-time invitation" required autocomplete="off" spellcheck="false" autocapitalize="none">
+          <small>Only use an invitation from a computer you trust and control.</small>
+          <button type="submit" class="primary">Request access</button>
+        </form>
+      </div>
+      <div id="pair-code" hidden>
+        <h1>Compare the codes.</h1>
+        <p id="code-help"></p>
+        <div class="pair-panel code-panel">
+          <strong id="peer"></strong>
+          <div id="code" dir="ltr"></div>
+          <small class="countdown"></small>
+        </div>
+        <div class="actions" id="owner-actions">
+          <button class="text" id="decline">Decline</button>
+          <button class="primary" id="approve">Codes match, approve</button>
+        </div>
+        <div class="actions" id="client-actions">
+          <small class="waiting">Waiting for approval</small>
+          <button class="text" id="cancel-request">Cancel request</button>
+        </div>
+      </div>
+      <div id="pair-ready" hidden>
+        <h1>Computer approved.</h1>
+        <p id="approved-workspace"></p>
+        <p>Open the workspace whenever you need it. Terminals and local administration stay on the host.</p>
+        <button class="primary" id="open-workspace">Open workspace</button>
+      </div>
+      <div id="pair-question" hidden>
+        <h1 id="question-title"></h1>
+        <p id="question-detail"></p>
+        <div class="actions">
+          <button class="text" id="cancel-change">Cancel</button>
+          <button class="primary" id="confirm-change"></button>
+        </div>
+      </div>
+      <div id="pair-expired" hidden>
+        <h1>Time to start over.</h1>
+        <p>This invitation or request has expired. Create a new invitation on the computer with your workspace.</p>
+        <button class="primary" id="restart">Start over</button>
+      </div>
+    </section>
+    <section id="entry" hidden>
+      <button id="ssh-back" type="button" class="text back" hidden>Back</button>
       <h1>Open a remote workspace.</h1>
       <p>Keep AgentSpaces running on a computer you control. Open its workspace here over a private connection.</p>
       <form id="address" autocomplete="off">
@@ -40,7 +143,7 @@
     </section>
     <section id="confirm" hidden>
       <h1 tabindex="-1">Check the computer.</h1>
-      <p>Only connect if you trust and control this computer. You’ll open its workspace with owner access.</p>
+      <p>Only connect to a computer you trust and control. You can read its workspace, send messages and update work. Requests can use your provider allowance.</p>
       <div class="destination">
         <div class="row">
           <strong id="review-host" dir="ltr"></strong>
@@ -63,7 +166,8 @@
       <button class="primary" id="choose" type="button">Choose a computer</button>
     </section>
     <p id="error" role="alert" hidden></p>
-    <p id="status" role="status">Checking for a saved address…</p>
+    <p id="status" role="status">Checking saved computers…</p>
+    <button class="text" id="retry" hidden>Try again</button>
   </main>
 </body>
 </html>

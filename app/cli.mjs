@@ -37,6 +37,19 @@ try {
         2,
       ),
     );
+  } else if (command === 'devices') {
+    const r = JSON.parse(readFileSync(join(root, 'runtime.json'), 'utf8'));
+      const action=process.argv[3]??'status';
+      if(!['enable','disable','invite','status','approve','revoke','cancel'].includes(action)||process.argv.length>4)
+        throw Error('Use devices status, enable, disable, invite, approve, revoke or cancel with parameters on standard input.');
+      let input='';
+      if(['enable','approve','revoke'].includes(action)){
+        for await(const chunk of process.stdin){input+=chunk;if(Buffer.byteLength(input)>4096)throw Error('Device input exceeds 4 KiB');}
+      }
+      const {localDeviceControl}=await import('./local-device-control.mjs');
+      const state=await localDeviceControl(r,{...JSON.parse(input||'{}'),action});
+      if(state.error||state.unavailable)throw Error(state.error||'Device pairing is unavailable on this computer.');
+      console.log(JSON.stringify(state,null,2));
   } else if (["coordinator", "status", "stop", "owner-password", "job-launch", "jobs", "job-log", "update-status", "update-prepare", "update-abort", "update-commit"].includes(command)) {
     const r = JSON.parse(readFileSync(join(root, "runtime.json"), "utf8"));
     if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(r.address))
@@ -82,7 +95,7 @@ try {
             signal: AbortSignal.timeout(2000),
           }).then((v) => v.text()),
     );
-  } else throw new Error("Commands: serve, status, stop, diagnostics, owner-password, job-launch, jobs, job-log, update-status, update-prepare <candidate-sha256>, update-abort, update-commit (lease via AGENTSPACES_UPDATE_TOKEN)");
+  } else throw new Error("Commands: serve, devices, status, stop, diagnostics, owner-password, job-launch, jobs, job-log, update-status, update-prepare <candidate-sha256>, update-abort, update-commit (lease via AGENTSPACES_UPDATE_TOKEN)");
 } catch (e) {
   console.error(e.message);
   process.exitCode = 1;

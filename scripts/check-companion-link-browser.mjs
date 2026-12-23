@@ -104,7 +104,7 @@ try {
   await page.getByRole('alert').waitFor();
   assert.doesNotMatch(await page.locator('body').innerText(),/PRIVATE/);
   await page.locator('summary').click();
-  await page.getByText(/Tailscale/).first().waitFor();
+  await page.locator('details').getByText(/Tailscale/).first().waitFor();
   assert.deepEqual(network,[]);
   assert.deepEqual(errors,[]);
   console.log('Passed local address, no automatic contact, forget, review, copy, long host, explicit retry, duplicate suppression, success, guide and private error checks.');
