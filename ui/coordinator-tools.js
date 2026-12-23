@@ -7,11 +7,21 @@ export const roleBriefs={
   operations:'Check machine availability, reservations and delivery receipts. Ask before changing a running workload.',
   analyst:'Compare measured results with the saved target. Identify missing coverage before declaring the objective met.'
 };
-const stateLabel={digest:'Saved to digest · no wake',waiting:'Waiting for the native connection · already queued for delivery',replied:'Recipient replied',accepted:'Transport accepted · reply unconfirmed',inbox:'Available in native inbox',unknown:'Outcome uncertain · do not resend','not-sent':'Not submitted','side-unavailable':'Side chat unavailable',pending:'In progress',unconfirmed:'No confirmed receipt'};
+const stateLabel={
+  digest:'Saved to digest · no wake',waiting:'Waiting for the native connection · already queued for delivery',
+  replied:'Recipient replied',accepted:'Transport accepted · reply unconfirmed',inbox:'Available in native inbox',
+  unknown:'Outcome uncertain · do not resend','not-sent':'Not submitted','side-unavailable':'Side chat unavailable',
+  pending:'Awaiting a native receipt · do not resend',unconfirmed:'No confirmed receipt · check the original conversation',
+  'turn-running':'Native turn started · awaiting a room reply',
+  'turn-complete':'Native turn finished · no room reply recorded',
+  'turn-failed':'Native turn failed · check the original conversation before following up',
+  withdrawn:'Queued input withdrawn · check the original conversation',
+  attention:'The native client needs your attention'
+};
 export function deliveryPanel({section,el,btn,get,alive}){
   const box=section('Needs delivery'), rows=el('div');
   let attentionOnly=true;
-  box.append(el('p','Inspect addressed messages and their original receipts across your visible workspace. Only a confirmed pre-send failure on a supported route can be retried.'),btn('Inspect delivery issues',()=>{attentionOnly=true;load(0);}),btn('Inspect all receipts',()=>{attentionOnly=false;load(0);}),rows);
+  box.append(el('p','Each message below was posted to a room. A native turn or reply alone cannot confirm that assigned work started. Check the work board for progress. Only confirmed pre-send failures can be retried.'),btn('Inspect delivery issues',()=>{attentionOnly=true;load(0);}),btn('Inspect all receipts',()=>{attentionOnly=false;load(0);}),rows);
   rows.setAttribute('aria-live','polite');
   let generation=0;
   async function load(offset){
@@ -23,7 +33,15 @@ export function deliveryPanel({section,el,btn,get,alive}){
       for(const item of page.items){
         const article=el('article'),a=el('a','Open original message');
         a.href='/?'+new URLSearchParams({view:'discussions',discussionId:item.roomId,messageId:item.messageId});
-        article.append(el('h3',item.room+' · @'+item.recipient),el('p',stateLabel[item.state]??'Unconfirmed'),a);
+        const posted=new Date(item.at),route=item.destination==='main'?'Main thread':'Side chat';
+        const when=Number.isFinite(posted.getTime())?' · Posted '+posted.toLocaleString():'';
+        const links=el('p');links.append(a);
+        article.append(el('h3',item.room+' · @'+item.recipient),el('p',route+when,'fineprint'),el('p',stateLabel[item.state]??'Unconfirmed'),links);
+        if(item.replyMessageId){
+          const reply=el('a','Open reply');
+          reply.href='/?'+new URLSearchParams({view:'discussions',discussionId:item.roomId,messageId:item.replyMessageId});
+          links.append(' · ',reply);
+        }
         if(item.reason)article.append(el('p',item.reason,'fineprint'));
         if(item.canRecover){
           const out=el('span'), action=btn('Retry original delivery',async()=>{

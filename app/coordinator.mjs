@@ -1,3 +1,4 @@
+import {ownerCommitments} from './coordinator-commitments.mjs';
 // Read projections from their owners. Private owner preferences can never authorize work.
 import {createHash} from 'node:crypto';
 const hash=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -14,7 +15,9 @@ function canonical(input={}) {
   return {repositories:[...new Set(repos)].sort(),item:input.item??null};
 }
 const compact=(s,n)=>String(s??'').slice(0,n);
-const objectFields={scopes:[],brief:['scope'],select:['scope'],review:['scope','snapshot'],forget:['scope','snapshot'],objective:['scope','revision','objective','role','target'],expertise:['scope','query']};
+const objectFields={
+  commitment:['scope','id','action','revision','lead','next','dueAt','resultId','hash','head'],
+  evidence:['scope','id','resultId','hash'],scopes:[],brief:['scope'],select:['scope'],review:['scope','snapshot'],forget:['scope','snapshot'],objective:['scope','revision','objective','role','target'],expertise:['scope','query']};
 export function coordinator(engine,method,input={}) {
   if(!Object.hasOwn(objectFields,method))throw Error('Unknown coordinator operation');
   fields(input,objectFields[method]);
@@ -50,6 +53,8 @@ export function coordinator(engine,method,input={}) {
     persist({objective:input.objective.trim(),role,target,revision:input.revision+1});return {revision:input.revision+1};
   }
   const rows=all.items.filter(r=>(!scope.repositories.length||scope.repositories.includes(r.value.repository))&&(!scope.item||r.entryId===scope.item));
+  const notes=ownerCommitments({realm,store,now,rows});
+  if(method==='commitment'||method==='evidence')return notes.apply(input,method==='evidence');
   const ids=new Set(rows.map(r=>r.entryId));
   const unavailable=[];
   function supplement(name,read){try{return read();}catch{unavailable.push(name);return {items:[],truncated:true};}}
@@ -87,10 +92,11 @@ export function coordinator(engine,method,input={}) {
   const observe=(kind,id,label,version)=>{const k=kind+'/'+id;versions.set(k,hash(version));details.set(k,{kind,id,label});};
   const work=rows.map(r=>{
     const c=r.checkpoint,last=r.results.at(-1);
-    observe('work',r.entryId,r.value.title,[r.hash,r.status,r.holder,r.nextStageEntryId,c?.revision,c?.expired,r.resultCount,last?.hash]);
-    return {id:r.entryId,title:r.value.title,repository:r.value.repository,status:r.status,open:c?.open??0,blocked:c?.blocked??0,expiredCheckpoint:!!c?.expired,
+    const followUp=notes.describe(r);
+    observe('work',r.entryId,r.value.title,[r.hash,r.status,r.holder,r.nextStageEntryId,c?.revision,c?.expired,r.resultCount,last?.hash,followUp.commitmentRevision,followUp.commitment?.state]);
+    return {...followUp,id:r.entryId,title:r.value.title,repository:r.value.repository,status:r.status,open:c?.open??0,blocked:c?.blocked??0,expiredCheckpoint:!!c?.expired,
       revision:c?.revision??0,stage:r.value.workflow?.stage??null,nextStageId:r.nextStageEntryId??null,
-      handoff:r.status==='completed'&&!r.nextStageEntryId&&r.value.workflow?.template==='research-build-review'&&['research','build'].includes(r.value.workflow.stage)&&last?.value.status==='completed'?{stage:r.value.workflow.stage==='research'?'build':'review',head:last.value.head,resultId:last.entryId}:null,latest:last?{id:last.entryId,hash:last.hash,summary:compact(last.value.summary,360),at:last.value.at}:null};
+      handoff:r.status==='completed'&&!r.nextStageEntryId&&r.value.workflow?.template==='research-build-review'&&['research','build'].includes(r.value.workflow.stage)&&last?.value.status==='completed'?{stage:r.value.workflow.stage==='research'?'build':'review',head:last.value.head,resultId:last.entryId}:null,latest:last?{id:last.entryId,hash:last.hash,head:last.value.head??'',evidencePreview:compact(last.value.evidence,240),summary:compact(last.value.summary,360),at:last.value.at}:null};
   });
   for(const d of decisions){
     observe('decision',d.entryId,d.value.title,[d.hash,d.status,d.approvalDelivery,d.answer?.entryId,d.revocation?.entryId]);
@@ -118,7 +124,10 @@ export function coordinator(engine,method,input={}) {
   const moves=[];
   for(const group of groups.values())for(const req of group.requests) moves.push({priority:0,page:'decisions',id:req.id,label:group.title,reason:'Open decision'+(req.blocked.length?' linked to '+req.blocked.length+' visible work item(s).':'.')});
   for(const w of work){
-    if(w.expiredCheckpoint)moves.push({priority:1,page:'board',id:w.id,label:w.title,reason:'The commitment record expired. Verify the remaining work.'});
+    if(w.commitment?.state==='accepted')continue;
+    if(['superseded','overdue'].includes(w.commitment?.state))
+      moves.push({priority:1,page:'board',id:w.id,label:w.title,reason:w.commitment.state==='overdue'?'Follow-up overdue. Review the next step.':'Result changed since acceptance. Review the latest evidence.'});
+    else if(w.expiredCheckpoint)moves.push({priority:1,page:'board',id:w.id,label:w.title,reason:'The commitment record expired. Verify the remaining work.'});
     else if(w.blocked)moves.push({priority:1,page:'board',id:w.id,label:w.title,reason:w.blocked+' blocked commitment(s). Inspect the recorded reason.'});
     else if(w.status==='available'&&w.open)moves.push({priority:2,page:'board',id:w.id,label:w.title,reason:'Unresolved commitments with no current claim. Review ownership.'});
     else if(w.status==='completed'&&w.latest)moves.push({priority:3,page:'board',id:w.id,label:w.title,reason:'Completion reported. Inspect its evidence before acceptance.'});

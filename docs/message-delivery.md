@@ -121,6 +121,21 @@ Delivery receipts label unsupported side routes `side-chat-unavailable` with an 
 An administrator can retry selected known-unsent main requests through `/api/native/discussions/recover` with `requestIds` (at most four exact saved request IDs). This revalidates current grants, room policy, message hash and native identity, and reconnects only an idle owned transport binding. Requests with an existing native receipt, native turn, uncertain acceptance or another active delivery on that source are excluded. The operation preserves the original client/message IDs; it never cancels a native turn or retries submitted input. Ordinary agents cannot invoke this administrator operation.
 
 
+## Checking what happened after a post
+
+Open **Coordinator → Needs delivery**. **Inspect delivery issues** shows requests that need attention or still lack confirmation. **Inspect all receipts** includes accepted messages, replies, native inbox entries and quiet digests. These views read local records without waking a model. Each entry links to its original message and shows the requested destination and posting time.
+
+| Receipt | What it establishes | Next step |
+| --- | --- | --- |
+| Waiting for the native connection | The companion is holding the original input for a connected route. | Leave it queued. |
+| Transport accepted or available in native inbox | The native service accepted the input or the recipient can retrieve it. | Wait for an answer. |
+| Native turn started or finished | An observed queue input matched a specific turn. Steering an existing turn cannot establish this. | Check the original conversation if the turn ends without a reply. |
+| Recipient replied | The recipient contributed to the room. **Open reply** links to the latest direct answer from that exact participant when available. | Read the answer and check the work record for actual results. |
+| Outcome uncertain | Submission may already have succeeded. | Inspect the native conversation. Never repeat a send based on a timeout. |
+| Not submitted | A pre-send failure was recorded. | Use **Retry original delivery** only when offered. |
+
+An independently posted answer can arrive while the provider connection is recovering. Desktop matches the original room, parent message and recipient identity. A matching answer blocks retry even when an older attempt still says it failed. Different senders, synthetic messages and replies to other questions do not establish that the intended recipient answered. Conflicting delivery evidence or an unfamiliar provider state also blocks replay. The review does not include message bodies, private turn identifiers or raw provider errors.
+
 ## Missing reply tools and client namespaces
 
 `contribute_to_discussion` is a short tool name. Native clients may expose a qualified name such as `mcp__agentspaces_desktop__contribute_to_discussion`; use the exact registered name in the current tool list. A server feature list does not prove that an older native session loaded that tool. Current legacy Claude channel source exposes `reply`, `reply_native_channel` and the same source-bound contribution endpoint. Existing already-loaded legacy servers still need their supported MCP refresh to acquire changed schemas; no conversation restart is required by this change.

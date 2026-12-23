@@ -1,3 +1,4 @@
+import {commitmentPanel} from "./commitments.js";
 import {returnInbox} from "./handoff-inbox.js";
 import {handoffPanel} from "./review-handoff.js";
 import {roleBriefs,deliveryPanel,workflowExample,quietCatchup} from "./coordinator-tools.js";
@@ -206,7 +207,13 @@ export function mountCoordinator(root,{api,notice,openDraft}){
       queue.className='coord-returns';
       // Keep current decisions and work above optional configuration.
       const priorities=new Set([first,decisions,changes,work,...sections]);
-      body.replaceChildren(hero,queue,transfer,...priorities,tools);queue.open=true;
+      const tracking=commitmentPanel({brief:b,scope,get,el,btn,go,option,labelled,alive:()=>alive(id),
+        readOnly:navigator.userAgent.includes('AgentSpacesRemote/1'),reload:async()=>{
+          if(!alive(id))return;
+          await load();
+          if(ticket===id+1)body.querySelector('.commitments h2')?.focus();
+        }});
+      body.replaceChildren(hero,...(tracking?[tracking]:[]),queue,transfer,...priorities,tools);queue.open=true;
       if(scope.item){
         const info=section('Resume this workstream');hero.after(info);info.append(el('p','Checking exact work item…'));
         const d=await get('workstream',{entryId:scope.item});if(!alive(id))return;

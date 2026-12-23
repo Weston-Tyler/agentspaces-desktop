@@ -1,3 +1,4 @@
+import {mountLimits} from "./usage-controls.js";
 import {computerLink,mountSetup} from "./setup.js";
 import { syncShell, remoteViewer, availableHere } from "./shell.js";
 import {mountEcosystem} from './ecosystem.js';
@@ -254,7 +255,10 @@ function render() {
   if (["network","partners"].includes(page)) mountEcosystem($("#view"),{api,notice,page});
   if (page==="coordinator") mountCoordinator($("#view"),{api,notice,openDraft:async draft=>{modelDraft=draft;page="home";await refresh();}});
   if (["decisions","machines"].includes(page)) mountCoordination($("#view"), { api, notice, page, targetEntry });
-  if (page === "usage") mountProviderRouting($("#provider-routing"), { api, notice });
+  if (page === "usage") {
+    mountLimits($("#daily-usage"),state.usageControls,api,value=>{state.usageControls=value;});
+    mountProviderRouting($("#provider-routing"), { api, notice });
+  }
   if (page === "digest") mountDigest($("#view"), { api, notice });
   if (page === "board") mountWorkBoard($("#view"), { api, notice, targetEntry });
   if (page === "settings") {
@@ -354,7 +358,7 @@ function permissions() {
 }
 function usage() {
   const answers = state.answerUsage ?? {};
-  return `<section id="provider-routing"></section>${stats()}<div class="card"><h2>Native Ask usage</h2><p>Question receipts retain reported metrics once per request. Missing metrics remain unknown, and these totals do not establish provider billing.</p><div class="usage-values">${[
+  return `<section id="daily-usage"></section><section id="provider-routing"></section>${stats()}<div class="card"><h2>Native Ask usage</h2><p>Question receipts retain reported metrics once per request. Missing metrics remain unknown, and these totals do not establish provider billing.</p><div class="usage-values">${[
     ["requests", "Native requests"],
     ["completed", "Completed"],
     ["uncertain", "Uncertain"],

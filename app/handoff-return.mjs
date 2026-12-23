@@ -1,3 +1,4 @@
+import {reserveAnswer} from './usage-controls.mjs';
 // Owner review is an append-only Finding in the existing signed work board.
 // Native answers stay in their original, grant-checked artifact. Never copy their bodies into decisions.
 import {createHash} from 'node:crypto';
@@ -168,13 +169,15 @@ async function reviewStep(b,input,invoke,stage,provider,refs) {
  const question=reviewQuestions[stage],budget={inputChars:30000,outputChars:5800,timeoutMs:110000,maxOutputTokens:1000};
  need(context.length+question.length+300<=budget.inputChars,'Selected review evidence is too large. Choose a shorter handoff.');
  // Persist the admission before yielding. The receipt holds no prompt or answer.
- attempts[key]={requestId,provider,...(cycle?{stage}:{}),status:'pending',at:b.engine.clock()};store.save();
+ const receipt={requestId,provider,...(cycle?{stage}:{}),status:'pending',at:b.engine.clock()};
+ const allowance=reserveAnswer(b.engine,{rows:attempts,key,receipt,provider,budget,review:true});
  let dispatched=false,returned=false;
  try{
   const result=await invoke({provider,question,context,budget,beforeDispatch:async()=>{
-   need(!dispatched,'Review dispatch already started.');check();capacity();dispatched=true;
+   need(!dispatched,'Review dispatch already started.');check();capacity();allowance.beforeDispatch();dispatched=true;
   }});
   returned=true;
+  allowance.observe(result?.usage);
   need(dispatched&&str(result?.text,budget.outputChars)&&!result.uncertainOutcome&&(!result.provider||result.provider===provider),'No bounded native answer was confirmed.');
   let answerHash;
   const {entryId}=await b.saveHandoff(()=>{
@@ -189,10 +192,11 @@ async function reviewStep(b,input,invoke,stage,provider,refs) {
   attempts[key].status='returned';store.save();
   return {stage,provider,id:entryId,hash:answerHash,duplicate:false};
  }catch(e){
+  allowance.observe(e?.reportedUsage);
   const uncertain=dispatched||returned||e?.uncertainOutcome===true;
   attempts[key].status=uncertain?'uncertain':'not-sent';store.save();
   throw Error(uncertain?'Delivery outcome unconfirmed. No automatic retry.':('Not sent. '+e.message));
- }
+ }finally{allowance.finish();}
 }
 
 export async function sendForReview(b,input,invoke) {

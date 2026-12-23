@@ -228,7 +228,7 @@ test("output token enforcement is explicitly after native completion", async () 
       question: "Q",
       budget: { ...budget, maxOutputTokens: 10 },
     }),
-    { code: "answer_token_budget_exceeded", uncertainOutcome: true },
+    { code: "answer_token_budget_exceeded", uncertainOutcome: true, reportedUsage:{known:true,inputTokens:50,outputTokens:12,totalTokens:62} },
   );
 });
 test("timeout detaches observation and marks the dispatched outcome uncertain", async () => {
@@ -301,6 +301,7 @@ test("Claude consumer authentication is refused; API bare mode parses bounded fr
       answer: JSON.stringify({
         subtype: "success",
         result: "API answer",
+        total_cost_usd: 0.034,
         session_id: "claude-native",
         uuid: "result-id",
         usage: {
@@ -315,6 +316,7 @@ test("Claude consumer authentication is refused; API bare mode parses bounded fr
       spawnProcess: g.spawnProcess,
     }).answer({ question: "Q", budget: { ...budget, maxCostUsd: 0.1 } });
     assert.equal(result.usage.totalTokens, 10);
+    assert.equal(result.usage.costUsd, 0.034);
     assert.equal(result.nativeThreadId, "claude-native");
     assert.ok(g.calls.at(-1).args.includes("--bare"));
     assert.ok(g.calls.at(-1).args.includes("--tools"));

@@ -217,3 +217,7 @@ The **Usage** page separates observed metrics from unknown provider quotas and s
 ## Connections and release checks
 
 [Use your own answering provider](docs/answer-connections.md) · [Discover tools on additional computers](docs/provider-inventory.md) · [Try the private test relay](docs/local-relay.md) · [Desktop and Business release checks](docs/desktop-boundaries.md)
+
+### Keeping a project on track
+
+Track a lead, deadline and next step on an existing work item in [Coordinator](docs/coordinator-system.md#follow-a-commitment-through-to-review). Reopen the briefing to see what needs attention and review the exact result before accepting it. [Delivery receipts](docs/message-delivery.md) distinguish a room post from a reply. Set [daily model limits](docs/delivery-policy.md#daily-model-limits) in Usage. Reading these views wakes no agents.

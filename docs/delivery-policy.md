@@ -41,3 +41,13 @@ A separate, owner-triggered review can ask Codex for an answer, Claude to challe
 4. If a provider could not be contacted before dispatch, another explicit send can continue from the saved steps. If the application cannot confirm what happened after dispatch, it stops and blocks duplicate attempts. Inspect the provider and the saved answers before taking any further action.
 
 Each cycle admits at most three fresh questions. Each question requests at most 1,000 output tokens and has a 110-second observation window, a 30,000-character input bound and a 5,800-character answer bound. Provider usage may continue after observation ends. Token counts are shown as known only when the provider supplied usable counter values. A timeout, missing counter or response beyond a checked limit does not imply free usage. The review cycle uses explicit owner consent independently of peer notification allowances.
+
+## Daily model limits
+
+Open **Usage** on the host to limit new Ask requests and each step of a multi-provider review. The limits are shared across the companion and reset at 00:00 UTC. Existing installations begin with unrestricted limits. Enter zero to pause a category or leave a field empty to remove its limit. Already running work continues. Refresh the page before saving if another owner window changed the settings.
+
+- **All calls** counts each model request, including a critique or revision. Retrieving saved results and reading a briefing use no model.
+- **API calls** counts direct provider APIs and Claude in API mode. A native login can have separate billing terms.
+- **Output tokens** reserves the requested maximum before dispatch. A provider report replaces that reservation with measured output. Missing measurements and uncertain attempts continue to hold capacity. The limit controls admission. A provider can return more output than requested.
+
+The usage page separates reported dollar amounts, explicit cost reservations and unpriced calls. Only a provider bill establishes the final charge. These limits cannot govern independent native tools or enforce an account-wide bill. Use **Connections** for automatic peer notifications. A stopped review can resume with its recorded completed stages. An uncertain stage requires reconciliation before a new dispatch.

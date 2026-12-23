@@ -63,7 +63,7 @@ try {
       throw new Error("Runtime identity mismatch");
     if (command==='coordinator') {
       const operation=process.argv[3]??'brief';
-      if(!['brief','scopes','expertise','objective','review','workstream','select','forget','deliveries','recover-delivery'].includes(operation))throw Error('Expected brief, scopes, select, expertise, objective, review, forget, deliveries, recover-delivery or workstream');
+      if(!['brief','scopes','commitment','evidence','expertise','objective','review','workstream','select','forget','deliveries','recover-delivery'].includes(operation))throw Error('Expected brief, scopes, commitment, evidence, select, expertise, objective, review, forget, deliveries, recover-delivery or workstream');
       let input='';if(!process.stdin.isTTY)for await(const chunk of process.stdin){input+=chunk;if(Buffer.byteLength(input)>8192)throw Error('Coordinator input exceeds 8 KiB');}
       const response=await fetch(r.address+'/api/coordinator/'+operation,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(JSON.parse(input.trim()||'{}')),signal:AbortSignal.timeout(30000)});
       const value=await response.json();if(!response.ok)throw Error(value.error??'Coordinator unavailable');console.log(JSON.stringify(value,null,2));
