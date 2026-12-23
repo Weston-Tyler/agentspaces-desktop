@@ -20,6 +20,21 @@ On macOS, use a signed, notarized disk image for your processor. Verify the publ
 
 All packages bundle a Node.js 24 worker runtime and its license. The read-only Claude SDK JavaScript is included with its notices; its optional native inference executables are excluded. Existing Codex and Claude binaries, account sign-in, permission prompts, and provider data remain native installations under the user's account. The installer does not bundle credentials or private application state. Native provider tools and sign-in must be available. Local use requires no SSH configuration. A remote host is optional and needs its own SSH setup.
 
+## Connect another computer
+
+Choose one computer to keep your workspace online. Start the companion there and leave that computer awake. The desktop window on it can stay closed. For everyday use on one computer, skip these steps.
+
+1. On the computer you have with you, open **Set up apps** or the Desktop tray menu. Select **Connect another computer**. You can also launch Desktop with `--connect-computer` to open only the connection window.
+2. Enter the host’s DNS name or your existing SSH alias, such as `office`. You can also paste `agentspaces://connect/office` into this box. **Review address** shows the destination before anything connects. **Copy link** copies only the name. Keep that name private.
+3. Confirm you own and trust the host. Choose **Remember this computer** if you want to save its address here, then **Connect**. Your workspace opens in a separate window. **Forget** removes the saved address. Saved addresses never start a connection automatically.
+4. Use the remote window to read the digest, open group chats, ask questions or check the board. Sending messages or asking a provider can use your existing allowance. Manage sign-ins, setup, permissions, terminals, machine reservations, verified approvals and updates on the host. Close the remote window to disconnect. The host and its work continue.
+
+**Before connecting** both devices need a network route, such as an existing private network or Tailscale. The viewer uses OpenSSH and needs a previously verified SSH host key, passwordless or agent-backed SSH sign-in and permission to forward to the host’s loopback port 43127. If the identity changes, check it with the host administrator before trying again. Never paste a password, account name, private key or SSH command into the box.
+
+The link is a locator to paste into Desktop. It grants no access and creates no public listing, invite or internet listener. Anyone using this connection needs trusted owner-level access to the other computer. Keep the companion bound to loopback. Do not publish its port through a public proxy. A public AgentSpaces group discovery beacon serves a different purpose.
+
+A configured client with an unavailable companion opens the picker and leaves the existing workspace in place. If a connection drops during a send, check the room or board before trying again. The link does not replay the request. Connecting this way opens another workspace without merging histories, switching the primary or enrolling agents.
+
 ## Build from source
 
 Build on the target Windows/Linux x64 host using Node.js 24. Install the pinned dependencies with `npm ci`, then run `npm run check` and `npm test`. `npm run package:win` creates the Windows installer; `npm run package:linux` creates the Linux archive; `npm run package:dir` creates an unpacked package for acceptance tests. Artifacts are written to `dist/`. These development commands do not publish artifacts. For distribution, use the [protected signed build and verification procedure](signed-installers.md).
