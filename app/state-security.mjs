@@ -4,7 +4,7 @@ import { resolve, parse } from "node:path";
 const protectedRoots = new Set();
 export function assertStateDirectoryNames(root, extraNames = []) {
   const allowed =
-    /^(historical-findings\.json(?:\.tmp)?|settings\.json|runtime\.json|workspace-index\.json(?:\.tmp)?|founding\.cbor(?:\.tmp)?|fabric-keys|agent-keys|effect-receipts|native-connections|work-board|stdout\.log|stderr\.log|settings\.json\.\d+\.tmp)$/;
+    /^(historical-findings\.json(?:\.tmp)?|settings\.json|runtime\.json|workspace-index\.json(?:\.tmp)?|founding\.cbor(?:\.tmp)?|fabric-keys|agent-keys|device-pairing|effect-receipts|native-connections|work-board|stdout\.log|stderr\.log|settings\.json\.\d+\.tmp)$/;
   if (readdirSync(root).some((name) => !allowed.test(name) && !extraNames.includes(name)))
     throw new Error(
       "State directory contains unrelated files; choose an application-owned directory",

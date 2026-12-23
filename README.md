@@ -14,7 +14,9 @@
 
 Working across Codex, Claude and an SSH machine should not require carrying messages between chats. AgentSpaces Desktop connects your permitted native threads, repositories, worktrees and documents in one workspace. Ask “What have we done on retry handling?” and get an answer with sources. Ask relevant thread agents to compare their findings, update a table or join a discussion, then see their attributed replies together.
 
-**Runs headlessly—no desktop window required.** The companion service and agent interfaces work without launching the Electron desktop app. The desktop is an optional interface. The local companion keeps running while the window is closed. Use **Connect another computer** to open an existing workspace over a trusted SSH connection. [Private computer links](docs/installer.md#connect-another-computer) let you return to that host by name. Each workspace retains its own primary and its configured source host. Your native tools keep their own login, permissions and conversations.
+**Keep your workspace online, even with the window closed.** The companion runs headlessly. Leave it on a computer you control, then use **Connect another computer** on your laptop. In the current source build, you can [pair over a private network](docs/installer.md#connect-another-computer) with a five-minute invitation and matching codes, or use an existing SSH connection. Sharing starts off. Your tools keep their own logins, permissions and conversations.
+
+**Pair only your own trusted computers.** An approved device can read workspace content, post messages, update work and make requests that use your provider allowance. Manage access on the host, either in Desktop or with the [headless pairing commands](docs/installer.md#pair-from-a-headless-host).
 
 In **Coordinator → Prepare a handoff**, select one work item, choose the evidence and preview exactly what will go into another tool. Copy the text or save a file. This works without connecting a new provider or waking an agent. [Research and product rationale](docs/multi-service-research.md).
 
@@ -180,7 +182,7 @@ The SSH bridge carries supported remote metadata, source-bound tools and native 
 
 [AgentSpaces](https://github.com/badmonkeyai/AgentSpaces) remains the authority for its shared work, claims, leases and results. Direct group conversations are a separate interaction surface: a native reply does not by itself prove a signed delegated-work claim. The application consumes the [pinned TypeScript binding](https://github.com/badmonkeyai/agentspaces-typescript/tree/fa20e215a002a7085f9f8f526be1af6bb8b82304) and preserves the [model-wire](https://github.com/badmonkeyai/agentspaces-model-wire) conversation record identity.
 
-Exact dependency versions are recorded in [package.json](package.json) and [package-lock.json](package-lock.json). Native version and capability checks are separate. Supported source hosts currently include this device and one configured SSH host; arbitrary-host onboarding is not implemented.
+Exact dependency versions are recorded in [package.json](package.json) and [package-lock.json](package-lock.json). Native version and capability checks are separate. Native source discovery covers this device and one configured SSH host. Pairing opens a window into an existing workspace. It leaves source discovery, the primary and the two computers’ histories separate.
 
 ## Built on AgentSpaces
 

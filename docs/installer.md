@@ -18,22 +18,79 @@ This copies the application to `~/.local/opt/agentspaces-desktop/<version>` and 
 
 On macOS, use a signed, notarized disk image for your processor. Verify the publisher in the system prompt, then copy AgentSpaces Desktop into Applications. Keep Gatekeeper enabled. Availability depends on the published release.
 
-All packages bundle a Node.js 24 worker runtime and its license. The read-only Claude SDK JavaScript is included with its notices; its optional native inference executables are excluded. Existing Codex and Claude binaries, account sign-in, permission prompts, and provider data remain native installations under the user's account. The installer does not bundle credentials or private application state. Native provider tools and sign-in must be available. Local use requires no SSH configuration. A remote host is optional and needs its own SSH setup.
+All packages bundle a Node.js 24 worker runtime and its license. The read-only Claude SDK JavaScript is included with its notices; its optional native inference executables are excluded. Existing Codex and Claude binaries, account sign-in, permission prompts, and provider data remain native installations under the user's account. The installer does not bundle credentials or private application state. Native provider tools and sign-in must be available. Local use and private device pairing require no SSH configuration. The optional SSH connection uses your existing SSH setup.
 
 ## Connect another computer
 
-Choose one computer to keep your workspace online. Start the companion there and leave that computer awake. The desktop window on it can stay closed. For everyday use on one computer, skip these steps.
+Use this if you keep a workspace on one computer and want to open it on another. The **host** holds your workspace and runs the companion. The **viewer** opens that workspace in a separate window. Keep the host awake. Its Desktop window can stay closed after setup.
 
-1. On the computer you have with you, open **Set up apps** or the Desktop tray menu. Select **Connect another computer**. You can also launch Desktop with `--connect-computer` to open only the connection window.
-2. Enter the host’s DNS name or your existing SSH alias, such as `office`. You can also paste `agentspaces://connect/office` into this box. **Review address** shows the destination before anything connects. **Copy link** copies only the name. Keep that name private.
-3. Confirm you own and trust the host. Choose **Remember this computer** if you want to save its address here, then **Connect**. Your workspace opens in a separate window. **Forget** removes the saved address. Saved addresses never start a connection automatically.
-4. Use the remote window to read the digest, open group chats, ask questions or check the board. Sending messages or asking a provider can use your existing allowance. Manage sign-ins, setup, permissions, terminals, machine reservations, verified approvals and updates on the host. Close the remote window to disconnect. The host and its work continue.
+These instructions apply to the **current source build**. The original alpha.4 downloads predate this flow. Use compatible builds on both computers. If you use just one computer, you can skip this section.
 
-**Before connecting** both devices need a network route, such as an existing private network or Tailscale. The viewer uses OpenSSH and needs a previously verified SSH host key, passwordless or agent-backed SSH sign-in and permission to forward to the host’s loopback port 43127. If the identity changes, check it with the host administrator before trying again. Never paste a password, account name, private key or SSH command into the box.
+**Pair only computers you control.** Both pairing and SSH give the viewer access to the host’s collaboration tools. Someone using the viewer can read workspace content, send messages, invite agents, change work items and answer ordinary decisions. Requests can wake agents and use your provider allowance. Verified approvals, terminals, sign-ins, permissions, machine reservations, device management and updates stay on the host. Pairing keeps the existing primary, provider accounts, source grants and histories in place.
 
-The link is a locator to paste into Desktop. It grants no access and creates no public listing, invite or internet listener. Anyone using this connection needs trusted owner-level access to the other computer. Keep the companion bound to loopback. Do not publish its port through a public proxy. A public AgentSpaces group discovery beacon serves a different purpose.
+### Pair over a private network
 
-A configured client with an unavailable companion opens the picker and leaves the existing workspace in place. If a connection drops during a send, check the room or board before trying again. The link does not replay the request. Connecting this way opens another workspace without merging histories, switching the primary or enrolling agents.
+1. **Connect both computers** to the same trusted private network or an existing private network such as Tailscale. On each, open **Connect another computer** from **Set up apps** or the Desktop tray menu. On the viewer, you can also start Desktop with `--connect-computer` to open just the connection window. Start Desktop normally on the host so it attaches to the local companion.
+2. **On the host**, choose **Share this workspace**. Select the network both computers use, then **Turn on sharing**. This option appears only on a computer attached to its local primary. For a host without a window, use the [headless commands](#pair-from-a-headless-host).
+3. Choose **Create invitation** and **Copy invitation**. Transfer it privately to your other computer. It works once and expires in five minutes. The request must be approved before that deadline. Keep it out of screenshots, chat rooms and logs.
+4. **On the viewer**, choose **Use an invitation**. Give this computer a name you’ll recognize, paste the invitation and select **Request access**.
+5. **Compare all six digits** on both screens, including any leading zeros. On the host, check the requesting computer’s name. Choose **Codes match, approve** only if the name and both codes match. Otherwise choose **Decline**. The device name alone cannot establish identity.
+6. **On the viewer**, choose **Open workspace**. Next time, choose **Open** beside the address in **Saved workspaces**. Closing a viewer window leaves work on the host running.
+
+Sharing starts off. Turning it on opens a separate encrypted listener on the selected private IPv4 address. Supported ranges are `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `100.64.0.0/10`. Keep the companion itself on loopback. Do not forward either port to the internet. This setup requires an existing network route and creates no public listing or internet beacon.
+
+### Manage or remove access
+
+- **Lost device or unknown request** — on the host, decline the request or cancel the outstanding invitation. Under **Share this workspace → Approved computers**, choose **Revoke** beside the correct device and confirm **Revoke access**. This disconnects it and blocks future access until a fresh approval. Previously viewed or copied information cannot be recalled.
+- **Pause all paired access** — choose **Turn off sharing → Turn off** on the host. This closes the listener, disconnects viewers and cancels outstanding invitations and requests. Approved devices remain on the list and can reconnect when sharing returns. Revoke any device that should lose access permanently. Existing SSH access has separate controls.
+- **Remove a saved workspace** — choose **Forget → Forget workspace** on the viewer. This removes its local connection. To withdraw the host’s permission, use **Revoke** on the host as well.
+- **Trouble connecting** — check power, the private network and host sharing. After a restart, the companion tries the saved address if sharing was enabled. If the address is unavailable, reconnect that network and choose **Try again**. To move to a new address, turn sharing off and on with the new network and pair again. If a send was interrupted, check the room or board before sending again.
+
+### Pair from a headless host
+
+Run these commands as the workspace owner on the host, from the app directory with Node.js 24. Point `AGENTSPACES_STATE` at the **existing** private workspace root of the running primary companion, the directory containing its `runtime.json`. Use a private terminal. Keep its output and the state directory out of logs and source control. These examples use a POSIX shell with fictional values.
+
+~~~bash
+export AGENTSPACES_STATE='/absolute/path/to/existing/workspace'
+node app/cli.mjs devices status
+~~~
+
+Choose an address from `interfaces`. If sharing is already online on the right network, skip `enable`. Supply parameters as JSON on standard input. Replace the example address with the one you chose.
+
+~~~bash
+node app/cli.mjs devices enable <<'JSON'
+{"address":"192.168.10.8"}
+JSON
+node app/cli.mjs devices invite
+~~~
+
+Transfer only the `invitation` value privately to the viewer. Follow the viewer steps above. Run `node app/cli.mjs devices status` again. Check `pending.label` and compare `pending.code` with the six digits on the viewer. If anything differs, run `node app/cli.mjs devices cancel`. Otherwise supply `pending.id` and the matching code as strings to `approve`. Keep the leading zeros. The example uses dummy values. Disable shell history for this session before substituting real values.
+
+~~~bash
+node app/cli.mjs devices approve <<'JSON'
+{"id":"REPLACE_WITH_PENDING_ID","code":"007123"}
+JSON
+~~~
+
+Check `devices status` to verify that the approved computer is listed. To remove one computer, use its exact ID from `devices` in that output.
+
+~~~bash
+node app/cli.mjs devices revoke <<'JSON'
+{"id":"REPLACE_WITH_APPROVED_DEVICE_ID"}
+JSON
+~~~
+
+Use `node app/cli.mjs devices cancel` to invalidate the current invitation or pending request. Use `node app/cli.mjs devices disable` to turn off sharing while retaining existing approvals. Check `status` again after either change.
+
+### Use an existing SSH connection
+
+If you have trusted SSH access, choose **Use SSH** in **Connect another computer**. Both computers need a network route. The viewer uses OpenSSH and needs a previously verified SSH host key, passwordless or agent-backed sign-in and permission to forward to the host’s loopback port 43127. If the identity changes, verify it with the host administrator before retrying.
+
+1. Enter the host’s DNS name or SSH alias, such as `office`, or paste `agentspaces://connect/office`. Never enter a password, account name, private key or SSH command.
+2. Choose **Review address**. **Copy link** copies only a locator. It conveys no access. Keep that name private.
+3. Confirm that you own and trust the host. Choose **Remember this computer** to save just its address on this device, then **Connect**. **Forget** removes the saved address. Returning to the picker never connects automatically.
+
+A configured client with an unavailable companion opens the picker and preserves the existing workspace. SSH remains an independent fallback if private pairing is unavailable.
 
 ## Build from source
 

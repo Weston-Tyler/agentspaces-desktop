@@ -10,8 +10,8 @@ function notice(text='',error=false){
   byId(error?'error':'status').textContent=text;
 }
 function show(id){
-  for(const view of ['entry','confirm','done'])byId(view).hidden=view!==id;
-  if(id!=='entry')byId(id).querySelector('h1').focus();
+  for(const view of ['entry','confirm','done','pairing'])byId(view).hidden=view!==id;
+  if(id!=='entry'&&id!=='pairing')byId(id).querySelector('h1').focus();
 }
 function setSaved(host){
   saved=host;
@@ -21,7 +21,7 @@ function setSaved(host){
 async function run(operation,accept,focus){
   if(busy)return;
   busy=true;
-  const inputs=document.querySelectorAll('input,button');
+  const inputs=document.querySelectorAll('#entry input,#entry button,#confirm input,#confirm button');
   inputs.forEach(el=>el.disabled=true);
   notice();
   let succeeded=false;
@@ -95,5 +95,7 @@ function openEntry(){
     return true;
   },field);
 }
-byId('choose').onclick=openEntry;
-openEntry();
+if(!api?.pairClient){
+  byId('choose').onclick=openEntry;
+  openEntry();
+}

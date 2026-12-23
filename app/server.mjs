@@ -1,3 +1,4 @@
+import {createPairingHost} from './device-pairing.mjs';
 import {desktopSetup,startGuidedSetup} from './desktop-setup.mjs';
 import { isDirectApi, directApiStatus } from './api-answer.mjs';
 import { scopedEvidence } from './agent-evidence.mjs';
@@ -100,6 +101,26 @@ const vendorFiles = {
   "/vendor/fit.js": fileURLToPath(new URL("../node_modules/@xterm/addon-fit/lib/addon-fit.js", import.meta.url)),
   "/vendor/xterm.css": fileURLToPath(new URL("../node_modules/@xterm/xterm/css/xterm.css", import.meta.url)),
 };
+const pairingFields = new Map([
+  ['status',[]],['enable',['address']],['disable',[]],['invite',[]],['cancel',[]],
+  ['approve',['id','code']],['revoke',['id']],
+]);
+async function pairingRequest(req) {
+  if(req.url!=='/api/device-pairing' || req.headers['content-type']?.split(';')[0].trim()!=='application/json')
+    throw Error();
+  const chunks=[];
+  let size=0;
+  for await (const chunk of req) {
+    if((size+=chunk.length)>2048) throw Error();
+    chunks.push(chunk);
+  }
+  const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  const fields=pairingFields.get(data?.action);
+  if(!fields || Object.keys(data).length!==fields.length+1 ||
+    fields.some(field=>typeof data[field]!=='string' || !data[field] || data[field].length>128))
+    throw Error();
+  return data;
+}
 export async function startServer({
   root = resolve(".local"),
   port = 43127,
@@ -121,6 +142,7 @@ export async function startServer({
   automaticInstallRemote,
   nativeThreadAdapterFactory,
   headlessJobOptions,
+  pairingFactory,
 } = {}) {
   if (COMPANION_ROLE === 'client') throw new Error('This device is configured as a companion client; no independent primary was started');
   if(!Array.isArray(forwardedLoopbackPorts)||forwardedLoopbackPorts.length>16||!forwardedLoopbackPorts.every(p=>Number.isInteger(p)&&p>=1&&p<=65535))throw Error("Invalid forwarded loopback ports");
@@ -156,7 +178,7 @@ export async function startServer({
   const admin = randomBytes(32).toString("hex"),
     instance = randomBytes(16).toString("hex");
   const bridgeHealth = createBridgeHealth();
-  let closing = false;
+  let closing = false, devicePairing = null;
   const headlessJobs = new HeadlessJobs(engine,{...headlessJobOptions,admitLaunch:()=>engine.dispatchAllowed()});
   const activeAnswers = new Map();
   let activeMutations = 0;
@@ -308,6 +330,9 @@ export async function startServer({
         json(res,200,result);}finally{activeMutations--;}
       }catch{json(res,400,{error:'Review unavailable or already answered'});}return;
     }
+    if (url.pathname === '/api/device-pairing' && !isAdmin) {
+      json(res, 403, {error:'Local administration required'}); return;
+    }
     let connector = null, registrationDevice = null;
     if (!isAdmin && !ownerBrowser.valid(cookie)) {
       const token = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
@@ -343,6 +368,19 @@ export async function startServer({
           json(res, 503, {error:'companion_update_draining', undispatched:true, retryAllowed:true}); return;
         }
         activeMutations++; countedMutation = true;
+      }
+      if (url.pathname === '/api/device-pairing') {
+        if (req.method !== 'POST') { json(res, 405, {error:'Method denied'}); return; }
+        if (!devicePairing || closing) {
+          json(res, 503, {error:'Pairing is unavailable on this companion.', unavailable:true}); return;
+        }
+        try {
+          const request = await pairingRequest(req);
+          json(res, 200, await devicePairing.control(request));
+        } catch (e) {
+          json(res, 400, {error:e?.pairing===true ? e.message : 'Check the pairing request and try again.'});
+        }
+        return;
       }
       if (registrationDevice && (req.method !== 'POST' || url.pathname !== '/api/native/register')) {
         json(res, 403, { error: 'Registration capability cannot access content or owner operations' }); return;
@@ -1051,6 +1089,15 @@ export async function startServer({
   });
   const address = `http://127.0.0.1:${server.address().port}`;
   engine.companionAddress=address;
+  // Only the real primary may reopen a saved private listener. Staging and
+  // update preflight can contain a copy of the grants but must never use it.
+  if (backgroundNative && !allowDemo && (port===43127 || pairingFactory)) {
+    try {
+      devicePairing = await (pairingFactory ?? createPairingHost)({
+        root,canRecover:()=>!closing && !updateGate.draining,
+      });
+    } catch { /* A damaged private store must not prevent local startup. */ }
+  }
   connections = new NativeConnections(engine, { root, address, remoteInstall });
   participantConnections = new ParticipantConnections(engine, { root, address, installRemote: participantInstallRemote, tunnelFactory: participantTunnelFactory, verifyBridge: participantVerifyBridge ?? (async options => { const nonce = randomBytes(32).toString('hex'); return bridgeHealth.verify(await probeRemoteBridge({ ...options, nonce }), nonce); }) });
   sourceBindings = new SourceBindings(engine, { root, address, resolveMetadata: sourceMetadataResolver });
@@ -1094,6 +1141,7 @@ export async function startServer({
   if (backgroundNative) continuationWaker.start();
   async function close() {
     closing = true;
+    await devicePairing?.close();
     clearTimeout(startupCheck);clearInterval(catalogTimer);inventory.close();await partners.close();
     clearInterval(broadcastTimer);
     clearInterval(updateResumeTimer);
