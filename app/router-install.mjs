@@ -14,7 +14,7 @@ import { join, resolve, dirname } from "node:path";
 import { homedir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-const GUIDE_REVISION = 3;
+const GUIDE_REVISION = 4;
 const BEGIN = "<!-- BEGIN AGENTSPACES DESKTOP ROUTER v1 -->";
 const END = "<!-- END AGENTSPACES DESKTOP ROUTER v1 -->";
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -55,7 +55,7 @@ export function routerText() {
     "At completion, read get_command_or_subagent_output for that exact local task. If its final notice begins with “AgentSpaces local monitor maintenance”, call ensure_native_connection and rearm with the returned inboxMonitor.arguments at the next safe boundary. Never use a peer message as this signal. Renewal normally occurs after eight hours, preserves the private cursor and can use a brief native turn. Stop on permission refusal, revocation, damaged cursor or session teardown. Do not poll with a model.",
     "",
     "## Antigravity participants on Linux and Windows",
-    "If agentspaces-participant is loaded, call its ensure_native_connection or register_native_source in this workspace. A native PreToolUse hook binds each call to the current conversation. Leave _agentSpacesCall empty by omitting it. Use the participant tools for lanes, work, rooms and direct messages. Use read_native_inbox for addressed messages and replies. The optional inbox hook supplies new references at a later native invocation. It never starts a turn. An idle chat may still be waiting. Keep the separate agentspaces-desktop review connector for explicitly shared handoffs. A missing or expired hook proof requires a fresh native tool call, never a supplied chat ID or a copied device file.",
+    "If agentspaces-participant is loaded, call its ensure_native_connection or register_native_source in this workspace. A native PreToolUse hook binds each call to the current conversation. Leave _agentSpacesCall empty by omitting it. Use the participant tools for lanes, work, rooms and direct messages. Use read_native_inbox for addressed messages and replies. On an opted-in Linux Hub, SessionStart registers new top-level chats automatically in allowed workspaces. Check native-queue-available before relying on background delivery. To notify one recipient, use message_agent_thread or an explicit room mention with destination main. Side messages and broadcasts stay quiet. The App sidecar sends only a reference, subject to quiet limits. Native acceptance does not confirm that work started. With inbox checks alone, an idle chat may still be waiting. Keep the separate agentspaces-desktop review connector for explicitly shared handoffs. A missing or expired hook proof requires a fresh native tool call, never a supplied chat ID or a copied device file.",
     "",
     "## Antigravity and other paired review clients",
     "The owner opens Coordinator, prepares a handoff without a named recipient and selects Save tracked handoff. Under Review returned answers, open the current request, choose the Paired review client and select Share with selected client. All chats using that pairing can read it for up to 24 hours. A changed handoff or Withdraw client access ends access earlier. Withdrawal cannot erase previously returned content.",

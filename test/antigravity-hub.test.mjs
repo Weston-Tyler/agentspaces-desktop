@@ -113,3 +113,41 @@ test('setup detects the exact Linux Hub launcher and rejects unsafe installation
   renameSync(f.launcher,f.launcher+'.real');symlinkSync(f.launcher+'.real',f.launcher);
   assert.deepEqual(f.run(),{});assert.deepEqual(pins(),[]);
 });
+
+test('a new top-level App session enrolls on startup with no prompts or tools and retries only its own lost response',linux,async t=>{
+  const f=setup(t), {conversationId:id,cwd}=f.event;
+  const start={hookEventName:'SessionStart',conversationId:id,rootConversationId:id,cwd,lastUserInput:'never forward user content'};
+  const req=[], cursor=join(f.home,'inbox-'+id+'.json');
+  const invoke=(event,live=f.live,now=Date.now())=>runAntigravityInbox(event,{configPath:f.configPath,now,
+    ancestors:()=>['/usr/bin/dash',live],requestImpl:async (_config,route,payload)=>{
+      req.push({route,payload});
+      if(req.length===1)throw Error('transport unavailable');
+      return {participantConfig:{host:'fixture',provider:'antigravity',nativeThreadId:id,
+        sessionId:'antigravity@fixture:'+id,token:randomBytes(32).toString('hex')}};
+    }});
+  const retry={...start,hookEventName:'PreInvocation'};
+  await invoke(retry);
+  await invoke({...start,rootConversationId:randomUUID()});
+  await invoke({...start,cwd:'relative'});
+  await invoke(start,join(f.home,'agy'));
+  await invoke(start,{...f.live,ino:f.live.ino+1n});
+  assert.equal(req.length,0);
+  assert.deepEqual(await invoke(start),{});
+  assert.equal(req.length,1);
+  assert.throws(()=>readFileSync(cursor));
+  assert.equal(req[0].route,'/api/native/register');
+  assert.equal(req[0].payload.nativeThreadId,id);
+  assert.equal(req[0].payload.sourceProof.kind,'antigravity-hub-start');
+  assert.ok(!JSON.stringify(req).includes(start.lastUserInput));
+  await invoke({...retry,conversationId:randomUUID()});
+  await invoke({...retry,cwd:'/elsewhere'});
+  assert.equal(req.length,1);
+  const later=Date.now()+65000;
+  await Promise.all([invoke(retry,f.live,later),invoke(retry,f.live,later)]);
+  assert.equal(req.length,2);
+  assert.equal(req[0].payload.sourceProof.startedAt,req[1].payload.sourceProof.startedAt);
+  assert.notEqual(req[0].payload.sourceProof.nonce,req[1].payload.sourceProof.nonce);
+  assert.deepEqual(JSON.parse(readFileSync(cursor)).seen,[]);
+  await invoke(start);
+  assert.equal(req.length,2);
+});

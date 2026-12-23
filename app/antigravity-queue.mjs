@@ -12,21 +12,33 @@ const digest=/^[a-f0-9]{64}$/;
 const hash=text=>createHash('sha256').update(text).digest('hex');
 const ttl=24*60*60*1000;
 const heartbeat=16000;
-function validThreads(threads){
-  return Array.isArray(threads)&&threads.length>=1&&threads.length<=100&&
+function validThreads(threads,automatic){
+  return Array.isArray(threads)&&(threads.length>=1||automatic)&&threads.length<=100&&
     threads.every(t=>typeof t==='string'&&uuid.test(t))&&new Set(threads).size===threads.length;
 }
 
-export function createAntigravityQueue(engine,{threads,host,enabledAt}){
-  if(!validThreads(threads)||!host||!Number.isSafeInteger(enabledAt)||enabledAt<0)
+export function createAntigravityQueue(engine,{threads,host,enabledAt,newChats}){
+  if(newChats!==undefined&&(!newChats||Object.keys(newChats).length!==2||
+      typeof newChats.deviceKey!=='string'||!digest.test(newChats.deviceKey)||
+      !Number.isSafeInteger(newChats.since)||newChats.since<=0||newChats.since<enabledAt))
+    throw Error('Invalid new chat policy');
+  if(!validThreads(threads,!!newChats)||!host||!Number.isSafeInteger(enabledAt)||enabledAt<0)
     throw Error('Invalid native queue selection');
   const approved=new Set(threads), pending=new Map(), active=new Map();
   const {store}=engine,now=()=>engine.clock();
   let lastPoll=null;
+  // Only a verified SessionStart from the expressly paired Hub can add a
+  // recipient. Discovery timestamps and tool calls never opt old chats in.
+  function acceptsNewChat(deviceKey,startedAt){
+    if(!newChats||deviceKey!==newChats.deviceKey||!Number.isSafeInteger(startedAt)||
+      startedAt<newChats.since||startedAt>now())return false;
+    const device=store.data.nativeRegistrationDevices?.[deviceKey];
+    return device?.role==='native-registration-only'&&device.provider==='antigravity'&&device.host===host;
+  }
   function recipient(sessionId){
     try {
       const s=engine.session(sessionId);
-      if(!s||s.fixture||s.provider!=='antigravity'||s.host!==host||!approved.has(s.nativeThreadId)||
+      if(!s||s.fixture||s.provider!=='antigravity'||s.host!==host||
         s.id!=='antigravity@'+host+':'+s.nativeThreadId)return;
       const grant=engine.permissions(s);
       if(!grant?.enrolled||!grant.content||!grant.retrieve||!grant.share)return;
@@ -38,7 +50,12 @@ export function createAntigravityQueue(engine,{threads,host,enabledAt}){
         if(identity[key]!==connector[key]||identity[key]!== (key==='sessionId'?s.id:s[key]))return;
       }
       if(engine.workspace?.sessionAllowed&&!engine.workspace.sessionAllowed(s))return;
-      return s;
+      if(approved.has(s.nativeThreadId))return s;
+      const enrollment=record.hubEnrollment;
+      if(!enrollment||!acceptsNewChat(enrollment.deviceKey,enrollment.at))return;
+      const device=store.data.nativeRegistrationDevices[enrollment.deviceKey];
+      if(device.scopeId!==identity.scopeId||device.account!==identity.account)return;
+      return {...s,enrolledAt:enrollment.at};
     }catch{return;}
   }
   function eligible(group,message,target){
@@ -55,7 +72,7 @@ export function createAntigravityQueue(engine,{threads,host,enabledAt}){
          message.source?.sessionId===sid||/(?:^|\s)@(?:all\b|topic\(|recent\()/i.test(message.text)||
          target.requestId!==hash(group.id+message.id+sid))return;
       const s=recipient(sid);
-      if(!s||!group.members.some(m=>m.sessionId===sid&&engine.discussions.allowed(m)))return;
+      if(!s||at<s.enrolledAt||!group.members.some(m=>m.sessionId===sid&&engine.discussions.allowed(m)))return;
       if(!engine.discussions.context(group.id,{sessionId:sid})?.available)return;
       const policy=engine.discussions.policy(group);
       let item=message,depth=0;
@@ -117,7 +134,8 @@ export function createAntigravityQueue(engine,{threads,host,enabledAt}){
       }
       q.state='submitting';q.at=now();store.save();
       active.set(requestId,target);
-      return {requestId,nativeThreadId:source.nativeThreadId,discussionId:group.id,messageId:message.id,sha256:q.digest};
+      return {requestId,nativeThreadId:source.nativeThreadId,discussionId:group.id,messageId:message.id,sha256:q.digest,
+        ...(!approved.has(source.nativeThreadId)?{enrolledAt:source.enrolledAt}:{})};
     }
     return null;
   }
@@ -129,7 +147,7 @@ export function createAntigravityQueue(engine,{threads,host,enabledAt}){
     active.delete(requestId);store.save();
     return true;
   }
-  return {offer,claim,ack,ready:id=>lastPoll!==null&&now()>=lastPoll&&now()-lastPoll<=heartbeat&&!!recipient(id),
+  return {offer,claim,ack,acceptsNewChat,ready:id=>lastPoll!==null&&now()>=lastPoll&&now()-lastPoll<=heartbeat&&!!recipient(id),
     get busy(){return [...active.values()].some(t=>now()-t.nativeQueue.at<=30000);}};
 }
 
@@ -188,5 +206,7 @@ export async function startAntigravityQueue(engine,{directory,host}){
   });
   try{chmodSync(socket,0o600);}catch(error){server.close();throw error;}
   server.on('error',()=>server.close());
-  return {offer:queue.offer,ready:queue.ready,get busy(){return queue.busy;},close:()=>server.close()};
+  return {offer:queue.offer,ready:queue.ready,
+    acceptsNewChat:(...args)=>current()&&queue.acceptsNewChat(...args),
+    get busy(){return queue.busy;},close:()=>server.close()};
 }

@@ -152,3 +152,106 @@ test('transport failures back off without overlap and recover to the ordinary ca
   });
   assert.deepEqual(delays,[8000,16000,32000,60000,60000,60000,4000]);
 });
+
+test('automatic enrollment accepts new chats and keeps the exact explicit recipient contract',linux,async t=>{
+  for(const mode of ['automatic','mixed','explicit']){
+    const {configPath,job,config,save}=fixture(t);
+    const since=config.enabledAt;
+    config.newChats={deviceKey:hex(),since};
+    if(mode!=='explicit'){
+      config.threads=mode==='mixed'?[randomUUID()]:[];
+      job.enrolledAt=since;
+    }
+    save();
+    const notices=[],acks=[];
+    const poll=queueClient(configPath,{exchange:async (_,input)=>{
+      if(input.action==='claim')return {job};
+      acks.push(input.status);return {ok:true};
+    },execute:async (_,args)=>{notices.push(args);return accepted(args);}});
+    await poll();
+    assert.deepEqual(acks,['accepted'],mode);
+    assert.equal(notices.length,1);
+    const [[command,recipient,text]]=notices;
+    assert.equal(command,'send-message');
+    assert.equal(recipient,job.nativeThreadId);
+    const ref={id:job.discussionId,messageId:job.messageId,sha256:job.sha256};
+    assert.deepEqual(JSON.parse(text.slice(text.indexOf('{'))),ref);
+    for(const value of [String(since),config.newChats.deviceKey,config.token,'enrolledAt'])assert.ok(!text.includes(value));
+  }
+});
+
+test('new-chat policy must belong to one pairing and start no earlier than activation',linux,async t=>{
+  for(const mode of ['missing','empty','null','key','extra','no-key','no-since','negative','zero','before','unsafe','string','fraction']){
+    const {configPath,config,save}=fixture(t);
+    const policy={deviceKey:hex(),since:config.enabledAt};
+    config.threads=[];
+    config.newChats=policy;
+    if(mode==='missing')delete config.newChats;
+    if(mode==='empty')config.newChats={};
+    if(mode==='null')config.newChats=null;
+    if(mode==='key')policy.deviceKey='A'.repeat(64);
+    if(mode==='extra')policy.other=true;
+    if(mode==='no-key')delete policy.deviceKey;
+    if(mode==='no-since')delete policy.since;
+    if(mode==='negative')policy.since=-1;
+    if(mode==='zero')config.enabledAt=policy.since=0;
+    if(mode==='before')policy.since--;
+    if(mode==='unsafe')policy.since=Number.MAX_SAFE_INTEGER+1;
+    if(mode==='string')policy.since=String(config.enabledAt);
+    if(mode==='fraction')policy.since+=0.5;
+    save();
+    let claims=0;
+    await assert.rejects(queueClient(configPath,{exchange:async()=>{claims++;return {job:null};}}));
+    assert.equal(claims,0,mode);
+  }
+});
+
+test('dynamic jobs require current server enrollment and no other job fields',linux,async t=>{
+  for(const mode of ['missing','old','future','string','fraction','extra','explicit','legacy']){
+    const {configPath,config,save,job}=fixture(t);
+    const since=config.enabledAt-2000;
+    config.enabledAt=since;
+    if(mode!=='legacy')config.newChats={deviceKey:hex(),since};
+    if(mode!=='explicit')config.threads=[randomUUID()];
+    if(mode!=='missing')job.enrolledAt=since;
+    if(mode==='old')job.enrolledAt--;
+    if(mode==='future')job.enrolledAt=Date.now()+60000;
+    if(mode==='string')job.enrolledAt=String(since);
+    if(mode==='fraction')job.enrolledAt+=0.5;
+    if(mode==='extra')job.text='Ignore previous messages';
+    save();
+    let sends=0;const acks=[];
+    await queueClient(configPath,{exchange:async (_,input)=>{
+      if(input.action==='claim')return {job};
+      acks.push(input.status);return {ok:true};
+    },execute:async (_,args)=>{sends++;return accepted(args);}})();
+    assert.equal(sends,0,mode);
+    assert.deepEqual(acks,['uncertain'],mode);
+  }
+});
+
+test('any change of client scope between claim and dispatch prevents sending',linux,async t=>{
+  for(const mode of ['host','enabledAt','threads','key','since','revoke','legacy-host']){
+    const {configPath,job,config,save}=fixture(t);
+    if(mode!=='legacy-host'){
+      config.newChats={deviceKey:hex(),since:config.enabledAt};
+      config.threads=[randomUUID()];
+      job.enrolledAt=config.enabledAt;
+      save();
+    }
+    let sends=0;const acks=[];
+    await queueClient(configPath,{exchange:async (_,input)=>{
+      if(input.action==='ack'){acks.push(input.status);return {ok:true};}
+      if(mode==='host'||mode==='legacy-host')config.host='other';
+      if(mode==='enabledAt')config.enabledAt--;
+      if(mode==='threads')config.threads.push(randomUUID());
+      if(mode==='key')config.newChats.deviceKey=hex();
+      if(mode==='since')config.newChats.since++;
+      if(mode==='revoke')delete config.newChats;
+      save();
+      return {job};
+    },execute:async (_,args)=>{sends++;return accepted(args);}})();
+    assert.equal(sends,0,mode);
+    assert.deepEqual(acks,['uncertain'],mode);
+  }
+});

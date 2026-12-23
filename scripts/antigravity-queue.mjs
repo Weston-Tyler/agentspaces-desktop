@@ -6,7 +6,7 @@ import {createConnection} from 'node:net';
 import {dirname,resolve} from 'node:path';
 import {setTimeout as sleepMs} from 'node:timers/promises';
 import {pathToFileURL} from 'node:url';
-import {promisify} from 'node:util';
+import {isDeepStrictEqual,promisify} from 'node:util';
 
 const run=promisify(execFile);
 const uuid=value=>typeof value==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
@@ -40,11 +40,18 @@ function readClient(path){
     check(current.dev===before.dev&&current.ino===before.ino&&current.isFile()&&
       current.uid===process.getuid()&&current.nlink===1&&(current.mode&0o7777)===0o600&&current.size===before.size);
     const config=JSON.parse(readFileSync(fd,'utf8'));
-    check(exact(config,['schema','token','socket','threads','enabledAt','host'])&&config.schema===1&&hex(config.token)&&
+    const fields=['schema','token','socket','threads','enabledAt','host'];
+    if(Object.hasOwn(config??{},'newChats')){
+      const policy=config.newChats;
+      check(exact(policy,['deviceKey','since'])&&hex(policy.deviceKey)&&
+        Number.isSafeInteger(policy.since)&&policy.since>0&&policy.since>=config.enabledAt);
+      fields.push('newChats');
+    }
+    check(exact(config,fields)&&config.schema===1&&hex(config.token)&&
       typeof config.host==='string'&&config.host.length>0&&Number.isSafeInteger(config.enabledAt));
     local(config.socket);
     check(Buffer.byteLength(config.socket)<108&&Array.isArray(config.threads)&&
-      config.threads.length>0&&config.threads.length<=256&&config.threads.every(uuid)&&
+      (config.threads.length>0||fields.includes('newChats'))&&config.threads.length<=256&&config.threads.every(uuid)&&
       new Set(config.threads).size===config.threads.length);
     return config;
   }finally{closeSync(fd);}
@@ -92,7 +99,8 @@ export function queueClient(path,{exchange=request,execute=run}={}){
   // repeat in this process, even when native acceptance or the ack was lost.
   const seen=new Set();
   return async function poll(){
-    const {socket,token,threads}=readClient(path);
+    const config=readClient(path);
+    const {socket,token,threads}=config;
     const reply=await exchange(socket,{token,action:'claim'});
     check(exact(reply,['job']));
     const {job}=reply;
@@ -104,10 +112,16 @@ export function queueClient(path,{exchange=request,execute=run}={}){
     if(seen.size>1024)seen.delete(seen.values().next().value);
     let status='uncertain';
     try{
-      check(exact(job,['requestId','nativeThreadId','discussionId','messageId','sha256'])&&
-        uuid(nativeThreadId)&&threads.includes(nativeThreadId)&&uuid(job.discussionId)&&uuid(job.messageId)&&hex(job.sha256));
-      const live=readClient(path);
-      check(live.socket===socket&&live.token===token&&live.threads.includes(nativeThreadId));
+      const fields=['requestId','nativeThreadId','discussionId','messageId','sha256'];
+      if(!threads.includes(nativeThreadId)){
+        // The paired companion supplies enrollment evidence only for new chats.
+        // Explicit recipients keep the original exact job shape.
+        check(Object.hasOwn(config,'newChats')&&Number.isSafeInteger(job.enrolledAt)&&
+          job.enrolledAt>=config.newChats.since&&job.enrolledAt<=Date.now());
+        fields.push('enrolledAt');
+      }
+      check(exact(job,fields)&&uuid(nativeThreadId)&&uuid(job.discussionId)&&uuid(job.messageId)&&hex(job.sha256));
+      check(isDeepStrictEqual(readClient(path),config));
       const text=notice(job);
       const {stdout}=await execute('agentapi',['send-message',nativeThreadId,text],{
         shell:false,timeout:10000,killSignal:'SIGKILL',maxBuffer:65536,encoding:'utf8',

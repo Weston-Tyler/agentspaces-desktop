@@ -308,3 +308,27 @@ test('the native messenger reserves the default allowance even for owner message
   assert.equal(second.target.nativeQueue.reason,'quiet_cooldown');
   assert.equal(second.target.status,'available-in-native-inbox');
 });
+
+test('automatic delivery requires a current App enrollment, excludes old items and rechecks revocation on claim',()=>{
+  const f=fixture(), now=f.engine.clock(),deviceKey=hash(randomUUID());
+  const config={...f.config,threads:[],newChats:{deviceKey,since:now-500}};
+  const q=createAntigravityQueue(f.engine,config);
+  q.claim();
+  assert.equal(q.ready(f.sessionId),false);
+  f.data.nativeRegistrationDevices={[deviceKey]:{host:f.recipient.host,provider:'antigravity',
+    role:'native-registration-only',account:f.recipient.account,scopeId:f.recipient.scopeId}};
+  f.binding.hubEnrollment={deviceKey,at:now-100};
+  assert.equal(q.ready(f.sessionId),true);
+  const old=f.post();old.message.at=new Date(now-101).toISOString();assert.equal(q.offer(f.group,old.message,old.target),false);
+  const allowed=f.post();
+  assert.equal(q.offer(f.group,allowed.message,allowed.target),true);
+  const job=q.claim();
+  assert.equal(job.enrolledAt,now-100);
+  assert.equal(job.nativeThreadId,f.recipient.nativeThreadId);
+  const next=f.post('second request');assert.equal(q.offer(f.group,next.message,next.target),true);
+  f.grant.share=false;
+  assert.equal(q.claim(),null);assert.equal(next.target.nativeQueue.state,'held');
+  f.grant.share=true;
+  f.data.nativeRegistrationDevices[deviceKey].account='different';
+  assert.equal(q.ready(f.sessionId),false);
+});

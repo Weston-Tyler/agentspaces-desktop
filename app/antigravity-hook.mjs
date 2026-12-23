@@ -281,12 +281,12 @@ export function consumeAntigravityCall(configPath,name,input) {
   } catch { fail(); }
 }
 
-function signCall(device,keyPath,nativeThreadId,cwd,issuedAt) {
+function signCall(device,keyPath,nativeThreadId,cwd,issuedAt,startedAt) {
   const key=createPrivateKey(privateText(keyPath));
   check(key.asymmetricKeyType==='ed25519');
-  const nonce=randomBytes(32).toString('hex'), kind='antigravity-hook';
-  const signature=sign(null,Buffer.from(JSON.stringify([kind,device.host,nativeThreadId,cwd,issuedAt,nonce])),key).toString('base64');
-  return {kind,issuedAt,nonce,signature};
+  const nonce=randomBytes(32).toString('hex'), kind=startedAt===undefined?'antigravity-hook':'antigravity-hub-start';
+  const signature=sign(null,Buffer.from(JSON.stringify([kind,device.host,nativeThreadId,cwd,issuedAt,nonce,...(startedAt===undefined?[]:[startedAt])])),key).toString('base64');
+  return {kind,issuedAt,nonce,signature,...(startedAt===undefined?{}:{startedAt})};
 }
 
 function cursorPath(configPath,id) {
@@ -300,7 +300,7 @@ function saveCursor(path,state) {
   try { renameSync(temp,path); } catch(error) { unlinkSync(temp); throw error; }
 }
 
-// Called only after the participant server confirmed its own explicit registration.
+// Called only after the participant server confirmed this exact registration.
 // A marker carries no participant credential and cannot enroll an absent source.
 export function recordAntigravityEnrollment(configPath,nativeThreadId) {
   try {
@@ -316,14 +316,65 @@ export function recordAntigravityEnrollment(configPath,nativeThreadId) {
   } catch { return false; }
 }
 
+// Google calls SessionStart before the first invocation. Keep only an
+// authenticated retry marker if the companion is temporarily offline.
+// A later invocation of that exact chat may retry with a fresh proof.
+async function enrollHubChat(event,{configPath,ancestors,now,requestImpl},cursor,pending){
+  const {conversationId:id,rootConversationId,cwd}=event;
+  check(process.platform==='linux' && rootConversationId===id);
+  const keyPath=join(dirname(configPath),'hook-key.pem');
+  const device=deviceAt(configPath,[keyPath]);
+  const images=ancestors(), selected=linuxHubInstallation();
+  const image=images.find(item=>typeof item!=='string'||!isLauncher(item));
+  check(selected&&record(image)&&image.path===selected.path&&image.dev===selected.dev&&
+    image.ino===selected.ino&&qualified(device,images));
+  const signature=startedAt=>createHmac('sha256',device.token)
+    .update(JSON.stringify(['hub-start',device.host,id,cwd,startedAt])).digest('hex');
+  const lock=pending+'.lock';
+  const prior=lstatSync(lock,{throwIfNoEntry:false});
+  if(prior){
+    if(!prior.isFile()||prior.nlink!==1||Date.now()-prior.mtimeMs<120000)return {};
+    unlinkSync(lock);
+  }
+  writeFileSync(lock,'',{flag:'wx',mode:0o600});
+  try{
+    let startedAt=now;
+    if(lstatSync(pending,{throwIfNoEntry:false})){
+      const retry=JSON.parse(privateText(pending));
+      startedAt=retry.startedAt;
+      check(Number.isSafeInteger(startedAt)&&startedAt<=now&&retry.signature===signature(startedAt));
+      if(now-startedAt>86400000){unlinkSync(pending);return {};}
+      if(!Number.isSafeInteger(retry.attemptedAt)||now-retry.attemptedAt<30000)return {};
+    }else{
+      if(event.hookEventName!=='SessionStart'||lstatSync(cursor,{throwIfNoEntry:false}))return {};
+    }
+    saveCursor(pending,{startedAt,attemptedAt:now,signature:signature(startedAt)});
+    const {readDeviceConfig,scopedRequest}=await import('./native-session-hook.mjs');
+    const current=await readDeviceConfig(configPath);
+    check(current.provider==='antigravity'&&current.token===device.token&&current.host===device.host);
+    const sourceProof=signCall(device,keyPath,id,cwd,now,startedAt);
+    const request=requestImpl??scopedRequest;
+    const {participantConfig:scoped}=await request({...current,requestTimeoutMs:2500,signal:AbortSignal.timeout(2500)},
+      '/api/native/register',{nativeThreadId:id,workingCwd:cwd,sourceProof});
+    check(scoped?.nativeThreadId===id&&scoped.provider==='antigravity'&&scoped.host===device.host&&
+      scoped.sessionId==='antigravity@'+device.host+':'+id&&typeof scoped.token==='string'&&hex.test(scoped.token));
+    check(deviceAt(configPath).token===device.token&&recordAntigravityEnrollment(configPath,id));
+    unlinkSync(pending);
+  }finally{unlinkSync(lock);}
+  return {};
+}
+
 // Only check an inbox as part of a native invocation that was happening anyway.
 // A short per-chat lock serializes the rate check even across separate processes.
 export async function runAntigravityInbox(event,{configPath,ancestors=nativeAncestors,now=Date.now(),requestImpl}={}) {
   try {
-    if(event?.hookEventName!=='PreInvocation') return {};
+    if(!['PreInvocation','SessionStart'].includes(event?.hookEventName)) return {};
     const {conversationId:nativeThreadId,cwd}=event;
     check(validIdentity(nativeThreadId,cwd));
     const path=cursorPath(configPath,nativeThreadId), lock=path+'.lock';
+    const pending=path+'.start';
+    if(event.hookEventName==='SessionStart'||lstatSync(pending,{throwIfNoEntry:false}))
+      return await enrollHubChat(event,{configPath,ancestors,now,requestImpl},path,pending);
     if(!lstatSync(path,{throwIfNoEntry:false})?.isFile()) return {};
     // A check in flight already owns this session. Short-circuit on file
     // metadata alone, before process and ACL inspection or a network read.
@@ -389,7 +440,7 @@ async function main() {
   }
   if(!configPath || size>limit || !['linux','win32'].includes(process.platform)) return {};
   const event=JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  if(event?.hookEventName==='PreInvocation') return runAntigravityInbox(event,{configPath});
+  if(['PreInvocation','SessionStart'].includes(event?.hookEventName)) return runAntigravityInbox(event,{configPath});
   if(event?.hookEventName!=='PreToolUse') return {};
   // Before CLI 1.5.30 an omitted decision could block unrelated MCP calls.
   // The documented default delegates to the remaining hooks and native permissions.
