@@ -8,7 +8,7 @@ The alpha.5 installers are unsigned and have no automatic update channel. A sign
 
 The companion is licensed under [Apache 2.0](../LICENSE) and built on [AgentSpaces](https://www.badmonkey.ai/agentspaces/) by [BadMonkey](https://www.badmonkey.ai/). Preserve the application's and bundled components' notices. See [brand and attribution](brand-and-attribution.md) for upstream links and repository ownership.
 
-Linux releases provide `AgentSpaces-Desktop-<version>-linux-x64.tar.gz`. Extract the archive, then run its bundled Node runtime:
+The alpha.5 Linux build targets Ubuntu 24.04 LTS. Linux releases provide `AgentSpaces-Desktop-<version>-linux-x64.tar.gz`. Extract the archive, then run its bundled Node runtime:
 
 ~~~bash
 ./resources/runtime/node ./resources/app/scripts/install-linux.mjs

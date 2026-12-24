@@ -24,6 +24,8 @@ Run the installer under your normal account. Search for **AgentSpaces Desktop** 
 
 ### Linux x64
 
+The build targets Ubuntu 24.04 LTS. Older Linux releases and other distributions have not been qualified.
+
 [Download the Linux archive](https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.5/AgentSpaces-Desktop-0.1.0-alpha.5-linux-x64.tar.gz)
 
 Open a terminal in the download folder. Compare the output with the `.tar.gz` row in the checksums file.
