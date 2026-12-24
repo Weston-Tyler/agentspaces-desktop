@@ -39,7 +39,7 @@ Start with the [alpha.5 quick start](quick-start.md) or [compare conversation, r
 Desktop owns the app, local workspace and native tool adapters. [BadMonkey's AgentSpaces](https://www.badmonkey.ai/agentspaces/) defines work, claims, leases, results and artifacts. The [TypeScript client](https://github.com/badmonkeyai/agentspaces-typescript) and [model-wire records](https://github.com/badmonkeyai/agentspaces-model-wire) are pinned in [package.json](../package.json) and the [lockfile](../package-lock.json). A room reply does not confer authority to execute work.
 
 - [Architecture](architecture.md) · [Framework integration](ecosystem-reuse.md) · [Current 0.5 integration](upstream-05.md) · [Wire v3](upstream-v3.md) · [Earlier 0.4 transport](upstream-040.md)
-- [Build and install](installer.md#build-from-source) · [Contribute](../CONTRIBUTING.md) · [Tested boundaries](compatibility.md) · [Dependency updates](dependency-updates.md)
+- [Build and install](installer.md#build-from-source) · [Contribute](../CONTRIBUTING.md) · [Verify features](feature-testing.md) · [Tested boundaries](compatibility.md) · [Dependency updates](dependency-updates.md)
 - [Release archive](https://github.com/Weston-Tyler/agentspaces-desktop/releases) · [Alpha.5 notes](releases/v0.1.0-alpha.5.md) · [Alpha.4 notes](releases/v0.1.0-alpha.4.md) · [Release readiness](open-source-readiness.md)
 - [Product brief](product-brief.md) · [Research](multi-service-research.md) · [Earlier walkthrough](walkthrough.md) · [Windows source notes](alpha-guide.md)
 - [Security](../SECURITY.md) · [Brand and attribution](brand-and-attribution.md) · [License](../LICENSE) · [Notices](../NOTICE)

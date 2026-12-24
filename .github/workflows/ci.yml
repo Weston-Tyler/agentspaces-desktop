@@ -29,7 +29,15 @@ jobs:
         if: runner.os == 'Linux'
         run: npm audit --audit-level=high
       - run: npm run check
-      - run: npm test
+      - name: Install the pinned Chromium test browser
+        if: runner.os == 'Linux'
+        run: node node_modules/playwright-core/cli.js install --with-deps chromium --only-shell
+      - name: Verify Desktop capabilities and browser journeys
+        if: runner.os == 'Linux'
+        run: npm run test:features
+      - name: Run native platform fixtures
+        if: runner.os != 'Linux'
+        run: npm test
   upstream-transports:
     name: Upstream 0.4 DTLS and QUIC (Linux)
     runs-on: ubuntu-latest

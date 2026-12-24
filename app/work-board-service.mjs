@@ -17,13 +17,18 @@ import { WorkBoardActivity } from './work-board-activity.mjs';
 import { protectStateDirectory } from './state-security.mjs';
 
 const workError=(code,message)=>Object.assign(new Error(message),{code});
+// Compare aliases on both sides, including older signed briefs. Never rewrite
+// the recorded scope or resolve a path against the companion's filesystem.
+const comparisonPath = path => path.replace(/\\/g, '/').split('/').filter(part => part && part !== '.').join('/') || '.';
 const pathsOverlap = (left, right) => {
-  const a = left.split(/\r?\n/).map(x => x.trim()).filter(Boolean), b = right.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
-  return a.some(x => b.some(y => /[*?\[\]{}]/.test(x + y) || x === y || x.startsWith(y.replace(/\/$/,'') + '/') || y.startsWith(x.replace(/\/$/,'') + '/')));
+  const paths = value => value.split(/\r?\n/).map(x => x.trim()).filter(Boolean).map(comparisonPath);
+  const a = paths(left), b = paths(right);
+  return a.some(x => b.some(y => x === '.' || y === '.' || /[*?\[\]{}]/.test(x + y) ||
+    x === y || x.startsWith(y + '/') || y.startsWith(x + '/')));
 };
 const ownedPaths = value => {
   const paths = bounded(value, 4000, 'allowedFiles').split(/\r?\n/).map(x => x.trim().replace(/\\/g, '/')).filter(Boolean);
-  if (!paths.length || paths.some(x => x.startsWith('/') || /^[A-Za-z]:/.test(x) || x.split('/').includes('..'))) throw new Error('Use repository-relative allowed paths');
+  if (!paths.length || paths.some(x => x.startsWith('/') || x.includes('\0') || /^[A-Za-z]:/.test(comparisonPath(x)) || x.split('/').includes('..'))) throw new Error('Use repository-relative allowed paths');
   return [...new Set(paths)].join('\n');
 };
 const reviewedWrite = Symbol('owner handoff record');

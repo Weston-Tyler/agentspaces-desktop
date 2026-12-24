@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { writeFile, rename, lstat } from 'node:fs/promises';
-import { bootstrapConfigPath, inspectProcess, nativeUuid, privateFile, processAncestors, readDeviceConfig, scopedRequest } from './native-session-hook.mjs';
+import { bootstrapConfigPath, inspectProcess, nativeUuid, privateFile, processAncestors, readDeviceConfig, retryableNativeRegistration, scopedRequest } from './native-session-hook.mjs';
 
 const POLL_INTERVAL_MS = 5000;
 export const MONITOR_RENEW_AFTER_MS = 8 * 60 * 60 * 1000;
@@ -78,6 +78,7 @@ export async function watch({ renewAfterMs=MONITOR_RENEW_AFTER_MS, pollIntervalM
       process.stdout.write(renewalNotice('scheduled') + '\n');
       return;
     }
+    let checkingInbox = false;
     try {
       const refreshed = await readDeviceConfig(configPath);
       if (refreshed.provider !== 'grok' || refreshed.host !== device.host || refreshed.token !== device.token) return;
@@ -89,6 +90,7 @@ export async function watch({ renewAfterMs=MONITOR_RENEW_AFTER_MS, pollIntervalM
       });
       if (participantConfig.provider !== 'grok' || participantConfig.host !== device.host ||
           participantConfig.nativeThreadId !== nativeThreadId) return;
+      checkingInbox = true;
       const { items } = await scopedRequest(participantConfig, '/api/native/grok/inbox', { limit:25 });
       const references = newReplyReferences(items, cursor.armedAt, cursor.seen);
       if (references.length) {
@@ -97,7 +99,9 @@ export async function watch({ renewAfterMs=MONITOR_RENEW_AFTER_MS, pollIntervalM
         await saveMonitorCursor(cursorPath,identity,cursor);
       }
     } catch (error) {
-      if (!['scoped_transport_unavailable','scoped_transport_timeout','scoped_registration_or_tool_denied','source_pending'].includes(error.code)) return;
+      // A stale participant token can be refreshed by the next registration.
+      // A refused registration itself must never lead to automatic renewal.
+      if (!retryableNativeRegistration(error) && !(checkingInbox && error.code === 'scoped_registration_or_tool_denied')) return;
     }
     await delay(Math.min(pollIntervalMs,Math.max(0,renewAfterMs-(Date.now()-startedAt))));
   }

@@ -1,0 +1,366 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Engine } from '../app/engine.mjs';
+import { Store } from '../app/store.mjs';
+import { startServer } from '../app/server.mjs';
+import { createAntigravityQueue } from '../app/antigravity-queue.mjs';
+import { reviewDeliveries } from '../app/delivery-review.mjs';
+import { changeDeliveryPolicy, deliveryPolicy } from '../app/delivery-policy.mjs';
+import { routeConversation } from '../app/conversation-routing.mjs';
+import { newReplyReferences } from '../app/grok-inbox-monitor.mjs';
+
+const providers = ['codex', 'claude', 'grok', 'antigravity'];
+const hash = text => createHash('sha256').update(text).digest('hex');
+const now = Date.parse('2026-01-08T12:00:00Z');
+const opening = '/api/agent/message';
+const contribute = '/api/discussions/contribute';
+const inbox = '/api/native/grok/inbox';
+const read = '/api/discussions/context';
+
+// Use the real HTTP participant API, permission checks, room journal, inbox,
+// channel, Codex hub and Antigravity queue. Only provider boundaries are simulated.
+async function fixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'as-provider-matrix-'));
+  const queued = [], notified = [], forbidden = [];
+  const tokens = new Map();
+  // Different products can give a chat the same native ID.
+  const sharedId = randomUUID();
+  const sessions = providers.flatMap(provider => [randomUUID(), sharedId].map(nativeThreadId => ({
+    provider, nativeThreadId, host:'local', id:provider + '@local:' + nativeThreadId,
+    title:'Fixture ' + provider, cwd:join(root, 'project'), fixture:false, account:'sample',
+    scopeId:'provider-test', sourceVersion:'sample-1', status:'unknown', topics:[],
+  })));
+  const sender = name => sessions.find(s => s.provider === name && s.nativeThreadId !== sharedId);
+  const target = name => sessions.find(s => s.provider === name && s.nativeThreadId === sharedId);
+  let app;
+  function reject(operation) {
+    forbidden.push(operation);
+    throw Error('Offline suite forbids ' + operation);
+  }
+  const open = async () => {
+    const engine = new Engine(new Store(root), { close() {}, diagnostics:() => ({status:'fixture'}) }, {
+      clock:() => now, nativeFactory:() => reject('native factory'), answerFactory:() => reject('model'),
+    });
+    if (tokens.size === 0) {
+      engine.workspace.index = {schema:1,fixture:false,
+        profile:{id:'provider-test',account:'sample',active:true,policy:'local-retrieval',
+          hosts:['local'],providers,roots:{},exclusions:{},indexFiles:false},
+        nodes:[],edges:[],sessions:[],coverage:[],errors:[]};
+      engine.workspace.restore(sessions);
+      engine.workspace.index.sessions = sessions;
+      engine.workspace.save();
+      engine.store.data.desktopPreferences = {allowNativeFullAccess:true};
+      for (const s of sessions) tokens.set(s.id, engine.issueConnector(s.id).token);
+      // This is a synthetic connector issued by this fixture, never a device file.
+      const ag = target('antigravity'), token = tokens.get(ag.id);
+      const key = hash(JSON.stringify([ag.host, ag.provider, ag.nativeThreadId]));
+      engine.store.data.nativeSourceBindings = {[key]:{connectorKey:hash(token),
+        identity:{...engine.connector(token),host:ag.host,nativeThreadId:ag.nativeThreadId,provider:ag.provider,cwd:ag.cwd}}};
+      changeDeliveryPolicy(engine, {enabled:true,cooldownMinutes:0,dailyLimit:100,perThreadLimit:100});
+      engine.store.save();
+    }
+    engine.antigravityQueue = createAntigravityQueue(engine, {host:'local',threads:[sharedId],enabledAt:now-100});
+    engine.antigravityQueue.close = () => {}; // No native listener is started in the fixture.
+    app = await startServer({root, engine, port:0, desktopDiscovery:false,
+      codexAdapterFactory:callbacks => ({
+        open:async()=>{}, close(){}, bindLoadedThread:async()=>{},
+        bindExistingThread:()=>reject('cold resume'), answer:()=>reject('native answer'),
+        steer:()=>reject('active steer'), interrupt:()=>reject('interrupt'),
+        async queueMessage(input) {
+          input.dispatchFence();
+          queued.push({threadId:input.threadId,requestId:input.clientId,body:input.question});
+          await callbacks.persistReceipt({clientId:input.clientId,nativeThreadId:input.threadId,
+            deliveryMode:'queue',status:'queued',expectExplicitReply:true});
+          return {supported:true};
+        },
+      }),
+    });
+    for (const who of [sender('claude'),target('claude')]) {
+      if(!engine.permissions(who).share) {
+        assert.throws(()=>app.channels.connect(engine.connector(tokens.get(who.id)),()=>reject('revoked channel')),/channel_participation_grant_denied/);
+        continue;
+      }
+      app.channels.connect(engine.connector(tokens.get(who.id)), async event => {
+        notified.push({sessionId:who.id,...event});
+      });
+    }
+  };
+  t.after(async () => {
+    try { await app?.close(); } finally { rmSync(root,{recursive:true,force:true}); }
+    assert.deepEqual(forbidden,[]);
+    assert.equal(app.engine.modelCalls,0);
+  });
+  await open();
+  async function post(who,path,body,ok=true) {
+    const response = await fetch(app.address+path,{method:'POST',headers:{
+      Authorization:'Bearer '+tokens.get(who.id),'Content-Type':'application/json',
+    },body:JSON.stringify(body),signal:AbortSignal.timeout(10000)});
+    const result = await response.json();
+    if(ok) assert.equal(response.status,200,JSON.stringify(result).slice(0,220));
+    else assert.ok([400,401,403].includes(response.status),'Expected participant refusal, got '+response.status);
+    return result;
+  }
+  return {sender,target,post,queued,notified,sharedId,
+    get app(){return app;},get engine(){return app.engine;},
+    binding:who=>app.engine.connector(tokens.get(who.id)),
+    async restart(){await app.close(); await open();},
+  };
+}
+
+const request = (to,text) => ({sessionId:to.id,text,destination:'main',nativeTurnId:'unreported',deliveryId:randomUUID()});
+
+test('all 16 provider pairs exchange a source-bound direct question and an exact answer once',async t=>{
+  const f = await fixture(t);
+  for(const a of providers) for (const b of providers) {
+    const from=f.sender(a), to=f.target(b), label=a+' to '+b;
+    const ask=request(to,'Check the retry policy for '+label);
+    const sent=await f.post(from,opening,ask);
+    const room=f.engine.discussions.group(sent.discussionId);
+    assert.deepEqual(room.members.map(m=>m.sessionId),[from.id,to.id],label);
+    assert.equal(room.messages.length,1);
+    const question=room.messages[0];
+    assert.equal(question.source.sessionId,from.id);
+    assert.deepEqual(question.targets.map(row=>row.sessionId),[to.id]);
+    assert.equal(sent.posting.nativeAnswerConfirmed,false);
+    assert.equal(sent.posting.workExecution,'not-attested');
+    await verifyRecipient(f,room,question,to);
+    const duplicate=await f.post(from,opening,ask);
+    assert.equal(duplicate.messageId,sent.messageId);
+    assert.equal(duplicate.duplicate,true);
+    const reply={id:room.id,text:'I checked '+label,nativeTurnId:'unreported',deliveryId:randomUUID(),replyTo:question.id,destination:'main'};
+    const saved=await f.post(to,contribute,reply);
+    assert.equal(saved.receiptOnly,true);
+    assert.equal(saved.messages.length,1);
+    assert.equal(saved.messages[0].source.sessionId,to.id);
+    assert.equal(saved.messages[0].replyTo,sent.messageId);
+    assert.equal((await f.post(to,contribute,reply)).messageId,saved.messageId);
+    assert.equal(room.messages.length,2);
+    assert.deepEqual(room.messages[1].targets.map(row=>row.sessionId),[from.id],label);
+    await verifyRecipient(f,room,room.messages[1],from);
+    const {items}=reviewDeliveries(f.engine,f.app.codexAgents,{requestId:question.targets[0].requestId});
+    assert.equal(items.length,1,label);
+    assert.equal(items[0].state,'replied',label);
+    assert.equal(items[0].replyMessageId,saved.messageId);
+    assert.equal(items[0].workExecution,'not-attested');
+    assert.equal(items[0].canRecover,false);
+    const exact=await f.post(from,read,saved.reference);
+    assert.equal(exact.messages.length,1);
+    assert.equal(exact.messages[0].text,reply.text);
+    assert.equal(exact.evidenceBoundary.authority,'none');
+  }
+  assert.equal(f.engine.store.data.discussions.length,16);
+  assert.equal(f.queued.length,8);
+  assert.equal(f.notified.length,8);
+  // Four explicitly enrolled Antigravity recipients, eight Codex and eight Claude.
+  assert.equal(deliveryPolicy(f.engine).reserved,20);
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+});
+async function verifyRecipient(f,room,message,recipient) {
+  const target=message.targets[0];
+  const requestId=hash(room.id+message.id+recipient.id);
+  assert.equal(target.requestId,requestId);
+  switch(recipient.provider) {
+    case 'codex': {
+      const effect=await f.app.codexAgents.wait(requestId);
+      assert.equal(effect.status,'queued-awaiting-reply');
+      assert.equal(effect.deliveryIntent,'queue');
+      const calls=f.queued.filter(c=>c.requestId===requestId);
+      assert.equal(calls.length,1);
+      assert.equal(calls[0].threadId,recipient.nativeThreadId);
+      assert.ok(calls[0].body.includes(message.id));
+      return;
+    }
+    case 'claude': {
+      const calls=f.notified.filter(c=>c.meta.request_id===requestId);
+      assert.equal(calls.length,1);
+      assert.equal(calls[0].sessionId,recipient.id);
+      assert.equal(calls[0].meta.message_id,message.id);
+      assert.equal(calls[0].meta.discussion_id,room.id);
+      return;
+    }
+  }
+  const result=await f.post(recipient,inbox,{discussionId:room.id});
+  assert.equal(result.items.length,1);
+  const {id,messageId,sha256}=result.items[0];
+  assert.equal(messageId,message.id);
+  assert.equal(id,room.id);
+  if (recipient.provider==='grok') {
+    const seen=new Set();
+    assert.deepEqual(newReplyReferences(result.items,now,seen),[{id,messageId,sha256}]);
+    assert.deepEqual(newReplyReferences(result.items,now,seen),[]);
+    assert.equal(result.nativeWake,false);
+  } else if (recipient.nativeThreadId===f.sharedId) {
+    const queue=f.engine.antigravityQueue;
+    assert.deepEqual(queue.claim(),{requestId,discussionId:id,messageId,sha256,nativeThreadId:recipient.nativeThreadId});
+    assert.equal(queue.ack(requestId,'accepted'),true);
+    assert.equal(queue.claim(),null);
+  } else {
+    assert.equal(result.nativeWake,false);
+    assert.equal(f.engine.antigravityQueue.claim(),null);
+  }
+}
+
+test('shared native UUIDs never cross providers or leak a private direct conversation',async t=>{
+  const f=await fixture(t);
+  const author=f.sender('claude'), recipient=f.target('grok'), other=f.target('antigravity');
+  const prompt='Review only this question. '+'x'.repeat(500)+' End of private evidence.';
+  const input={...request(recipient,prompt),sessionId:undefined,nativeThreadId:f.sharedId};
+  await f.post(author,opening,input,false);
+  assert.equal(f.engine.store.data.discussions.length,0);
+  const sent=await f.post(author,opening,{...input,provider:'grok'});
+  const box=await f.post(recipient,inbox,{});
+  assert.equal(box.items.length,1);
+  const {id,messageId,sha256,contentOmitted}=box.items[0];
+  assert.equal(messageId,sent.messageId);
+  assert.equal(contentOmitted,true);
+  assert.doesNotMatch(JSON.stringify(box),/End of private evidence/);
+  const exact={id,messageId,sha256};
+  const allowed=await f.post(recipient,read,exact);
+  assert.equal(allowed.messages[0].text,prompt);
+  await f.post(recipient,read,{...exact,sha256:'0'.repeat(64)},false);
+  assert.deepEqual((await f.post(other,inbox,{discussionId:id})).items,[]);
+  await f.post(other,inbox,{sessionId:recipient.id},false);
+  // A self-joinable group supports explicit admission, so close it before the read.
+  f.engine.discussions.setPolicy({id,selfRegistration:false});
+  const denied=await f.post(other,read,exact,false);
+  assert.doesNotMatch(JSON.stringify(denied),/End of private evidence/);
+  f.engine.grant(author.id,{share:false});
+  assert.deepEqual((await f.post(recipient,inbox,{})).items,[]);
+  await f.post(recipient,read,exact,false);
+  await f.restart();
+  assert.deepEqual((await f.post(recipient,inbox,{})).items,[]);
+  await f.post(recipient,read,exact,false);
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+  assert.equal(f.queued.length+f.notified.length,0);
+});
+test('restart midway through mixed delivery preserves a queued input and never retries an uncertain channel',async t=>{
+  const f=await fixture(t);
+  changeDeliveryPolicy(f.engine,{digestBroadcasts:false});
+  const author=f.sender('grok'), recipients=providers.map(f.target);
+  const id=f.engine.discussions.create({title:'Shared retry review',agentInitiation:true,
+    sessionIds:[author.id,...recipients.map(s=>s.id)]}).id;
+  const data={id,text:'@codex1 @claude1 @grok2 @antigravity1 Review the failed retry.',
+    nativeTurnId:'unreported',destination:'main',deliveryId:randomUUID()};
+  let claudeAttempts=0;
+  f.app.channels.connect(f.binding(f.target('claude')),async ()=>{
+    claudeAttempts++;
+    throw Error('Transport failed after the write');
+  });
+  f.engine.discussions.contribute(data,f.binding(author));
+  const room=f.engine.discussions.group(id),message=room.messages[0];
+  await routeConversation(f.engine,f.app,room,message,{maxTargets:2});
+  assert.deepEqual(message.targets.map(r=>r.sessionId),recipients.map(s=>s.id));
+  const [codex,claude,grok,antigravity]=message.targets;
+  await f.app.codexAgents.wait(codex.requestId);
+  assert.equal(codex.status,'queued-awaiting-reply');
+  assert.equal(claudeAttempts,1);
+  assert.equal(f.engine.store.data.channelReceipts[claude.requestId].status,'uncertain-native-transport');
+  assert.ok(!grok.routingAttempted && !antigravity.routingAttempted);
+  assert.equal(deliveryPolicy(f.engine).reserved,2);
+  await f.restart();
+  const copies=await Promise.all([f.post(author,contribute,data),f.post(author,contribute,data)]);
+  const after=f.engine.discussions.group(id);
+  assert.equal(after.messages.length,1);
+  for(const receipt of copies) {
+    assert.equal(receipt.messageId,message.id);
+    assert.equal(receipt.posting.nativeAnswerConfirmed,false);
+    assert.equal(receipt.posting.notificationStatus,'delivery-uncertain');
+    assert.deepEqual(receipt.messages[0].targets.map(target=>target.status),
+      ['queued-awaiting-reply','uncertain-native-transport','available-in-native-inbox','available-in-native-inbox']);
+  }
+  const [queued,unknown]=after.messages[0].targets;
+  assert.equal(queued.requestId,codex.requestId);
+  assert.equal(unknown.requestId,claude.requestId);
+  assert.equal(deliveryPolicy(f.engine).reserved,2);
+  assert.equal(f.engine.antigravityQueue.claim(),null,'a multi-recipient notice must not wake the App');
+  for(const who of [f.target('grok'),f.target('antigravity')]) {
+    const current=await f.post(who,inbox,{discussionId:id});
+    assert.deepEqual(current.items.map(row=>row.messageId),[message.id]);
+  }
+  assert.equal(f.queued.length,1);
+  assert.equal(f.notified.length,0);
+  assert.equal(claudeAttempts,1);
+  const review=()=>reviewDeliveries(f.engine,f.app.codexAgents,{requestId:unknown.requestId}).items[0];
+  assert.equal(review().state,'unknown');
+  assert.equal(review().canRecover,false);
+  const reply=await f.post(f.target('claude'),contribute,{id,replyTo:message.id,text:'Receipt recovered.',
+    nativeTurnId:'unreported',deliveryId:randomUUID(),destination:'main'});
+  assert.equal(review().state,'replied');
+  assert.equal(review().replyMessageId,reply.messageId);
+  assert.equal(review().workExecution,'not-attested');
+  assert.equal(deliveryPolicy(f.engine).reserved,2);
+  assert.equal(f.notified.length,0);
+});
+
+test('uncertain Antigravity delivery stays readable, duplicate sends are inert and the wake allowance survives restart',async t=>{
+  const f=await fixture(t);
+  const from=f.sender('codex'), to=f.target('antigravity');
+  changeDeliveryPolicy(f.engine,{dailyLimit:1});
+  const ask=request(to,'Verify the latest release candidate.');
+  const [first,second]=await Promise.all([f.post(from,opening,ask),f.post(from,opening,ask)]);
+  assert.equal(first.messageId,second.messageId);
+  assert.equal(first.discussionId,second.discussionId);
+  assert.notEqual(first.duplicate,second.duplicate);
+  assert.equal(first.posting.notificationStatus,'notification-pending');
+  const claimed=f.engine.antigravityQueue.claim();
+  assert.equal(claimed.messageId,first.messageId);
+  assert.equal(f.engine.antigravityQueue.ack(claimed.requestId,'uncertain'),true);
+  await f.restart();
+  const replay=await f.post(from,opening,ask);
+  assert.equal(replay.duplicate,true);
+  assert.equal(replay.posting.notificationStatus,'delivery-uncertain');
+  assert.equal(replay.posting.nativeAnswerConfirmed,false);
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+  const next=await f.post(from,opening,request(to,'Check a different finding.'));
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+  const previous=f.engine.discussions.group(next.discussionId).messages;
+  assert.equal(previous.length,2);
+  assert.equal(previous[1].targets[0].nativeQueue.state,'held');
+  assert.equal(previous[1].targets[0].nativeQueue.reason,'quiet_daily_limit');
+  const stats=deliveryPolicy(f.engine);
+  assert.equal(stats.reserved,1);
+  assert.equal(stats.suppressed,1);
+  assert.deepEqual(new Set((await f.post(to,inbox,{})).items.map(i=>i.messageId)),new Set([first.messageId,next.messageId]));
+  assert.equal(f.notified.length+f.queued.length,0);
+});
+
+test('an update waits for native submission, drains safely and never replays a lost acknowledgement',async t=>{
+  const f=await fixture(t);
+  const author=f.sender('grok'), recipient=f.target('antigravity');
+  const first=request(recipient,'Review the first batch.');
+  const next=request(recipient,'Review the second batch.');
+  const a=await f.post(author,opening,first);
+  const b=await f.post(author,opening,next);
+  const queue=f.engine.antigravityQueue, gate=f.app.updateGate;
+  const active=queue.claim();
+  assert.equal(active.messageId,a.messageId);
+  const lease=gate.prepare({candidate:hash('candidate')});
+  assert.ok(lease.blockers.includes('native-submission-unacknowledged'));
+  assert.equal(lease.nativeCancellationRequested,false);
+  assert.throws(()=>gate.commit(lease.token),/update_busy/);
+  assert.equal(queue.claim(),null);
+  assert.equal(queue.ack(active.requestId,'accepted'),true);
+  assert.equal(gate.commit(lease.token).ready,true);
+  assert.equal(queue.claim(),null);
+  await f.restart();
+  const second=f.engine.antigravityQueue.claim();
+  assert.equal(second.messageId,b.messageId);
+  assert.notEqual(second.requestId,active.requestId);
+  assert.equal(deliveryPolicy(f.engine).reserved,2);
+  // Simulate losing the second submission acknowledgement across a crash.
+  await f.restart();
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+  const replay=await f.post(author,opening,next);
+  assert.equal(replay.messageId,b.messageId);
+  assert.equal(replay.posting.notificationStatus,'submission-unconfirmed');
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+  assert.equal(deliveryPolicy(f.engine).reserved,2);
+  const record=reviewDeliveries(f.engine,f.app.codexAgents,{requestId:second.requestId}).items[0];
+  assert.equal(record.state,'unknown');
+  assert.equal(record.canRecover,false);
+  assert.equal(f.engine.discussions.group(b.discussionId).messages.length,2);
+});

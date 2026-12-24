@@ -86,15 +86,17 @@ try {
       if(password!==await hiddenPassword('Confirm new owner password: '))throw Error('Passwords do not match');
       await post('/api/approvals/configure',{password,currentPassword});
       console.log('Owner approval password configured. Use it only in the Decisions page; never send it to agents.');
-    } else console.log(
-      command === "status"
-        ? JSON.stringify(health)
-        : await fetch(r.address + "/api/stop", {
-            method: "POST",
-            headers,
-            signal: AbortSignal.timeout(2000),
-          }).then((v) => v.text()),
-    );
+    } else if (command === "status") {
+      console.log(JSON.stringify(health));
+    } else {
+      const response = await fetch(r.address + "/api/stop", {
+        method: "POST", headers, redirect: "error", signal: AbortSignal.timeout(2000),
+      });
+      if (!response.ok) throw Error("Companion stop refused (HTTP " + response.status + ")");
+      const result = await response.json();
+      if (result?.status !== "stopping") throw Error("Companion stop was not confirmed");
+      console.log(JSON.stringify({ status: result.status }));
+    }
   } else throw new Error("Commands: serve, devices, status, stop, diagnostics, owner-password, job-launch, jobs, job-log, update-status, update-prepare <candidate-sha256>, update-abort, update-commit (lease via AGENTSPACES_UPDATE_TOKEN)");
 } catch (e) {
   console.error(e.message);

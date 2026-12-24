@@ -19,6 +19,8 @@ npm run desktop
 
 Fixture tests do not need provider logins, private transcripts or paid inference. Tests must use fictional identities and disposable state. Installers are built on their target platform; see [installation and packaging](docs/installer.md).
 
+Run the [feature verification suite](docs/feature-testing.md) for browser journeys, failure recovery, controlled mutations and the per-capability report.
+
 ## Working together
 
 Open an issue for a substantial change and identify the owning lane. Use your own branch and worktree. Write a brief containing the goal, evidence, owned files, constraints, and overlapping work to avoid. Preserve upstream AgentSpaces identity, admission, claim, lease, result and artifact contracts.

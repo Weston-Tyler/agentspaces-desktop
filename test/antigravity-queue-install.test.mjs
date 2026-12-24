@@ -1,10 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, chmodSync,
-  statSync, realpathSync, existsSync} from 'node:fs';
+  statSync, existsSync} from 'node:fs';
 import {randomBytes, randomUUID, createHash} from 'node:crypto';
 import {dirname,join} from 'node:path';
-import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
 
 const linux={skip:process.platform!=='linux'};
@@ -12,8 +11,9 @@ const hash=s=>createHash('sha256').update(s).digest('hex');
 const token=()=>randomBytes(32).toString('hex');
 const read=p=>JSON.parse(readFileSync(p));
 const write=(p,v)=>writeFileSync(p,JSON.stringify(v),{mode:0o600});
-function fixture(t){
-  const home=mkdtempSync(join(realpathSync(tmpdir()),'as-i-'));
+function fixture(t, longPath=false){
+  // The Linux queue binds a Unix socket. A nested TMPDIR can exceed its byte limit.
+  const home=mkdtempSync(longPath?'/tmp/as-i-'+'x'.repeat(48):'/tmp/as-i-');
   t.after(()=>rmSync(home,{force:true,recursive:true}));
   const state=join(home,'state'),config=join(home,'.gemini/config/config.json');
   const base=join(home,'.agentspaces-desktop-native/automatic/antigravity');
@@ -31,7 +31,7 @@ function fixture(t){
       {encoding:'utf8',env:{HOME:home,PATH:process.env.PATH}});
     assert.equal(child.status===0,ok,child.stderr);
     assert.ok(!child.stderr.includes(pairing.token)&&!child.stdout.includes(pairing.token));
-    return ok?JSON.parse(child.stdout):null;
+    return ok?JSON.parse(child.stdout):child.stderr;
   };
   return {home,state,device,pairing,config,q,client,id,desc,run};
 }
@@ -108,4 +108,13 @@ test('keep project metadata added by the App and refuse unknown settings',linux,
   assert.deepEqual(readFileSync(f.config),original);
   write(f.config,{sidecars:{[f.id]:{...managed,custom:true}}});
   f.run(['--install'],false);
+});
+
+test('an overlong socket path fails before pairing or editing sidecar settings',linux,t=>{
+  const f=fixture(t,true);
+  const original=readFileSync(f.config);
+  assert.match(f.run(['--install'],false),/socket path is too long/i);
+  assert.deepEqual(readFileSync(f.config),original);
+  assert.deepEqual(read(f.device),f.pairing);
+  assert.ok(!existsSync(f.q)&&!existsSync(f.desc));
 });

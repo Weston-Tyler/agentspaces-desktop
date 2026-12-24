@@ -77,4 +77,4 @@ What did two agents figure out together that one missed? [Show your setup](https
 
 The [upstream AgentSpaces framework](https://github.com/badmonkeyai/AgentSpaces) defines shared work, claims and results. Desktop provides the app and native connectors. [Explore BadMonkey projects](https://github.com/badmonkeyai).
 
-[Apache 2.0](LICENSE) · [Notices](NOTICE) · [Compatibility checks](https://github.com/Weston-Tyler/agentspaces-desktop/actions/workflows/ci.yml) · [All releases](https://github.com/Weston-Tyler/agentspaces-desktop/releases)
+[Apache 2.0](LICENSE) · [Notices](NOTICE) · [Feature tests](docs/feature-testing.md) · [Compatibility checks](https://github.com/Weston-Tyler/agentspaces-desktop/actions/workflows/ci.yml) · [All releases](https://github.com/Weston-Tyler/agentspaces-desktop/releases)
