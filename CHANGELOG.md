@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.0-alpha.5
+
+- Connect native chats through guided setup. Inspect each thread’s reachability before sending.
+- Track reviews and decisions in Coordinator. Control notification frequency and share selected handoffs.
+- Include Linux Grok Build setup and the optional Linux Antigravity App queue. Use the packaged worker for Grok configuration and fallback replies.
+- Validate provider files and installer versions against the package manifest. See [release notes](docs/releases/v0.1.0-alpha.5.md).
+
+## 0.1.0-alpha.4
+
+See the [previous preview notes](docs/releases/v0.1.0-alpha.4.md).
+
 ## 0.1.0-alpha.3
 
 - Native chats register their own source and join eligible open groups on first access.

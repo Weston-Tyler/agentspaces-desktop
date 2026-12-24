@@ -70,7 +70,8 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Installed Apps points to another installation.' }
   Push-Location $app
   try {
-    & $binary --input-type=module -e "import{wire}from'@agentspaces/client';import{readFileSync}from'node:fs';if(wire.WIRE_VERSION!==3||JSON.parse(readFileSync('package.json')).version!=='0.1.0-alpha.4')throw Error('Installed version mismatch');"
+    $expectedVersion = (Get-Content -Raw (Join-Path $PSScriptRoot '../package.json') | ConvertFrom-Json).version
+    & $binary --input-type=module -e "import{wire}from'@agentspaces/client';import{readFileSync}from'node:fs';if(wire.WIRE_VERSION!==3||JSON.parse(readFileSync('package.json')).version!==process.argv[1])throw Error('Installed version mismatch');" $expectedVersion
     if ($LASTEXITCODE -ne 0) { throw 'Installed runtime import check failed.' }
   } finally { Pop-Location }
   New-Item -ItemType Directory -Force $workspace | Out-Null

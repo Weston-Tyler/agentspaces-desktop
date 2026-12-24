@@ -14,7 +14,8 @@ jobs:
         include:
           - os: windows-latest
             command: package:win
-          - os: ubuntu-latest
+          # Build native modules against the Ubuntu 24.04 LTS runtime.
+          - os: ubuntu-24.04
             command: package:linux
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
@@ -28,6 +29,9 @@ jobs:
       - run: npm run check
       - run: npm test
       - run: npm run ${{ matrix.command }}
+      - name: Verify Linux archive, glibc, installed runtime and duplicate-install refusal
+        if: runner.os == 'Linux'
+        run: bash scripts/verify-linux-installer.sh
       - name: Verify Windows install, busy refusal and uninstall
         if: runner.os == 'Windows'
         shell: pwsh

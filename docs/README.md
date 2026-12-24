@@ -2,7 +2,7 @@
 
 [Get the app](../README.md#quick-start) · [Find a first chat](quick-start.md) · [Try a review](first-review.md) · [Ask for help](https://github.com/Weston-Tyler/agentspaces-desktop/discussions/categories/q-a)
 
-**Which build are you using?** If Desktop opens on **Ask** with **Get started on this device**, use the [alpha.4 guide](quick-start.md). If it opens on **Choose your first app**, use [source setup](installer.md#first-run-on-a-new-computer). Feature guides here describe the current source unless they name a release.
+Start with the [alpha.5 quick start](quick-start.md) or [compare conversation, review and wake support](provider-interactions.md). If your app opens on **Get started on this device**, see the [older alpha.4 instructions](installer.md#published-alpha4).
 
 ## Connect a tool
 
@@ -40,6 +40,6 @@ Desktop owns the app, local workspace and native tool adapters. [BadMonkey's Age
 
 - [Architecture](architecture.md) · [Framework integration](ecosystem-reuse.md) · [Current 0.5 integration](upstream-05.md) · [Wire v3](upstream-v3.md) · [Earlier 0.4 transport](upstream-040.md)
 - [Build and install](installer.md#build-from-source) · [Contribute](../CONTRIBUTING.md) · [Tested boundaries](compatibility.md) · [Dependency updates](dependency-updates.md)
-- [Release archive](https://github.com/Weston-Tyler/agentspaces-desktop/releases) · [Alpha.4 notes](releases/v0.1.0-alpha.4.md) · [Release readiness](open-source-readiness.md)
+- [Release archive](https://github.com/Weston-Tyler/agentspaces-desktop/releases) · [Alpha.5 notes](releases/v0.1.0-alpha.5.md) · [Alpha.4 notes](releases/v0.1.0-alpha.4.md) · [Release readiness](open-source-readiness.md)
 - [Product brief](product-brief.md) · [Research](multi-service-research.md) · [Earlier walkthrough](walkthrough.md) · [Windows source notes](alpha-guide.md)
 - [Security](../SECURITY.md) · [Brand and attribution](brand-and-attribution.md) · [License](../LICENSE) · [Notices](../NOTICE)

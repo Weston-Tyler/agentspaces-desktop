@@ -22,6 +22,8 @@ module.exports = async context => {
   if (!manifest.sourceFiles?.["scripts/machine-run.py"]) throw new Error("Application source manifest must include the machine runner");
   for (const name of ["scripts/business-agent.mjs", "scripts/pair-review-client.mjs", "scripts/antigravity-mcp.mjs", "scripts/install-antigravity-participant.mjs", "scripts/pair-antigravity-participant.mjs", "scripts/install-router.mjs"])
     if (!manifest.sourceFiles?.[name]) throw new Error("Application source manifest must include review client script " + name);
+  for (const name of ["scripts/install-grok.mjs", "scripts/install-antigravity-queue.mjs", "scripts/antigravity-queue.mjs", "docs/native-connection.md", "docs/provider-interactions.md"])
+    if (!manifest.sourceFiles?.[name]) throw new Error("Application source manifest must include provider helper " + name);
   if (!manifest.sourceFiles?.["app/desktop.mjs"] || createHash("sha256").update(JSON.stringify(manifest.sourceFiles)).digest("hex") !== manifest.sourceSHA256) throw new Error("Application source manifest is absent or inconsistent");
   if (createHash("sha256").update(readFileSync(binary)).digest("hex") !== manifest.nodeSHA256) throw new Error("Bundled Node runtime hash differs from the preparation manifest");
   for (const [relative, expected] of Object.entries(manifest.sourceFiles ?? {})) {
@@ -30,6 +32,10 @@ module.exports = async context => {
     if (["package.json", "package-lock.json"].includes(relative)) continue;
     if (createHash("sha256").update(readFileSync(join(app, relative))).digest("hex") !== expected) throw new Error("Packaged source changed after the build manifest was prepared: " + relative);
   }
+  if (manifest.version !== JSON.parse(readFileSync(join(app, "package.json"), "utf8")).version)
+    throw new Error("Packaged version differs from the preparation manifest");
+  if (process.env.GITHUB_ACTIONS === "true" && (manifest.gitDirty || manifest.gitHead !== process.env.GITHUB_SHA))
+    throw new Error("CI package requires a clean checkout of the workflow revision");
   for (const path of [join(app, "app", "desktop.mjs"), join(app, "ui", "index.html"), join(app, "assets", "agentspaces.png"), join(app, "LICENSE"), join(app, "NOTICE"), join(runtime, "NODE-LICENSE.txt")])
     if (!existsSync(path)) throw new Error("Required packaged application file is absent");
   for (const path of [".local", ".state", "sessions", "transcripts", "exports", "logs", ".env", "auth.json", "credentials.json"])
@@ -42,6 +48,12 @@ module.exports = async context => {
   try {
     const env = { ...process.env, HOME: home, USERPROFILE: home };
     for (const name of Object.keys(env)) if (/^(?:AGENTSPACES_|NODE_OPTIONS$|NODE_PATH$)/i.test(name)) delete env[name];
+    const probe = { cwd: app, env, encoding: "utf8", timeout: 15000 };
+    for (const [script, option] of [["install-grok.mjs", "AGENTSPACES_STATE"], ["install-antigravity-queue.mjs", "--new-chats"]]) {
+      const help = execFileSync(binary, [join(app, "scripts", script), "--help"], probe);
+      if (!help.includes(option)) throw new Error("Packaged setup help unavailable for " + script);
+    }
+    execFileSync(binary, ["--input-type=module", "-e", "const m = await import('./scripts/antigravity-queue.mjs'); if (typeof m.queueClient !== 'function') throw Error('Missing queue client')"], probe);
     execFileSync(binary, ["--input-type=module", "-e", `
       const home = process.argv[1];
       import { join } from "node:path";

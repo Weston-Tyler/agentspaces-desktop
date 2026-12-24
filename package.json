@@ -1,8 +1,8 @@
 {
   "name": "agentspaces-desktop",
-  "version": "0.1.0-alpha.4",
+  "version": "0.1.0-alpha.5",
   "private": true,
-  "description": "Desktop coordination for Codex and Claude, built on AgentSpaces by Bad Monkey",
+  "description": "Desktop coordination for Codex, Claude Code, Grok Build and Antigravity, built on AgentSpaces by Bad Monkey",
   "author": "AgentSpaces Desktop contributors",
   "homepage": "https://www.badmonkey.ai/agentspaces/",
   "license": "Apache-2.0",
@@ -68,6 +68,17 @@
       "scripts/install-antigravity-participant.mjs",
       "scripts/pair-antigravity-participant.mjs",
       "scripts/install-router.mjs",
+      "scripts/install-grok.mjs",
+      "scripts/install-antigravity-queue.mjs",
+      "scripts/antigravity-queue.mjs",
+      "docs/native-connection.md",
+      "docs/provider-interactions.md",
+      "scripts/install-connected-tools.mjs",
+      "scripts/recover-history.mjs",
+      "scripts/native-ssh-carrier.mjs",
+      "scripts/update-preflight.mjs",
+      "docs/headless.md",
+      "docs/message-delivery.md",
       "docs/provider-inventory.md",
       "docs/partner-spaces.md",
       "docs/business-agent.md",
@@ -136,8 +147,8 @@
       "desktop": {
         "entry": {
           "Name": "AgentSpaces Desktop",
-          "Comment": "Connected Codex and Claude work",
-          "Keywords": "agents;Codex;Claude;AgentSpaces;"
+          "Comment": "Coordinate Codex, Claude Code, Grok Build and Antigravity",
+          "Keywords": "agents;Codex;Claude;Grok;Antigravity;AgentSpaces;"
         }
       }
     }

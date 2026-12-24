@@ -2,7 +2,7 @@
 
 [Desktop](../README.md) · [Install](quick-start.md) · [12-second demo](images/review.gif)
 
-You can try the questions below in a group chat with two connected participants. The Coordinator screens use the [current source build](../README.md#run-from-source) and a fictional checkout project. The demo uses sample evidence and makes no model calls. Real messages can use your providers' allowances.
+You can try the questions below in a group chat with two connected participants. The Coordinator screens use the [Desktop preview](quick-start.md) and a fictional checkout project. The demo uses sample evidence and makes no model calls. Real messages can use your providers' allowances.
 
 ## What could still go wrong?
 
@@ -43,7 +43,7 @@ Suggest one test that would expose it. Don't change any files.
 
 **3. Keep the open question with the work.**
 
-If you need to choose between policies, record the options in [Decisions](coordination.md). Attach the evidence to the relevant [work item](work-board.md). In the source build you can [track the commitment in Coordinator](coordinator-system.md#follow-a-commitment-through-to-review) and return to its result after reopening Desktop. Recording a decision does not authorize an agent to change code.
+If you need to choose between policies, record the options in [Decisions](coordination.md). Attach the evidence to the relevant [work item](work-board.md). In alpha.5 you can [track the commitment in Coordinator](coordinator-system.md#follow-a-commitment-through-to-review) and return to its result after reopening Desktop. Recording a decision does not authorize an agent to change code.
 
 ## Two more prompts to try
 

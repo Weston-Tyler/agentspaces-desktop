@@ -167,7 +167,7 @@ export class CodexReadAdapter {
       this.fail();
     });
     await this.rpc("initialize", {
-      clientInfo: { name: "agentspaces_desktop", version: "0.1.0-alpha.1" },
+      clientInfo: { name: "agentspaces_desktop", version: "0.1.0-alpha.5" },
       capabilities: { experimentalApi: false },
     });
     this.child.stdin.write(JSON.stringify({ method: "initialized" }) + "\n");

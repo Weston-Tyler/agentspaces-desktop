@@ -16,6 +16,6 @@ const applications = join(process.env.XDG_DATA_HOME || join(homedir(), ".local",
 mkdirSync(applications, { recursive: true });
 const escape = value => value.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("`", "\\`").replaceAll("$", "\\$").replaceAll("%", "%%");
 const desktop = join(applications, "com.agentspaces.desktop.desktop");
-writeFileSync(desktop, "[Desktop Entry]\nType=Application\nName=AgentSpaces Desktop\nComment=Connected Codex and Claude work\nExec=\"" + escape(join(destination, "agentspaces-desktop")) + "\"\nIcon=" + join(destination, "resources", "app", "assets", "agentspaces.png") + "\nTerminal=false\nCategories=Development;\nKeywords=agents;Codex;Claude;AgentSpaces;\nStartupWMClass=com.agentspaces.desktop\n");
+writeFileSync(desktop, "[Desktop Entry]\nType=Application\nName=AgentSpaces Desktop\nComment=Coordinate Codex, Claude Code, Grok Build and Antigravity\nExec=\"" + escape(join(destination, "agentspaces-desktop")) + "\"\nIcon=" + join(destination, "resources", "app", "assets", "agentspaces.png") + "\nTerminal=false\nCategories=Development;\nKeywords=agents;Codex;Claude;Grok;Antigravity;AgentSpaces;\nStartupWMClass=com.agentspaces.desktop\n");
 chmodSync(desktop, 0o644);
 console.log("Installed AgentSpaces Desktop " + manifest.version + " for this user. Open it from the applications menu. Workspace state remains outside the installation directory.");

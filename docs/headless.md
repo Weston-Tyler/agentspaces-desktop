@@ -2,7 +2,7 @@
 
 The loopback service runs independently of the Electron window. It restores connected work, serves the Ask home and discussions, and keeps permitted thread, repository, worktree, Markdown and artifact relationships available while the window is closed. Each native thread is a logical agent reference; discovery starts no model.
 
-For normal installation, use the Windows setup executable or Linux per-user archive installer described in [installation](installer.md). The installed launcher opens the retained owner workspace. Windows registers Start/search, a desktop shortcut and an Installed apps entry; Linux installs an applications-menu launcher. The published alpha.4 packages are unsigned and have no update feed. See [optional updates](automatic-updates.md) for configured builds.
+For normal installation, use the Windows setup executable or Linux per-user archive installer described in [installation](installer.md). The installed launcher opens the retained owner workspace. Windows registers Start/search, a desktop shortcut and an Installed apps entry; Linux installs an applications-menu launcher. The published alpha.5 packages are unsigned and have no update feed. See [optional updates](automatic-updates.md) for configured builds.
 
 For source development on Windows, install the locked dependencies with npm ci, then run scripts/Install-Windows-Shortcuts.ps1. The Startup shortcut invokes scripts/Start-Background.ps1, which starts the source service in a hidden process and preserves an already-running owned runtime. Run node app/cli.mjs status to verify it; scripts/Stop-Background.ps1 stops the owned service. These source-script shortcuts are distinct from the packaged installer; the startup script is not Authenticode-signed.
 

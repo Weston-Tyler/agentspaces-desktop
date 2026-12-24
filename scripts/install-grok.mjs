@@ -97,7 +97,11 @@ async function install() {
 }
 
 try {
-  await install();
+  if (process.argv.length === 3 && process.argv[2] === '--help') {
+    console.log('Linux Grok Build setup for this account. Set AGENTSPACES_STATE to the absolute companion state directory, then run node scripts/install-grok.mjs. Requires a supported Grok Build installation.');
+  } else {
+    await install();
+  }
 } catch (error) {
   const message = error.constructor === Error && !error.code ? error.message : 'Local Grok connector setup failed.';
   console.error(message);
