@@ -2,7 +2,7 @@
 
 ## Start in Desktop
 
-In the current source build, open **Settings → Set up apps** on the computer running the local companion. If **Antigravity** is listed, choose **Set up**, check the sharing notice and select **Allow and connect**. Ask a chat “Help me set up AgentSpaces.” Return to Desktop to check registration. Keep signing in through Google.
+In alpha.5 or the current source build, open **Settings → Set up apps** on the computer running the local companion. If **Antigravity** is listed, choose **Set up**, check the sharing notice and select **Allow and connect**. Ask a chat “Help me set up AgentSpaces.” Return to Desktop to check registration. Keep signing in through Google.
 
 Guided setup recognizes supported standard CLI locations on Windows and Linux, the Windows Antigravity App with its language server and the versioned Linux Antigravity Hub. It installs the participant connector and [hooks](https://antigravity.google/docs/hooks/) for identity and inbox checks. A previous device, a conflicting configuration or a linked installation requires review. The manual procedure below also covers custom provider locations.
 

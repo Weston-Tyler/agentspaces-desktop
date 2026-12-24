@@ -28,6 +28,7 @@ import { fileURLToPath } from "node:url";
 import { homedir } from 'node:os';
 import { realpath } from 'node:fs/promises';
 import { authorizeGrokRecovery } from './grok-source.mjs';
+import { nativeWorkerNode } from './native-worker-node.mjs';
 import { join, resolve } from "node:path";
 import { Store } from "./store.mjs";
 import { Engine } from "./engine.mjs";
@@ -696,7 +697,7 @@ export async function startServer({
             throw new Error('Grok Build private local configuration required');
           const options = sourceBindings.grokRuntimeOptions({
             nativeExecutable: await realpath(data.nativeExecutable),
-            nodeExecutable: await realpath(process.execPath),
+            nodeExecutable: await realpath(nativeWorkerNode()),
             nativeVersion: data.nativeVersion,
             entry: fileURLToPath(new URL('./native-bootstrap-mcp.mjs', import.meta.url)),
             configPath: data.configPath,

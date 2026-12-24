@@ -54,7 +54,7 @@ if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(address ?? "") || !token)
   );
 const server = new McpServer({
   name: "agentspaces-desktop",
-  version: "0.1.0-alpha.1",
+  version: "0.1.0-alpha.5",
 });
 async function call(path, data) {
   const response = await fetch(address + path, {

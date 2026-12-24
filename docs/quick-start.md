@@ -1,42 +1,42 @@
 # From download to your first chat
 
-[AgentSpaces Desktop](../README.md) · [Release notes](https://github.com/Weston-Tyler/agentspaces-desktop/releases/tag/v0.1.0-alpha.4) · [Source build setup](installer.md#first-run-on-a-new-computer)
+[AgentSpaces Desktop](../README.md) · [Release notes](https://github.com/Weston-Tyler/agentspaces-desktop/releases/tag/v0.1.0-alpha.5) · [First run](installer.md#first-run-on-a-new-computer)
 
-Start with one computer and a Codex or Claude Code conversation you recognize. You can find that chat without asking a model a question. No SSH setup or Business account is needed.
+Start with one computer and a Codex, Claude Code or Antigravity conversation you recognize. You can find that chat without asking a model a question. No SSH setup or Business account is needed.
 
 ## 1. Install the preview
 
 Choose your platform. Both packages are **unsigned** and include the app runtime. There is no macOS download for this release. If you're upgrading, back up your workspace, let embedded jobs finish and quit the app and companion first. [Upgrade guide](installer.md)
 
-The [published checksums](https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.4/SHA256SUMS) let you confirm that the file matches this release. They do not verify the publisher. If a hash differs or your device requires a signed app, stop here.
+The [published checksums](https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.5/SHA256SUMS) let you confirm that the file matches this release. They do not verify the publisher. If a hash differs or your device requires a signed app, stop here.
 
 ### Windows x64
 
-[Download the Windows installer](https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.4/AgentSpaces-Desktop-Setup-0.1.0-alpha.4-x64.exe)
+[Download the Windows installer](https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.5/AgentSpaces-Desktop-Setup-0.1.0-alpha.5-x64.exe)
 
 Open PowerShell in the download folder. Compare the hash with the `.exe` row in the checksums file. Uppercase and lowercase letters are equivalent.
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\AgentSpaces-Desktop-Setup-0.1.0-alpha.4-x64.exe
+Get-FileHash -Algorithm SHA256 .\AgentSpaces-Desktop-Setup-0.1.0-alpha.5-x64.exe
 ```
 
 Run the installer under your normal account. Search for **AgentSpaces Desktop** in Start.
 
 ### Linux x64
 
-[Download the Linux archive](https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.4/AgentSpaces-Desktop-0.1.0-alpha.4-linux-x64.tar.gz)
+[Download the Linux archive](https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.5/AgentSpaces-Desktop-0.1.0-alpha.5-linux-x64.tar.gz)
 
 Open a terminal in the download folder. Compare the output with the `.tar.gz` row in the checksums file.
 
 ```sh
-sha256sum AgentSpaces-Desktop-0.1.0-alpha.4-linux-x64.tar.gz
+sha256sum AgentSpaces-Desktop-0.1.0-alpha.5-linux-x64.tar.gz
 ```
 
 After the hash matches, extract and install for the current user.
 
 ```sh
-tar -xzf AgentSpaces-Desktop-0.1.0-alpha.4-linux-x64.tar.gz
-cd AgentSpaces-Desktop-0.1.0-alpha.4-linux-x64
+tar -xzf AgentSpaces-Desktop-0.1.0-alpha.5-linux-x64.tar.gz
+cd AgentSpaces-Desktop-0.1.0-alpha.5-linux-x64
 ./resources/runtime/node ./resources/app/scripts/install-linux.mjs
 ```
 
@@ -44,21 +44,19 @@ Open **AgentSpaces Desktop** from the applications menu.
 
 ## 2. Connect one tool
 
-Open **Ask** and look for **Get started on this device**. If you see **Choose your first app**, follow the [newer setup](installer.md#first-run-on-a-new-computer) instead.
+1. Sign in through the AI app you already use. In Desktop, look for **Choose your first app** or open **Settings → Set up apps**.
+2. Select **Set up** beside Codex, Claude Code or Antigravity. Review the sharing choice, then select **Allow and connect**. This leaves file indexing off on a fresh workspace. Existing sharing blocks stay in place.
+3. Ask one chat in that app “Help me set up AgentSpaces.” Return to Desktop and choose **Check for chats**. In **Connections → Threads**, choose **Check route without sending** to see how it can receive questions.
 
-![First launch of alpha.4 with buttons for native sign-in and connecting local work](images/alpha-start.png)
-
-1. If needed, use **Install Codex** or **Install Claude Code**. Choose **Open native sign-in** and sign in through the tool you use.
-2. Review the sharing description. **Connect work on this device** allows Desktop to retrieve permitted local work and index files. Existing exclusions still apply.
-3. Select **Connected work** in the sidebar. Watch the **Sessions** count and search the map for a familiar project or thread title.
+Using another tool? [Grok Build on Linux](native-connection.md#grok-build-on-linux) uses a separate installer. See [all connection types](provider-interactions.md) or the [previous alpha.4 walkthrough](installer.md#published-alpha4).
 
 ## 3. Try a question
 
-With Codex signed in, open **Ask** and try a question about something you know is in the map.
+After connecting two participants, open **Group chats**, add both and use the alias shown for the reviewer. Use a fictional example first.
 
-> What did we decide about retries? Show me which thread or file the answer comes from.
+> @claude1 What would happen if we tried to charge the same order twice? What evidence would you want before shipping?
 
-Open **Sources** to check the answer. Questions and replies can use your provider allowance. Alpha.4 uses Codex for Ask. If you're using Claude Code, start with **Group chats** and [try a review](first-review.md) once another participant is available.
+Check the recipient status and look for the actual reply. Questions and replies can use your provider allowance. [Try the full review](first-review.md).
 
 ## My list is empty
 

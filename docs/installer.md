@@ -4,7 +4,7 @@ AgentSpaces Desktop is built on [AgentSpaces by Bad Monkey](https://www.badmonke
 
 Windows releases provide `AgentSpaces-Desktop-Setup-<version>-x64.exe`. Run it under your normal account. The per-user NSIS installer adds AgentSpaces Desktop to Start/search, creates a desktop shortcut, and registers an uninstaller in Settings → Apps → Installed apps (Apps & Features). It does not require administrator access. Uninstalling preserves application data. Setup and uninstall refuse to proceed while a process is running from the installation directory. They never stop or force-kill AgentSpaces or native work. Finish active work, quit the tray application, and stop the companion before upgrading; silent setup returns a nonzero exit code while busy.
 
-The original alpha.4 installers are unsigned and have no automatic update channel. A signed build can include a pinned [automatic update service](automatic-updates.md). Existing preview installations need a separately verified installer first. Download version-specific artifacts from [v0.1.0-alpha.4](https://github.com/Weston-Tyler/agentspaces-desktop/releases/tag/v0.1.0-alpha.4) or [all GitHub releases](https://github.com/Weston-Tyler/agentspaces-desktop/releases); verify the supplied SHA-256 checksum before installation. Publication and package construction do not establish platform/native acceptance or a production release.
+The alpha.5 installers are unsigned and have no automatic update channel. A signed build can include a pinned [automatic update service](automatic-updates.md). Existing preview installations need a separately verified installer first. Download version-specific artifacts from [v0.1.0-alpha.5](https://github.com/Weston-Tyler/agentspaces-desktop/releases/tag/v0.1.0-alpha.5) or [all GitHub releases](https://github.com/Weston-Tyler/agentspaces-desktop/releases); verify the supplied SHA-256 checksum before installation. Publication and package construction do not establish platform/native acceptance or a production release.
 
 The companion is licensed under [Apache 2.0](../LICENSE) and built on [AgentSpaces](https://www.badmonkey.ai/agentspaces/) by [BadMonkey](https://www.badmonkey.ai/). Preserve the application's and bundled components' notices. See [brand and attribution](brand-and-attribution.md) for upstream links and repository ownership.
 
@@ -18,13 +18,13 @@ This copies the application to `~/.local/opt/agentspaces-desktop/<version>` and 
 
 On macOS, use a signed, notarized disk image for your processor. Verify the publisher in the system prompt, then copy AgentSpaces Desktop into Applications. Keep Gatekeeper enabled. Availability depends on the published release.
 
-All packages bundle a Node.js 24 worker runtime and its license. The read-only Claude SDK JavaScript is included with its notices; its optional native inference executables are excluded. Existing Codex and Claude binaries, account sign-in, permission prompts, and provider data remain native installations under the user's account. The installer does not bundle credentials or private application state. Native provider tools and sign-in must be available. Local use and private device pairing require no SSH configuration. The optional SSH connection uses your existing SSH setup.
+All packages bundle a Node.js 24 worker runtime and its license. The read-only Claude SDK JavaScript is included with its notices; its optional native inference executables are excluded. Existing native provider binaries, account sign-in, permission prompts, and provider data remain native installations under the user's account. The installer does not bundle credentials or private application state. Native provider tools and sign-in must be available. Local use and private device pairing require no SSH configuration. The optional SSH connection uses your existing SSH setup.
 
 ## Connect another computer
 
 Use this if you keep a workspace on one computer and want to open it on another. The **host** holds your workspace and runs the companion. The **viewer** opens that workspace in a separate window. Keep the host awake. Its Desktop window can stay closed after setup.
 
-These instructions apply to the **current source build**. The original alpha.4 downloads predate this flow. Use compatible builds on both computers. If you use just one computer, you can skip this section.
+These instructions apply to the **alpha.5 preview and current source build**. The original alpha.4 downloads predate this flow. Use compatible builds on both computers. If you use just one computer, you can skip this section.
 
 **Pair only computers you control.** Both pairing and SSH give the viewer access to the host’s collaboration tools. Someone using the viewer can read workspace content, send messages, invite agents, change work items and answer ordinary decisions. Requests can wake agents and use your provider allowance. Verified approvals, terminals, sign-ins, permissions, machine reservations, device management and updates stay on the host. Pairing keeps the existing primary, provider accounts, source grants and histories in place.
 
@@ -112,7 +112,7 @@ A new setup uses the generic `remote` alias. Existing setups retain their curren
 
 ## First run on a new computer
 
-### Current source build
+### Alpha.5 and current source build
 
 On a fresh local workspace, open Desktop from the installed shortcut. Sign in to your AI app as usual. Desktop never needs your provider password.
 

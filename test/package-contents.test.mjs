@@ -22,7 +22,12 @@ function fixture(t, { runnerInManifest = true, omitted } = {}) {
   const sources = { 'app/desktop.mjs': 'synthetic desktop', 'ui/index.html': 'synthetic UI', 'ui/setup-guide.txt': 'synthetic help', 'assets/agentspaces.png': 'synthetic image', LICENSE: 'synthetic license', NOTICE: 'synthetic notice', 'scripts/machine-run.py': 'synthetic machine runner',
     'scripts/business-agent.mjs': 'synthetic partner connector', 'scripts/pair-review-client.mjs': 'synthetic owner pairing', 'scripts/antigravity-mcp.mjs': 'synthetic adapter',
     'scripts/install-router.mjs': 'synthetic router setup', 'scripts/install-antigravity-participant.mjs': 'synthetic participant setup',
-    'scripts/pair-antigravity-participant.mjs': 'synthetic participant pairing' };
+    'scripts/pair-antigravity-participant.mjs': 'synthetic participant pairing',
+    'scripts/install-grok.mjs':'synthetic Grok setup',
+    'scripts/install-antigravity-queue.mjs':'synthetic queue setup',
+    'scripts/antigravity-queue.mjs':'synthetic notification helper',
+    'docs/native-connection.md':'synthetic connection help',
+    'docs/provider-interactions.md':'synthetic feature help' };
   const sourceFiles = {};
   for (const [path, content] of Object.entries(sources)) {
     const file = join(app, path); mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, content);
@@ -121,4 +126,33 @@ test('the offline setup guide must be in the source inventory and match the pack
   const changed = fixture(t);
   writeFileSync(join(changed.app, name), 'changed setup instructions');
   await assert.rejects(verifyPackage(changed.context), /Packaged source changed.*setup-guide/);
+});
+
+test('installers include Grok and Antigravity helpers and reject missing or changed copies', async t => {
+  const pkg = require('../package.json');
+  for (const name of ['scripts/install-grok.mjs', 'scripts/install-antigravity-queue.mjs',
+    'scripts/antigravity-queue.mjs', 'docs/native-connection.md', 'docs/provider-interactions.md']) {
+    assert.ok(pkg.build.files.includes(name), name);
+    const missing = fixture(t, { omitted:name });
+    await assert.rejects(verifyPackage(missing.context), /manifest.*provider/i);
+    const altered = fixture(t);
+    writeFileSync(join(altered.app,name), 'modified provider helper');
+    await assert.rejects(verifyPackage(altered.context), /Packaged source changed/);
+  }
+});
+
+test('Grok help can be read before pairing without accessing a device or provider', () => {
+  const result = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/install-grok.mjs', import.meta.url)), '--help'],
+    { env: { ...process.env, AGENTSPACES_STATE:'', GROK_HOME:'' }, encoding:'utf8', timeout:10000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /AGENTSPACES_STATE/);
+  assert.match(result.stdout, /Linux/);
+});
+
+test('native connector presentations match the application version', () => {
+  const {version} = require('../package.json');
+  for (const name of ['native-bootstrap-mcp', 'native-managed-entry', 'native', 'mcp', 'claude-channel']) {
+    const text=readFileSync(new URL('../app/' + name + '.mjs', import.meta.url),'utf8');
+    assert.ok(text.includes(version), name);
+  }
 });

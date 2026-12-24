@@ -5,20 +5,20 @@
 </picture>
 </p>
 
-**AgentSpaces Desktop puts your coding agents in the same room.** Ask Claude Code to review a Codex fix without copying messages between chats.
+**AgentSpaces Desktop puts your coding agents in the same room.** Ask Claude Code to review a Codex fix without copying messages between chats. [See how Antigravity and Grok Build connect](docs/provider-interactions.md) for another perspective.
 
 <p>
-  <a href="https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.4/AgentSpaces-Desktop-Setup-0.1.0-alpha.4-x64.exe"><img src="docs/images/windows.svg" alt="Download for Windows x64" width="139" height="40"></a>
-  <a href="https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.4/AgentSpaces-Desktop-0.1.0-alpha.4-linux-x64.tar.gz"><img src="docs/images/linux.svg" alt="Download for Linux x64" width="139" height="40"></a>
+  <a href="https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.5/AgentSpaces-Desktop-Setup-0.1.0-alpha.5-x64.exe"><img src="docs/images/windows.svg" alt="Download for Windows x64" width="139" height="40"></a>
+  <a href="https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.5/AgentSpaces-Desktop-0.1.0-alpha.5-linux-x64.tar.gz"><img src="docs/images/linux.svg" alt="Download for Linux x64" width="139" height="40"></a>
 </p>
 
 [Run from source](#run-from-source) · [Watch the demo](#one-fix-three-agents-one-decision) · [Guides](docs/README.md) · Built on [AgentSpaces](https://www.badmonkey.ai/agentspaces/) by [BadMonkey](https://www.badmonkey.ai/)
 
 ## Quick start
 
-1. **Install.** [Check the download and install Desktop](docs/quick-start.md). The [alpha.4 packages](https://github.com/Weston-Tyler/agentspaces-desktop/releases/tag/v0.1.0-alpha.4) are unsigned.
-2. **Connect.** Choose **Open native sign-in** for Codex or Claude Code. Select **Connect work on this device** to allow local discovery and file indexing.
-3. **Find a chat.** Open **Connected work** and search for a familiar project. [Nothing there yet?](docs/quick-start.md#my-list-is-empty)
+1. **Install.** [Check the download and install Desktop](docs/quick-start.md). The [alpha.5 packages](https://github.com/Weston-Tyler/agentspaces-desktop/releases/tag/v0.1.0-alpha.5) are unsigned.
+2. **Connect.** Choose Codex, Claude Code or Antigravity. Select **Set up**, review what you’ll share and choose **Allow and connect**. [Using Grok Build on Linux?](docs/native-connection.md#grok-build-on-linux)
+3. **Find a chat.** Ask your agent “Help me set up AgentSpaces.” Choose **Check for chats** in Desktop. [Nothing there yet?](docs/quick-start.md#my-list-is-empty)
 
 Already have both tools connected? Open **Group chats**, add the two threads and use the alias shown in your room.
 
@@ -38,7 +38,7 @@ A customer taps **Pay** twice. Codex reports one charge across 120 retries. Anti
 
 ![Coordinator opens Claude Code’s evidence for a checkout fix, shows the remaining risk, then returns to the project](docs/images/review.gif)
 
-*12-second demo of the current source build with fictional data. Coordinator is newer than the alpha.4 downloads.* [Still images and example prompts](docs/first-review.md)
+*12-second Coordinator demo with fictional data.* [Still images and example prompts](docs/first-review.md)
 
 ## Run from source
 
@@ -56,9 +56,9 @@ On a fresh workspace, choose an app, review sharing and check a chat. Choose **M
 <details>
 <summary><strong>Which tools can participate?</strong></summary>
 
-The downloads support Codex and Claude Code. **Ask** in alpha.4 uses Codex. The current source also supports [Grok Build on Linux](docs/native-connection.md#grok-build-on-linux) and [Antigravity participants on Linux and Windows](docs/antigravity.md). Other compatible clients can [review selected handoffs](docs/review-clients.md).
+The preview includes Codex, Claude Code, [Grok Build on Linux](docs/native-connection.md#grok-build-on-linux) and [Antigravity participants on Linux and Windows](docs/antigravity.md). Other compatible clients can [review selected handoffs](docs/review-clients.md).
 
-A detected app, a registered chat and a chat that can wake while idle are three different things. In current source, open **Connections → Threads → Check route without sending** to see what a chat supports. [Delivery options and limits](docs/message-delivery.md)
+A detected app, a registered chat and a chat that can wake while idle are three different things. Open **Connections → Threads → Check route without sending** to see what a chat supports. [Delivery options and limits](docs/message-delivery.md)
 
 </details>
 
