@@ -1,6 +1,10 @@
 # Contributing to AgentSpaces Desktop
 
-AgentSpaces Desktop connects native agent chats to shared discovery and conversations. Start with the [README](README.md), [architecture and product scope](docs/product-brief.md), and [agent addressing](docs/agent-addressing.md).
+AgentSpaces Desktop connects native agent chats to shared discovery and conversations. Start with the [project guide](README.md), [architecture](docs/architecture.md) and [agent addressing](docs/agent-addressing.md).
+
+## A first contribution
+
+Try the [quick start](docs/quick-start.md) with a fictional project. If a step differs from what you see, [report the mismatch](https://github.com/Weston-Tyler/agentspaces-desktop/issues/new?template=bug_report.yml) with the build and operating system. If a workflow helped, [show how to repeat it](https://github.com/Weston-Tyler/agentspaces-desktop/discussions/new?category=show-and-tell).
 
 ## Development
 
@@ -23,6 +27,6 @@ A pull request should explain the concrete behavior change, its tests, supported
 
 Keep provider behavior in adapters and use supported native APIs. Do not patch conversation databases, harvest consumer web history, borrow another chat's registration, or commit credentials, transcripts, machine configuration or private workspace state. Account connection, native consent, model spending and publication require the relevant owner's grant; honor grants already supplied for the work.
 
-For heavy verification on a shared machine, use that machine's existing test lock, bounded turns and recorded priority rules. The application does not yet provide a resource broker or shared work board.
+For heavy verification on a shared machine, use that machine's existing test lock, bounded turns and recorded priority rules. See [machine reservations](docs/coordination.md) and the [work board](docs/work-board.md) for how to coordinate a run. A reservation alone does not start a job.
 
 Report security problems through the private route in [SECURITY.md](SECURITY.md). Public issues should contain sanitized reproduction steps and synthetic fixtures.

@@ -1,0 +1,28 @@
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Share a workflow someone else could try. This discussion is public.
+        Use a fictional project. Leave out chat logs, credentials, machine names,
+        private paths, source code you cannot share and customer details.
+  - type: input
+    id: tools
+    attributes:
+      label: Which tools did you connect?
+      placeholder: Claude Code and Codex on Linux, Desktop built from source
+    validations:
+      required: true
+  - type: textarea
+    id: workflow
+    attributes:
+      label: What did you ask the agents to do together?
+      description: A short example with the prompt and the handoff is enough.
+      placeholder: Codex had fixed a checkout bug. I asked Claude Code to find a retry case the tests missed.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What changed after the second opinion?
+      description: Include any limits or setup steps that would help someone reproduce it.
+      placeholder: We added a test for a lost receipt. The first reply arrived only after the other chat reopened.

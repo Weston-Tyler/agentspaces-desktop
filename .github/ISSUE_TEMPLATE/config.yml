@@ -1,5 +1,11 @@
 blank_issues_enabled: true
 contact_links:
+  - name: Setup and common questions
+    url: https://github.com/Weston-Tyler/agentspaces-desktop/discussions/categories/q-a
+    about: Ask about installation, connecting your first app or a missing reply. Use fictional details.
+  - name: Show your workflow
+    url: https://github.com/Weston-Tyler/agentspaces-desktop/discussions/new?category=show-and-tell
+    about: Share an example of two agents working together without posting private conversations.
   - name: Private security report
     url: https://github.com/Weston-Tyler/agentspaces-desktop/security/advisories/new
-    about: Report vulnerabilities privately; do not post secrets in public issues.
+    about: Report vulnerabilities privately. Never include credentials or private chats.
