@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="139" height="40" viewBox="0 0 139 40" role="img" aria-labelledby="name">
+  <title id="name">Download for Linux x64</title>
+  <rect x=".5" y=".5" width="138" height="39" rx="11" fill="#16171c" stroke="#50535d"/>
+  <g transform="translate(24 11)" stroke="#fff" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M9 1v11m-4.5-4.5L9 12l4.5-4.5M2 12v2.5A1.5 1.5 0 0 0 3.5 16h11a1.5 1.5 0 0 0 1.5-1.5V12"/>
+  </g>
+  <text x="49" y="25" textLength="65" lengthAdjust="spacingAndGlyphs" font-family="Arial,Helvetica,sans-serif" font-size="14" font-weight="600" letter-spacing="-.35" fill="#fff">Linux x64</text>
+</svg>

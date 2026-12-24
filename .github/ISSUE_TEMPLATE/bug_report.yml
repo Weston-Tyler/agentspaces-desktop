@@ -9,14 +9,14 @@ body:
     id: version
     attributes:
       label: App version and platform
-      placeholder: 0.1.0-alpha.2, Windows 11 x64
+      placeholder: 0.1.0-alpha.4, Windows 11 x64, installer or source revision
     validations:
       required: true
   - type: input
     id: native
     attributes:
       label: Native tool version and connection state
-      placeholder: Codex version, host, configured vs loaded vs channel-connected
+      placeholder: Claude Code version, registered, inbox works, no idle wake
   - type: textarea
     id: reproduce
     attributes:
