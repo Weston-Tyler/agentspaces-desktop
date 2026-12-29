@@ -17,3 +17,9 @@ conversation contracts. Upstream software retains its own copyright,
 license and NOTICE files. Required dependency notices accompany the
 installed application. This project's Apache 2.0 license does not replace
 third-party licenses or grant trademark rights.
+
+The private computer pairing helper uses quic-go (MIT).
+Copyright (c) 2016 the quic-go authors & Google, Inc.
+https://github.com/quic-go/quic-go
+The bundled runtime includes DEVICE-QUIC-LICENSES.txt with the Go runtime
+and linked module licenses and notices.

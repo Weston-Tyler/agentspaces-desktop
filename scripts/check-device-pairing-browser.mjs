@@ -31,7 +31,7 @@ try{
           case 'status':return structuredClone(host);
           case 'enable':
             if(address!==host.interfaces[0].address)throw Error('wrong interface');
-            Object.assign(host,{enabled:true,online:true,address});break;
+            Object.assign(host,{enabled:true,online:true,address,quicAvailable:true});break;
           case 'invite':host.inviteExpiresAt=Date.now()+300000;return {expiresAt:host.inviteExpiresAt};
           case 'cancel':host.pending=null;host.inviteExpiresAt=0;break;
           case 'approve':
@@ -88,6 +88,7 @@ try{
   await capture('network');
   assert.equal(await page.evaluate(()=>window.test.host.enabled),false);
   await click('Turn on sharing');
+  await page.getByText('This computer supports QUIC. Desktop uses TLS when QUIC can’t connect.').waitFor();
   await click('Create invitation');
   await click('Copy invitation');
   await capture('invitation');
@@ -102,7 +103,32 @@ try{
   assert.match(await page.locator('body').innerText(),/007123/);
   assert.equal(await page.evaluate(()=>window.test.host.devices.length),0);
   await click('Codes match, approve');
+  // Available transport and actual traffic are separate. Approval alone does
+  // not show a transfer, including for hosts running the previous version.
+  assert.equal(await page.locator('#trusted .transfer').count(),0);
+  await page.evaluate(()=>Object.assign(window.test.host.devices[0],{connected:true,transport:'quic'}));
+  await click('Refresh approved computers');
+  await page.locator('#trusted').getByText('Last transfer via QUIC').waitFor();
   await capture('trusted');
+  await page.evaluate(()=>{
+    const {host}=window.test;
+    host.quicAvailable=false;
+    Object.assign(host.devices[0],{connected:false,transport:'tls'});
+  });
+  await click('Refresh approved computers');
+  await page.getByText('QUIC is unavailable here. Computers can still connect securely over TLS.').waitFor();
+  await page.locator('#trusted').getByText('Last transfer via TLS').waitFor();
+  assert.equal(await page.locator('#trusted').getByText('Connected',{exact:true}).count(),0);
+  await page.setViewportSize({width:325,height:540});
+  await capture('fallback');
+  await page.setViewportSize({width:580,height:640});
+  await page.evaluate(()=>{
+    delete window.test.host.quicAvailable;
+    delete window.test.host.devices[0].transport;
+  });
+  await click('Refresh approved computers');
+  await page.locator('#listening .route').waitFor({state:'detached'});
+  assert.equal(await page.locator('#trusted .transfer').count(),0);
   await click('Revoke');
   assert.equal(await page.evaluate(()=>window.test.host.devices.length),1);
   await click('Revoke access');
@@ -157,12 +183,17 @@ try{
   assert.equal(await page.evaluate(()=>window.test.calls.some(c=>c[0]==='open')),false);
   await click('Open workspace');
   await page.getByText('The other computer is offline.').waitFor();
-  await page.evaluate(()=>window.online=true);
+  await page.evaluate(()=>{window.online=true;window.test.client.devices[0].transport='tls';});
   await click('Try again');
+  await page.getByText('Last transfer via TLS (secure fallback).').waitFor();
   await click('Choose a computer');
+  await page.locator('#workspaces').getByText('Last transfer via TLS').waitFor();
   await capture('saved');
+  await page.evaluate(()=>window.test.client.devices[0].transport='quic');
   await click('Open');
+  await page.getByText('Last transfer via QUIC.').waitFor();
   await click('Choose a computer');
+  await page.locator('#workspaces').getByText('Last transfer via QUIC').waitFor();
   await click('Forget');
   await click('Forget workspace');
   assert.deepEqual(await page.evaluate(()=>window.test.client.devices),[]);

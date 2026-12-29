@@ -12,6 +12,7 @@ execFileSync(process.execPath, ["--input-type=module", "-e", "await import('@age
 const destination = join(root, "build", "runtime");
 mkdirSync(destination, { recursive: true });
 packageContents.assertRuntimeContents(destination, process.platform, { complete: false });
+execFileSync(process.execPath, [join(root, "scripts", "build-device-quic.mjs")], { cwd: root, stdio: "inherit" });
 const binaryName = process.platform === "win32" ? "node.exe" : "node";
 copyFileSync(process.execPath, join(destination, binaryName));
 if (process.platform !== "win32") chmodSync(join(destination, binaryName), 0o755);
@@ -48,6 +49,7 @@ for (const relative of ["app", "ui", "assets", "package.json", "package-lock.jso
   "docs/provider-inventory.md", "docs/review-clients.md", "docs/antigravity.md", "docs/partner-spaces.md", "docs/business-agent.md", "docs/delivery-policy.md"]) observe(relative);
 const manifest = { schema: 1, version: JSON.parse(readFileSync(join(root, "package.json"))).version,
   platform: process.platform, architecture: process.arch, nodeVersion: process.versions.node, nodeModuleABI: process.versions.modules,
+  deviceQuic: packageContents.quicManifest(destination, process.platform),
   nodeSHA256: createHash("sha256").update(readFileSync(process.execPath)).digest("hex"), nodeLicenseSource: licenseSource,
   gitHead, gitDirty, sourceSHA256: createHash("sha256").update(JSON.stringify(sourceFiles)).digest("hex"), sourceFiles,
   providerBinariesIncluded: false, credentialsIncluded: false };

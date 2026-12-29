@@ -18,6 +18,10 @@ function fixture(t, { runnerInManifest = true, omitted } = {}) {
   const platform = process.platform === 'win32' ? 'win32' : 'linux';
   const binaryName = platform === 'win32' ? 'node.exe' : 'node';
   writeFileSync(join(runtime, binaryName), 'synthetic runtime');
+  const quicName = platform === 'win32' ? 'device-quic.exe' : 'device-quic';
+  writeFileSync(join(runtime, quicName), 'synthetic QUIC binary');
+  writeFileSync(join(runtime, 'DEVICE-QUIC-LICENSES.txt'), 'synthetic QUIC licenses');
+  const deviceQuic = { protocol: 'agentspaces-device-quic/1', binarySHA256: hash('synthetic QUIC binary'), licensesSHA256: hash('synthetic QUIC licenses') };
   writeFileSync(join(runtime, 'NODE-LICENSE.txt'), 'Synthetic license');
   const sources = { 'app/desktop.mjs': 'synthetic desktop', 'ui/index.html': 'synthetic UI', 'ui/setup-guide.txt': 'synthetic help', 'assets/agentspaces.png': 'synthetic image', LICENSE: 'synthetic license', NOTICE: 'synthetic notice', 'scripts/machine-run.py': 'synthetic machine runner',
     'scripts/business-agent.mjs': 'synthetic partner connector', 'scripts/pair-review-client.mjs': 'synthetic owner pairing', 'scripts/antigravity-mcp.mjs': 'synthetic adapter',
@@ -33,8 +37,8 @@ function fixture(t, { runnerInManifest = true, omitted } = {}) {
     const file = join(app, path); mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, content);
     if (path !== omitted && (path !== 'scripts/machine-run.py' || runnerInManifest)) sourceFiles[path] = hash(content);
   }
-  writeFileSync(join(runtime, 'build-manifest.json'), JSON.stringify({ platform, architecture: process.arch, sourceFiles, sourceSHA256: hash(JSON.stringify(sourceFiles)), nodeSHA256: hash('synthetic runtime') }));
-  return { root, runtime, app, binaryName, context: { appOutDir: root, electronPlatformName: platform } };
+  writeFileSync(join(runtime, 'build-manifest.json'), JSON.stringify({ platform, architecture: process.arch, deviceQuic, sourceFiles, sourceSHA256: hash(JSON.stringify(sourceFiles)), nodeSHA256: hash('synthetic runtime') }));
+  return { root, runtime, app, binaryName, quicName, context: { appOutDir: root, electronPlatformName: platform } };
 }
 
 test('packaged runtime rejects extra files and directories before running its binary', async t => {
@@ -74,14 +78,32 @@ test('runtime allowlist supports each target and rejects incomplete or mixed-pla
   const { assertRuntimeContents } = require('../scripts/package-contents.cjs');
   const root = mkdtempSync(join(tmpdir(), 'as-runtime-allowlist-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const platform of ['win32', 'linux']) {
+  for (const platform of ['win32', 'linux', 'darwin']) {
     const path = join(root, platform); mkdirSync(path);
     assert.doesNotThrow(() => assertRuntimeContents(path, platform, { complete: false }));
     assert.throws(() => assertRuntimeContents(path, platform), /missing required files/);
-    for (const name of [platform === 'win32' ? 'node.exe' : 'node', 'NODE-LICENSE.txt', 'build-manifest.json']) writeFileSync(join(path, name), 'synthetic');
+    for (const name of [platform === 'win32' ? 'node.exe' : 'node', 'NODE-LICENSE.txt', 'build-manifest.json',
+      platform === 'win32' ? 'device-quic.exe' : 'device-quic', 'DEVICE-QUIC-LICENSES.txt']) writeFileSync(join(path, name), 'synthetic');
     assert.doesNotThrow(() => assertRuntimeContents(path, platform));
     assert.throws(() => assertRuntimeContents(path, platform === 'win32' ? 'linux' : 'win32'), /unexpected entry/);
   }
+});
+
+test('packaging requires the matching QUIC helper, its version and all notices before launching it', async t => {
+  for (const component of ['helper', 'license']) {
+    const absent = fixture(t), name = component === 'helper' ? absent.quicName : 'DEVICE-QUIC-LICENSES.txt';
+    rmSync(join(absent.runtime, name));
+    await assert.rejects(verifyPackage(absent.context), /runtime.*missing required files/i);
+    const corrupt = fixture(t);
+    writeFileSync(join(corrupt.runtime, name), 'stale artifact from a previous update');
+    await assert.rejects(verifyPackage(corrupt.context), /QUIC.*manifest/i);
+  }
+  const stale = fixture(t);
+  const path = join(stale.runtime, 'build-manifest.json');
+  const manifest = JSON.parse(readFileSync(path, 'utf8'));
+  manifest.deviceQuic.protocol = 'agentspaces-device-quic/0';
+  writeFileSync(path, JSON.stringify(manifest));
+  await assert.rejects(verifyPackage(stale.context), /QUIC.*manifest/i);
 });
 
 test('preparation refuses leftover state before copying or following any runtime files', { skip: !['win32', 'linux'].includes(process.platform) || process.arch !== 'x64' || process.versions.node.split('.')[0] !== '24' }, t => {

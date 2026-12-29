@@ -2,7 +2,7 @@ import { cbor } from '@agentspaces/client';
 import { assertReplicaRetained } from './replica-compatibility.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, lstatSync, readFileSync, mkdtempSync, cpSync, rmSync, chmodSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { assertSavedHostIdentity } from './remote-host.mjs';
@@ -24,15 +24,59 @@ function files(root, prefix = '') {
   return result;
 }
 const digest = data => createHash('sha256').update(data).digest('hex');
+const helperName=process.platform==='win32'?'device-quic.exe':'device-quic';
+function entry(path,directory=false){
+  const stat=lstatSync(path,{throwIfNoEntry:false});
+  if(!stat)return false;
+  if(stat.isSymbolicLink()||(!directory&&stat.nlink!==1))throw Error('preflight_linked_state_or_source');
+  if(directory?!stat.isDirectory():!stat.isFile())throw Error('preflight_special_file');
+  return stat;
+}
+
+function packagedTransport(root,adapter,observed){
+  const path='../runtime/build-manifest.json';
+  if(!entry(join(root,'../runtime'),true)||!entry(join(root,path)))throw Error('preflight_build_identity_missing');
+  const bytes=readFileSync(join(root,path));
+  observed.set(path,digest(bytes));
+  const manifest=JSON.parse(bytes.toString('utf8')),info=manifest.deviceQuic;
+  // Packages predating automatic pairing have neither the adapter nor a helper.
+  if(info===undefined&&!adapter)return;
+  if(!adapter||info?.protocol!=='agentspaces-device-quic/1'||manifest.platform!==process.platform||
+     manifest.architecture!==process.arch||!/^[a-f0-9]{64}$/.test(info.binarySHA256))
+    throw Error('preflight_quic_manifest_invalid');
+  const helper='../runtime/'+helperName,license='../runtime/DEVICE-QUIC-LICENSES.txt';
+  for(const name of [helper,license]){
+    const stat=entry(join(root,name));
+    if(!stat||!stat.size||stat.size>64*1024*1024)throw Error('preflight_quic_artifact_missing');
+    const data=readFileSync(join(root,name));
+    if(name===helper&&(!data.includes(info.protocol)||(process.platform!=='win32'&&!(stat.mode&0o111))))
+      throw Error('preflight_quic_artifact_mismatch');
+    observed.set(name,digest(data));
+  }
+  // The release build hashes the helper before code signing. Authenticode
+  // and Apple signatures change those bytes. Bind the actual installed files
+  // into the fingerprint on every platform, without launching candidate code.
+  if((process.platform==='linux'&&observed.get(helper)!==info.binarySHA256)||observed.get(license)!==info.licensesSHA256)
+    throw Error('preflight_quic_artifact_mismatch');
+}
+
 export function candidateFingerprint(root) {
   const selected = ['app','ui','scripts'].flatMap(dir => files(join(root,dir)).map(file => `${dir}/${file}`));
   selected.push('package.json');
-  // electron-builder omits the lockfile. The packaged runtime supplies a
-  // separate build manifest. Source preflight still requires the lockfile.
-  if (existsSync(join(root,'package-lock.json'))) selected.push('package-lock.json');
-  else if (existsSync(join(root,'../runtime/build-manifest.json'))) selected.push('../runtime/build-manifest.json');
-  else throw Error('preflight_build_identity_missing');
-  return digest(JSON.stringify(selected.sort().map(path => [path,digest(readFileSync(join(root,path)))])));
+  const observed=new Map();
+  const packaged=basename(root)==='app'&&basename(dirname(root)).toLowerCase()==='resources';
+  if (!packaged&&entry(join(root,'package-lock.json'))) {
+    selected.push('package-lock.json');
+    if(entry(join(root,'transport'),true)&&entry(join(root,'transport/device-quic'),true))
+      selected.push(...files(root,'transport/device-quic'));
+    const helper='build/runtime/'+helperName;
+    if(entry(join(root,'build'),true)&&entry(join(root,'build/runtime'),true)&&entry(join(root,helper)))
+      selected.push(helper);
+  } else {
+    packagedTransport(root,selected.includes('app/device-quic.mjs'),observed);
+  }
+  for(const path of selected.sort())observed.set(path,digest(readFileSync(join(root,path))));
+  return digest(JSON.stringify([...observed]));
 }
 // Inspect a private copy: never start discovery, installers, native clients or models.
 export async function preflightUpdate({ stateRoot, candidateRoot = fileURLToPath(new URL('..',import.meta.url)) }) {

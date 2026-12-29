@@ -1,4 +1,4 @@
-const { assertRuntimeContents } = require("./package-contents.cjs");
+const { assertRuntimeContents, quicManifest, probeQuic } = require("./package-contents.cjs");
 const { existsSync, readFileSync, readdirSync, realpathSync, mkdtempSync, rmSync } = require("node:fs");
 const { join } = require("node:path");
 const { execFileSync } = require("node:child_process");
@@ -26,6 +26,9 @@ module.exports = async context => {
     if (!manifest.sourceFiles?.[name]) throw new Error("Application source manifest must include provider helper " + name);
   if (!manifest.sourceFiles?.["app/desktop.mjs"] || createHash("sha256").update(JSON.stringify(manifest.sourceFiles)).digest("hex") !== manifest.sourceSHA256) throw new Error("Application source manifest is absent or inconsistent");
   if (createHash("sha256").update(readFileSync(binary)).digest("hex") !== manifest.nodeSHA256) throw new Error("Bundled Node runtime hash differs from the preparation manifest");
+  const quic = quicManifest(runtime, context.electronPlatformName);
+  if (Object.entries(quic).some(([name, value]) => manifest.deviceQuic?.[name] !== value))
+    throw new Error("Bundled QUIC helper or notices differ from the preparation manifest");
   for (const [relative, expected] of Object.entries(manifest.sourceFiles ?? {})) {
     // electron-builder deliberately rewrites package metadata and does not
     // ship the lockfile; application code/assets must match the observed bytes.
@@ -40,6 +43,7 @@ module.exports = async context => {
     if (!existsSync(path)) throw new Error("Required packaged application file is absent");
   for (const path of [".local", ".state", "sessions", "transcripts", "exports", "logs", ".env", "auth.json", "credentials.json"])
     if (existsSync(join(app, path))) throw new Error("Private state is present in packaged app contents");
+  probeQuic(runtime);
   execFileSync(binary, ["--input-type=module", "-e", "await import('@agentspaces/client'); await import('node-pty'); await import('@modelcontextprotocol/sdk/server/mcp.js'); await import('@anthropic-ai/claude-agent-sdk');"], { cwd: app, stdio: "inherit", timeout: 20000 });
   // An installed desktop has Node and its own dependencies, but may have
   // neither npm nor a developer shell. Exercise the fresh connector with the
@@ -49,6 +53,40 @@ module.exports = async context => {
     const env = { ...process.env, HOME: home, USERPROFILE: home };
     for (const name of Object.keys(env)) if (/^(?:AGENTSPACES_|NODE_OPTIONS$|NODE_PATH$)/i.test(name)) delete env[name];
     const probe = { cwd: app, env, encoding: "utf8", timeout: 15000 };
+    // Exercise path resolution from the installed application, including the
+    // case-sensitive macOS Resources folder. Never accept fallback for this proof.
+    execFileSync(binary, ["--input-type=module", "-e", `
+      import { once } from 'node:events';
+      import { createServer } from 'node:net';
+      import { createSocket } from 'node:dgram';
+      import { hostQuic, viewerQuic } from './app/device-quic.mjs';
+      const signal = AbortSignal.timeout(10000), address = '127.0.0.1';
+      const target = createServer(s => s.once('data', b => s.end(b)));
+      target.listen(0, address);
+      await once(target, 'listening');
+      const udp = createSocket('udp4');
+      udp.bind(0, address);
+      await once(udp, 'listening');
+      const port = udp.address().port;
+      await new Promise(resolve => udp.close(resolve));
+      let host, viewer, socket;
+      try {
+        host = await hostQuic({ address, port, target:target.address().port, signal });
+        if (!host?.available) throw Error('Installed QUIC listener unavailable');
+        viewer = viewerQuic({ address, port }, host.offer, async () => null);
+        socket = await viewer.connect();
+        if (!socket) throw Error('Installed QUIC viewer unavailable');
+        const reply = once(socket, 'data', {signal});
+        socket.write('Q');
+        if ((await reply)[0].toString() !== 'Q') throw Error('Installed QUIC echo failed');
+        console.log('Packaged QUIC helper verified with a private loopback stream.');
+      } finally {
+        socket?.destroy();
+        await viewer?.close();
+        await host?.close();
+        target.close();
+      }
+    `], { ...probe, stdio: "inherit" });
     for (const [script, option] of [["install-grok.mjs", "AGENTSPACES_STATE"], ["install-antigravity-queue.mjs", "--new-chats"]]) {
       const help = execFileSync(binary, [join(app, "scripts", script), "--help"], probe);
       if (!help.includes(option)) throw new Error("Packaged setup help unavailable for " + script);

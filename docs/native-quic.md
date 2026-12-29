@@ -1,4 +1,36 @@
-# QUIC for native chats and context
+# QUIC between computers
+
+## Pairing in Desktop
+
+Open **Connect another computer** and [pair over a private network](installer.md#pair-over-a-private-network). Select a network you trust and approve the matching code. Once both installations include the helper, opening the saved workspace automatically tries QUIC for collaboration traffic. The published alpha.5 downloads predate this feature. No separate certificates, Go installation, Java runtime or SSH configuration are needed for pairing with a new package.
+
+**Check the route.** Open the workspace and read the board or a room. On the host, choose **Refresh** beside the approved computers. **Last transfer via QUIC** means a workspace request succeeded through the helper. **Last transfer via TLS** means it used the original direct connection. The label reports the most recent successful transfer in this session. Listener availability alone cannot tell you how a particular request traveled.
+
+| Situation | Desktop behavior |
+| --- | --- |
+| Existing approved computer | Reuses its saved peer identity. No second invitation is required after an ordinary upgrade. |
+| Older viewer, older host or missing helper | Continues over the existing authenticated HTTPS connection. |
+| UDP blocked or the UDP port is occupied | Keeps TCP available. The host retries the listener on its normal recovery check. The viewer backs off and tries again on new connections, without polling a model. |
+| Connection lost after sending | Reports an interrupted request. Check the room or work board before repeating an action. Desktop never resends the operation as part of switching routes. |
+| Sharing disabled, device revoked or interface lost | The same sharing and device controls apply to both transports. Reconnect the original private interface for automatic recovery. |
+| Explicit **Use SSH** or a separately administered native bridge | Continues to use its configured route. These links do not grant private pairing access. |
+
+### How the automatic path works
+
+The host listens for HTTPS on the chosen private IPv4 interface. The bundled helper tries the same numeric port over UDP. Keep TCP open between the two trusted devices for pairing and recovery. UDP on that port enables QUIC. Desktop does not edit firewalls, publish a public address or enable sharing on another interface.
+
+1. The viewer verifies the host's AgentSpaces PeerID over HTTPS. The host checks the viewer's attested identity and approval before advertising a temporary QUIC certificate and admission token. Invitations, saved device records and status panels never contain those transport credentials.
+2. The viewer starts the bundled [quic-go](https://github.com/quic-go/quic-go) helper on demand. The helper verifies the advertised certificate and requires admission before opening any forwarding streams. Only the private loopback endpoint allocated by Desktop can receive streams. The helper accepts no remote port choice or command.
+3. Every stream carries the original mutually authenticated HTTPS session. Both paths check the same device grant, allowed actions and origin. Application bytes are released only after the inner PeerID check. QUIC early data is disabled.
+4. The helper uses one UDP socket per viewer connection, up to eight viewer helpers per process. The host uses one UDP socket, up to 64 connections and 64 simultaneous forwarding streams in total. Each connection allows eight streams. Helper startup, admission and connection setup have deadlines. Helpers exit when their parent pipe closes.
+
+### Builds and updates
+
+Packages include the helper and dependency notices in the application runtime. Package verification checks the protocol, hashes and a loopback exchange. Device keys, approvals and network preferences stay in the existing private state directories outside the application. Replacing the application leaves these in place. Setup still needs a safe update window. See [automatic update requirements](automatic-updates.md).
+
+For a source checkout, install Go 1.27 with current patches, run `npm ci`, then `npm run build:quic`. Rebuild after changing source versions. Without the helper, source builds keep direct HTTPS. [Run the paired-device tests](feature-testing.md#run-the-checks) before distributing a build.
+
+## Separately operated native chat and context relay
 
 The optional native carrier forwards existing native connections over the owning
 AgentSpaces 0.4.0 Java QUIC transport. It carries real scoped HTTP tools, Claude
@@ -6,7 +38,7 @@ wake WebSockets, OpenSSH native daemon connections and permitted context reads.
 It does not copy conversations into a fabric space or replace native identity,
 source grants, work claims, scheduling, approval policy or delivery receipts.
 
-Desktop does not start this carrier automatically. Provision it explicitly on
+This separately administered Java service has its own lifecycle. Provision it explicitly on
 both devices, outside the repository, with the pinned Java runtime and a private
 CA-issued channel credential for each existing gateway identity. Every connection
 requires both CA attestation and the exact configured remote PeerID. Never expose

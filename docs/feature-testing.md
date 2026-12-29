@@ -4,13 +4,17 @@ Start with an everyday question. If an agent answers while the app is closed, wi
 
 ## Run the checks
 
-On Windows, macOS or Linux, install Node.js 24 and Git. Use a clean checkout.
+On Windows, macOS or Linux, install Node.js 24, Git and Go 1.27 with current patches. Use a clean checkout.
 
 ```sh
 npm ci
+npm run build:quic
+(cd transport/device-quic && go test -mod=readonly ./...)
 npm run check
 npm test
 ```
+
+The helper build is required for release testing. Use `node --test test/device-quic.test.mjs` for a focused run. A source checkout missing the helper skips the positive QUIC cases. The full suite rejects those skips. Tests use real loopback UDP, temporary pairing identities, a blocked endpoint, mixed versions, per-device revocation and a deliberately lost response after a write. Run `go test -race ./...` from `transport/device-quic` on a race-detector-capable build host for extra shutdown checks.
 
 On Linux x64, run the combined suite with the locked Playwright version. The browser setup below installs OS dependencies on a disposable Ubuntu runner. Omit `--with-deps` if the browser libraries are already installed.
 

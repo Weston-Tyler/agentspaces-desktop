@@ -25,6 +25,10 @@
 #code{font-size:clamp(32px,8vw,50px);font-weight:580;letter-spacing:.12em;margin-right:-.12em;font-variant-numeric:tabular-nums;color:#1455a6}
 .waiting::before{content:"";display:inline-block;width:7px;height:7px;border-radius:100%;background:#2769c7;box-shadow:0 0 0 4px #e3ecfc;margin:0 10px 2px 4px}
 #pairing h2{font-size:14px;font-weight:590;letter-spacing:-.015em;margin:25px 0 5px}
+.machine-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:20px 0 5px}
+#pairing .machine-heading h2{margin:0}
+#pairing .route{margin-top:9px;color:#414655}
+#pairing .transfer{color:#16579a;font-weight:500}
 .machine{padding:10px 0;border-top:1px solid #e2e4e9}
 .machine>div{flex:1;min-width:110px;overflow-wrap:anywhere}
 .machine strong{font-size:15px;font-weight:580}
