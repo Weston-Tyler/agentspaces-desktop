@@ -49,6 +49,21 @@ test('feature jobs receive a disposable profile without inheriting account acces
   assert.doesNotMatch(JSON.stringify(env),/CANARY|original/);
 });
 
+test('portable Windows fixtures keep OS runtime paths and isolate account and module resolution',()=>{
+  const env=cleanEnvironment('D:\\scratch\\fixture',{
+    SystemRoot:'C:\\Windows',ProgramData:'C:\\ProgramData',ProgramFiles:'C:\\Program Files',
+    SystemDrive:'C:',OS:'Windows_NT',PROCESSOR_ARCHITECTURE:'AMD64',NUMBER_OF_PROCESSORS:'4',
+    HOMEDRIVE:'C:',HOMEPATH:'\\original',PSModulePath:'CANARY',USERPROFILE:'CANARY',
+    APPDATA:'CANARY',LOCALAPPDATA:'CANARY',CLAUDE_CONFIG_DIR:'CANARY',GITHUB_TOKEN:'CANARY'
+  },'win32');
+  assert.equal(env.ProgramData,'C:\\ProgramData');
+  assert.equal(env.ProgramFiles,'C:\\Program Files');
+  assert.equal(env.PROCESSOR_ARCHITECTURE,'AMD64');
+  assert.equal(env.HOMEDRIVE,'D:');
+  assert.equal(env.HOMEPATH,'\\scratch\\fixture');
+  assert.doesNotMatch(JSON.stringify(env),/CANARY|original/);
+});
+
 test('changes inside existing feature promises and unexpected table formats cannot slip past review',()=>{
   const table='| Need | Implemented path | Current boundary |\n|---|---|---|\n';
   const current=capabilityTable(table+'|Find a reply|Inbox|By invitation|');

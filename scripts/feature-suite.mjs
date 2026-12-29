@@ -1,7 +1,7 @@
 import {readFileSync, readdirSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {reviewedTable} from './feature-catalog.mjs';
-import {join} from 'node:path';
+import {join,win32} from 'node:path';
 import {fileURLToPath} from 'node:url';
 export {catalog} from './feature-catalog.mjs';
 
@@ -56,10 +56,28 @@ export function checkCatalog(groups, inventory) {
   }
 }
 
-export function cleanEnvironment(home, env=process.env) {
+export function cleanEnvironment(home, env=process.env, platform=process.platform) {
   const result={};
   for(const name of ['PATH','SystemRoot','WINDIR','ComSpec','PATHEXT','LANG','LC_ALL','TZ','CI','PLAYWRIGHT_BROWSERS_PATH'])
     if(env[name]) result[name]=env[name];
+  if(platform==='win32') {
+    // PowerShell and .NET are used by the real ACL and process-birth checks.
+    // Preserve the OS runtime, never inherit user profiles or PSModulePath.
+    for(const name of ['OS','SystemDrive','ALLUSERSPROFILE','ProgramData','ProgramFiles',
+      'ProgramFiles(x86)','ProgramW6432','CommonProgramFiles','CommonProgramFiles(x86)',
+      'CommonProgramW6432','PROCESSOR_ARCHITECTURE','PROCESSOR_IDENTIFIER','PROCESSOR_LEVEL',
+      'PROCESSOR_REVISION','NUMBER_OF_PROCESSORS','COMPUTERNAME','USERDOMAIN','USERNAME'])
+      if(env[name]) result[name]=env[name];
+    const drive=win32.parse(home).root.replace(/\\$/,'');
+    if(drive) {
+      result.HOMEDRIVE=drive;
+      result.HOMEPATH=home.slice(drive.length);
+    }
+    if(result.SystemRoot && result.ProgramFiles) result.PSModulePath=[
+      win32.join(result.SystemRoot,'System32','WindowsPowerShell','v1.0','Modules'),
+      win32.join(result.ProgramFiles,'WindowsPowerShell','Modules')
+    ].join(';');
+  }
   return {...result,HOME:home,USERPROFILE:home,TMPDIR:home,TMP:home,TEMP:home,
     XDG_CONFIG_HOME:join(home,'.config'),XDG_DATA_HOME:join(home,'.local','share'),XDG_CACHE_HOME:join(home,'.cache'),
     APPDATA:join(home,'AppData','Roaming'),LOCALAPPDATA:join(home,'AppData','Local')};
