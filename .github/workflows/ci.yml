@@ -39,8 +39,17 @@ jobs:
         if: runner.os != 'Linux'
         run: npm test
   upstream-transports:
-    name: Upstream 0.4 DTLS and QUIC (Linux)
-    runs-on: ubuntu-latest
+    name: Upstream 0.4 DTLS and QUIC (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {platform: Linux, os: ubuntu-latest, classifier: linux-x86_64}
+          - {platform: Windows, os: windows-latest, classifier: windows-x86_64}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,18 +71,19 @@ jobs:
       - name: Build the owning pinned Java runtime
         env:
           MAVEN_OPTS: -Xmx768m -XX:ActiveProcessorCount=2
-        run: mvn -B -ntp -f .upstream-java-fixture/pom.xml -pl agentspaces-transport-dtls,agentspaces-transport-quic,agentspaces-space -am -DskipTests install
+        run: mvn -B -ntp -Dquic.native.classifier=${{ matrix.classifier }} -f .upstream-java-fixture/pom.xml -pl agentspaces-transport-dtls,agentspaces-transport-quic,agentspaces-space -am -DskipTests install
       - name: Upstream loss recovery, attestation and fallback contracts
+        if: runner.os == 'Linux'
         env:
           MAVEN_OPTS: -Xmx768m -XX:ActiveProcessorCount=2
-        run: mvn -B -ntp -f .upstream-java-fixture/pom.xml -pl agentspaces-transport-dtls,agentspaces-transport-quic -am -Dtest=RecoveryTest,DtlsTransportTest,DtlsHardeningTest,DtlsMixedFleetTest,DtlsCaModeTransportTest,QuicTransportTest,QuicCaModeTransportTest,QuicListenerTest -Dsurefire.failIfNoSpecifiedTests=false test
+        run: mvn -B -ntp -Dquic.native.classifier=${{ matrix.classifier }} -f .upstream-java-fixture/pom.xml -pl agentspaces-transport-dtls,agentspaces-transport-quic -am -Dtest=RecoveryTest,DtlsTransportTest,DtlsHardeningTest,DtlsMixedFleetTest,DtlsCaModeTransportTest,QuicTransportTest,QuicCaModeTransportTest,QuicListenerTest -Dsurefire.failIfNoSpecifiedTests=false test
       - name: Prepare upstream classpaths
         run: |
-          mvn -B -ntp -f .upstream-java-fixture/pom.xml -pl agentspaces-transport-dtls dependency:build-classpath -Dmdep.outputFile=target/desktop-classpath.txt
-          mvn -B -ntp -f .upstream-java-fixture/pom.xml -pl agentspaces-transport-quic dependency:build-classpath -Dmdep.outputFile=target/desktop-classpath.txt
+          mvn -B -ntp -Dquic.native.classifier=${{ matrix.classifier }} -f .upstream-java-fixture/pom.xml -pl agentspaces-transport-dtls dependency:build-classpath -Dmdep.outputFile=target/desktop-classpath.txt
+          mvn -B -ntp -Dquic.native.classifier=${{ matrix.classifier }} -f .upstream-java-fixture/pom.xml -pl agentspaces-transport-quic dependency:build-classpath -Dmdep.outputFile=target/desktop-classpath.txt
       - name: Desktop signed work across real TCP, DTLS and QUIC peers
         run: |
-          python3 - <<'PY'
+          python - <<'PY'
           import os, pathlib, subprocess, tempfile
           upstream = pathlib.Path('.upstream-java-fixture').resolve()
           assert subprocess.check_output(['git','-C',str(upstream),'rev-parse','HEAD'],text=True).strip() == 'b43a02291852cafb4b45671b1df422f707ef73e2'
@@ -84,8 +94,19 @@ jobs:
               paths += [str(upstream/module/'target/classes')]
           classpath = os.pathsep.join(dict.fromkeys(paths))
           java = pathlib.Path(os.environ['JAVA_HOME'])/'bin'
-          subprocess.run([str(java/'javac'),'-cp',classpath,'-d',str(classes),'test/java/LoopbackSeed.java','test/java/TransportSeed.java','scripts/java/NativeTransportRelay.java','test/java/NativeRelayContract.java'],check=True)
-          subprocess.run([str(java/'java'),'-cp',classpath,'NativeRelayContract'],check=True)
+          import sys
+          subprocess.run([sys.executable, 'scripts/compile-relay.py', '--upstream', str(upstream),
+                          '--output', str(classes), '--classpath', classpath, '--test'], check=True)
+          for case in ['NativeRelayContract', 'NativeRelayRecoveryContract', 'NativeRelaySupervisorContract','NativeRelayTlsContract']:
+              subprocess.run([str(java/'java'),'-cp',classpath,case],check=True,timeout=90)
+          if os.name == 'nt':
+              ps = ['powershell.exe','-NoProfile','-NonInteractive','-File']
+              subprocess.run([*ps,'test/relay-windows.ps1','-Java',str(java/'java.exe'),
+                              '-Classpath',classpath],check=True,timeout=120)
+              subprocess.run([*ps,'test/relay-launcher.ps1'],check=True,timeout=90)
+              sys.exit(0)
+          subprocess.run([str(java/'java'),'-cp',classpath,'NativeRelayLeakContract'],check=True,timeout=90)
+          subprocess.run([str(java/'javac'),'-cp',classpath,'-d',str(classes),'test/java/LoopbackSeed.java','test/java/TransportSeed.java'],check=True)
           env = dict(os.environ, AGENTSPACES_TEST_JAVA=str(java/'java'), AGENTSPACES_TEST_CLASSPATH=classpath)
           for proof in ['fabric-v3-proof.mjs','fabric-transports-proof.mjs']:
               subprocess.run(['node','scripts/'+proof],env=env,check=True)

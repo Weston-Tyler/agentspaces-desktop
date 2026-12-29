@@ -19,13 +19,20 @@ import { handoff } from "../ui/review-handoff.js";
 const read = file => readFileSync(new URL("../" + file, import.meta.url), "utf8");
 const adapter = fileURLToPath(new URL("../scripts/antigravity-mcp.mjs", import.meta.url));
 
-test("Grok Build versions in the connection guide, provider table and current release match native qualification", () => {
-  const { version } = JSON.parse(read("package.json"));
-  for (const file of ["docs/native-connection.md", "docs/provider-interactions.md", "docs/releases/v" + version + ".md"]) {
-    const mentions = read(file).split(/\r?\n/).filter(line => line.includes("Grok Build"))
-      .flatMap(line => line.slice(line.indexOf("Grok Build")).match(/\b\d+\.\d+\.\d+\b/g) ?? []);
-    assert.deepEqual([...new Set(mentions)].sort(), [...GROK_QUALIFIED_VERSIONS].sort(), file);
+function grokBuilds(file) {
+  const mentions = read(file).split(/\r?\n/).filter(line => line.includes("Grok Build"))
+    .flatMap(line => line.slice(line.indexOf("Grok Build")).match(/\b\d+\.\d+\.\d+\b/g) ?? []);
+  return [...new Set(mentions)].sort();
+}
+
+test("Grok Build versions in the live guides match native qualification", () => {
+  for (const file of ["docs/native-connection.md", "docs/provider-interactions.md"]) {
+    assert.deepEqual(grokBuilds(file), [...GROK_QUALIFIED_VERSIONS].sort(), file);
   }
+});
+
+test("published alpha.5 release notes retain only the Grok builds qualified for that installer", () => {
+  assert.deepEqual(grokBuilds("docs/releases/v0.1.0-alpha.5.md"), ["1.0.88", "1.0.92"]);
 });
 
 // This exercises Desktop's review protocol for every pairing label. The SDK

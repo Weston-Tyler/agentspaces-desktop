@@ -30,14 +30,18 @@ public final class NativeTransportRelay implements AutoCloseable {
  final Map<String,Integer> targets=new ConcurrentHashMap<>();
  final Map<String,AtomicLong> counters=new ConcurrentHashMap<>();
  final List<ServerSocket> listeners=new CopyOnWriteArrayList<>();
- volatile Link link; volatile boolean closed;
+ volatile Link link; volatile boolean closed,draining,udpAlarm;
+ final AtomicInteger accepted = new AtomicInteger();
+ volatile int openUdp,peakUdp,udpLimit;
+ volatile long retryInMs;
+ volatile Thread connector;
  final AtomicLong rejectedPeers=new AtomicLong();
  NativeTransportRelay(PeerId self,PeerId remote,boolean initiator){this.self=self;this.remote=remote;this.initiator=initiator;}
  static boolean route(String name){return name!=null&&name.matches("[a-z][a-z0-9-]{0,47}");}
  void count(String key,long n){counters.computeIfAbsent(key,k->new AtomicLong()).addAndGet(n);}
  void target(String name,int port){if(!route(name)||port<1||port>65535)throw new IllegalArgumentException("Invalid fixed loopback target");targets.put(name,port);}
  synchronized boolean attach(TransportConnection c,String scheme){
-  if(closed||!List.of("quic","tls").contains(scheme)||c.attestedPeer().filter(remote::equals).isEmpty()){
+  if(closed||draining||!List.of("quic","tls").contains(scheme)||c.attestedPeer().filter(remote::equals).isEmpty()){
    rejectedPeers.incrementAndGet();c.close();return false;
   }
   // A replacement connection cannot abandon active streams.
@@ -45,13 +49,20 @@ public final class NativeTransportRelay implements AutoCloseable {
   Link next=new Link(c,scheme);link=next;next.start();return true;
  }
  int forward(int port,String name,Fallback fallback)throws IOException {
-  if(closed||!route(name)||port<0||port>65535)throw new IllegalArgumentException("Invalid loopback forward");
+  if(closed||draining||!route(name)||port<0||port>65535)throw new IllegalArgumentException("Invalid loopback forward");
   ServerSocket server=new ServerSocket();server.bind(new InetSocketAddress("127.0.0.1",port),32);listeners.add(server);
   var permits=new Semaphore(MAX_STREAMS);
   Thread.startVirtualThread(()->{while(!closed&&!server.isClosed())try{
-   Socket socket=server.accept();socket.setTcpNoDelay(true);
-   if(!permits.tryAcquire()){socket.close();continue;}
-   Thread.startVirtualThread(()->{try{forward(socket,name,fallback);}finally{permits.release();}});
+   Socket socket=server.accept();
+   synchronized(this){
+    if(draining||closed||!permits.tryAcquire()){socket.close();continue;}
+    accepted.incrementAndGet();
+   }
+   Thread.startVirtualThread(()->{
+    try{socket.setTcpNoDelay(true);forward(socket,name,fallback);}
+    catch(IOException error){try{socket.close();}catch(IOException ignored){}}
+    finally{accepted.decrementAndGet();permits.release();}
+   });
   }catch(IOException ignored){break;}});return server.getLocalPort();
  }
  void forward(Socket local,String name,Fallback fallback){
@@ -80,7 +91,7 @@ public final class NativeTransportRelay implements AutoCloseable {
   final TransportConnection connection;final String scheme;
   final Map<UUID,Stream> streams=new ConcurrentHashMap<>();
   final BlockingQueue<byte[]> inbox=new ArrayBlockingQueue<>(256);
-  volatile boolean ended;volatile long lastReceive=System.nanoTime();
+  volatile boolean ended;final long started=System.nanoTime();volatile long lastReceive=started;
   Link(TransportConnection c,String scheme){connection=c;this.scheme=scheme;}
   void start(){
    connection.onClose(this::close);
@@ -110,7 +121,7 @@ public final class NativeTransportRelay implements AutoCloseable {
     String name=new String(payload,java.nio.charset.StandardCharsets.US_ASCII);
     if(seq!=0||!route(name)||!targets.containsKey(name)||(id.getMostSignificantBits()<0)==initiator){send(CLOSE,id,0,new byte[0]);return;}
     Stream s;
-    synchronized(streams){if(streams.size()>=MAX_STREAMS||streams.containsKey(id)){send(CLOSE,id,0,new byte[0]);return;}s=new Stream(this,id,null,name);streams.put(id,s);}
+    synchronized(streams){if(draining||ended||streams.size()>=MAX_STREAMS||streams.containsKey(id)){send(CLOSE,id,0,new byte[0]);return;}s=new Stream(this,id,null,name);streams.put(id,s);}
     Thread.startVirtualThread(()->{try{
      Socket target=new Socket();s.socket=target;target.connect(new InetSocketAddress("127.0.0.1",targets.get(name)),3000);target.setTcpNoDelay(true);
      if(s.closed||ended){target.close();return;}
@@ -158,11 +169,81 @@ public final class NativeTransportRelay implements AutoCloseable {
    if(notify)try{owner.send(CLOSE,id,0,new byte[0]);}catch(IOException ignored){}
   }
  }
+ // An unauthenticated, timed-out or abandoned attempt must not become a live link.
+ @FunctionalInterface interface Dial { TransportConnection open() throws IOException; }
+ boolean attempt(Dial dial,String scheme) {
+  if(dial==null||closed||draining||Thread.currentThread().isInterrupted())return false;
+  TransportConnection pending=null;
+  try {
+   pending=dial.open();
+   if(!attach(pending,scheme)){pending=null;return false;}
+   pending=null;
+   return true;
+  } catch(IOException|RuntimeException e){count(scheme+".dialFailures",1);return false;}
+  finally{if(pending!=null)pending.close();}
+ }
+ boolean connectOnce(int outstanding,Dial quic,Dial tls) {
+  Link current=link;
+  if(closed||draining||(current!=null&&!current.ended))return false;
+  // Do not bind again until every previous client socket has confirmed close.
+  if(outstanding!=0) alarm(true);
+  else if(attempt(quic,"quic")) return true;
+  return attempt(tls,"tls");
+ }
+ synchronized void alarm(boolean problem){
+  if(problem&&!udpAlarm){
+   count("udpWatchdogTrips",1);
+   System.err.println("Native relay UDP guard: outstanding channels, blocking new QUIC dials. TLS remains available.");
+  }
+  udpAlarm=problem;
+ }
+ void watchUdp(QuicTransport quic){
+  openUdp=quic.openUdpChannels();peakUdp=quic.peakUdpChannels();udpLimit=quic.udpLimit();
+  if(openUdp>1)alarm(true);
+  else if(openUdp==0)alarm(false);
+ }
+ static long backoff(int failures,Random random){
+  long ceiling=Math.min(60000L,1000L << Math.min(6,Math.max(0,failures-1)));
+  return random.nextLong(ceiling/2,ceiling+1);
+ }
+ void connect(QuicTransport transport,Dial quic,Dial tls){
+  int failures=0;
+  while(!closed&&!draining&&!Thread.currentThread().isInterrupted())try{
+   Link current=link;
+   if(current!=null&&!current.ended){
+    if(System.nanoTime()-current.started>=TimeUnit.SECONDS.toNanos(30))failures=0;
+    Thread.sleep(500);
+    continue;
+   }
+   if(current!=null||failures>0){
+    retryInMs=backoff(failures,ThreadLocalRandom.current());
+    Thread.sleep(retryInMs);retryInMs=0;
+   }
+   failures=Math.min(7,failures+1);
+   connectOnce(transport.openUdpChannels(),quic,tls);
+  }catch(InterruptedException e){Thread.currentThread().interrupt();return;}
+ }
+ synchronized void drain(){
+  if(draining)return;
+  draining=true;
+  if(connector!=null)connector.interrupt();
+  for(var listener:listeners)try{listener.close();}catch(IOException ignored){}
+ }
+ synchronized boolean idle(){
+  if(accepted.get()!=0)return false;
+  if(link==null)return true;
+  synchronized(link.streams){return link.streams.isEmpty();}
+ }
  Map<String,Object> health(){
   Link l=link;var counts=new TreeMap<String,Long>();counters.forEach((k,v)->counts.put(k,v.get()));
-  return Map.of("at",Instant.now().toString(),"pid",ProcessHandle.current().pid(),"connected",l!=null&&!l.ended,"scheme",l!=null&&!l.ended?l.scheme:"unavailable","activeStreams",l!=null?l.streams.size():0,"counters",counts,"rejectedPeers",rejectedPeers.get(),"nativeTurnsCancelled",0,"contentStored",false);
+  var result=new LinkedHashMap<String,Object>();
+  result.put("openUdp",openUdp);result.put("peakUdp",peakUdp);result.put("udpLimit",udpLimit);
+  result.put("udpAlarm",udpAlarm);result.put("retryDelayMs",retryInMs);result.put("draining",draining);
+  result.put("acceptedLocal",accepted.get());
+  boolean available=!draining&&!closed&&l!=null&&!l.ended;
+  result.putAll(Map.of("at",Instant.now().toString(),"pid",ProcessHandle.current().pid(),"connected",available,"scheme",available?l.scheme:"unavailable","activeStreams",l!=null?l.streams.size():0,"counters",counts,"rejectedPeers",rejectedPeers.get(),"nativeTurnsCancelled",0,"contentStored",false));return result;
  }
- public void close(){closed=true;for(var s:listeners)try{s.close();}catch(IOException ignored){}if(link!=null)link.close();}
+ public void close(){drain();closed=true;if(link!=null)link.close();}
  boolean publishHealth(Path path){try{save(path,health());return true;}catch(IOException e){count("healthWriteFailures",1);return false;}}
  static void save(Path path,Object value)throws IOException {
   Path tmp=path.resolveSibling(path.getFileName()+".tmp");JSON.writeValue(tmp.toFile(),value);
@@ -179,24 +260,49 @@ public final class NativeTransportRelay implements AutoCloseable {
   X509Certificate ca;try(var in=Files.newInputStream(credentials.resolve("ca.crt"))){ca=(X509Certificate)CertificateFactory.getInstance("X.509").generateCertificate(in);}
   var trust=ChannelTrust.of(List.of(ca));
   boolean client=config.getProperty("mode").equals("client");if(!client&&!config.getProperty("mode").equals("server"))throw new IllegalArgumentException("client|server required");
-  try(var channel=FileChannel.open(root.resolve("relay.lock"),StandardOpenOption.CREATE,StandardOpenOption.WRITE);var lock=channel.tryLock();
-      var quic=new QuicTransport(id,serving,trust);var relay=new NativeTransportRelay(id.peerId(),remote,client)){
+  var supervisor=NativeRelaySupervisor.current();
+  Path stop=root.resolve("relay.stop");
+  try(var channel=FileChannel.open(root.resolve("relay.lock"),StandardOpenOption.CREATE,StandardOpenOption.WRITE);var lock=channel.tryLock()){
    if(lock==null)throw new IllegalStateException("Relay already owned");
-   Runtime.getRuntime().addShutdownHook(new Thread(relay::close));
-   for(String key:config.stringPropertyNames())if(key.startsWith("target."))relay.target(key.substring(7),Integer.parseInt(config.getProperty(key)));
-   for(String key:config.stringPropertyNames())if(key.startsWith("forward.")){
-    String name=key.substring(8);String[] route=config.getProperty(key).split(",",-1);String saved=config.getProperty("fallback."+name);Fallback fallback=null;
-    if(saved!=null){String[] f=saved.split(",",-1);fallback=new Fallback(f[0],Integer.parseInt(f[1]),f.length==3?f[2]:null);}
-    relay.forward(Integer.parseInt(route[0]),route[1],fallback);
+   if(Files.exists(stop)||!supervisor.alive())return;
+   try(var quic=new QuicTransport(id,serving,trust);var relay=new NativeTransportRelay(id.peerId(),remote,client)){
+    // Fail at startup if a stale classpath selected an unguarded transport.
+    relay.watchUdp(quic);
+    if(TlsTcpTransport.handshakeTimeoutMillis()<=0)throw new IllegalStateException("Missing TLS handshake bound");
+    var hook=new Thread(()->{try{relay.close();}finally{quic.close();}});
+    Runtime.getRuntime().addShutdownHook(hook);
+    var servers=new ArrayList<AutoCloseable>();
+    try{
+     for(String key:config.stringPropertyNames())if(key.startsWith("target."))relay.target(key.substring(7),Integer.parseInt(config.getProperty(key)));
+     for(String key:config.stringPropertyNames())if(key.startsWith("forward.")){
+      String name=key.substring(8);String[] route=config.getProperty(key).split(",",-1);String saved=config.getProperty("fallback."+name);Fallback fallback=null;
+      if(saved!=null){String[] f=saved.split(",",-1);fallback=new Fallback(f[0],Integer.parseInt(f[1]),f.length==3?f[2]:null);}
+      relay.forward(Integer.parseInt(route[0]),route[1],fallback);
+     }
+     var tls=new TlsTcpTransport(id,serving,trust);
+     if(client){
+      String q=config.getProperty("seed.quic"),t=config.getProperty("seed.tls");
+      relay.connector=Thread.startVirtualThread(()->relay.connect(quic,q==null?null:()->quic.dial(q),t==null?null:()->tls.dial(t)));
+     }else{
+      var transports=Map.<String,Transport>of("quic",quic,"tls",tls);
+      for(String scheme:List.of("quic","tls")){
+       String address=config.getProperty("listen."+scheme);
+       if(address!=null)servers.add(transports.get(scheme).listen(address,c->relay.attach(c,scheme)));
+      }
+     }
+     while(!relay.closed){
+      if(!supervisor.alive()||Files.exists(stop))relay.drain();
+      relay.watchUdp(quic);
+      relay.publishHealth(root.resolve("relay-health.json"));
+      if(relay.draining&&relay.idle())break;
+      Thread.sleep(500);
+     }
+    }finally{
+     relay.drain();
+     for(var server:servers)try{server.close();}catch(Exception ignored){}
+     try{Runtime.getRuntime().removeShutdownHook(hook);}catch(IllegalStateException ignored){}
+    }
    }
-   var tls=new TlsTcpTransport(id,serving,trust);var transports=Map.<String,Transport>of("quic",quic,"tls",tls);var servers=new ArrayList<AutoCloseable>();
-   if(!client)for(String scheme:List.of("quic","tls")){String address=config.getProperty("listen."+scheme);if(address!=null)servers.add(transports.get(scheme).listen(address,c->relay.attach(c,scheme)));}
-   if(client)Thread.startVirtualThread(()->{while(!relay.closed){try{
-    if(relay.link==null||relay.link.ended){for(String scheme:List.of("quic","tls")){String address=config.getProperty("seed."+scheme);if(address==null)continue;try{if(relay.attach(transports.get(scheme).dial(address),scheme))break;}catch(IOException ignored){}}}
-    Thread.sleep(1000);
-   }catch(InterruptedException e){return;}}});
-   while(!relay.closed&&!Files.exists(root.resolve("relay.stop"))){relay.publishHealth(root.resolve("relay-health.json"));Thread.sleep(500);}
-   relay.close();for(var server:servers)server.close();
   }
  }
 }

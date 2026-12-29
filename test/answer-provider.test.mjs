@@ -383,3 +383,33 @@ test('native Ask keeps a shared document with forged instructions inside one evi
  assert.equal(frame.data[0].text,body);assert.ok(!call.input.includes('\u2028'));
  assert.ok(call.args.includes('read-only'));assert.ok(!lines.slice(0,-1).join('\n').includes('OWNER_INSTRUCTION'));
 });
+
+test("the reviewed Linux Codex CLI can answer one new handoff without changing general compatibility", async () => {
+  const check = f => new NativeAnswerProvider({
+    provider: "codex", nativeLoginOnly: true, spawnProcess: f.spawnProcess,
+  }).answer({question: "Confirm the sample card.", budget});
+  const current = fixture({codexVersion: "0.180.0"});
+  if (process.platform === "linux") {
+    const answer = await check(current);
+    assert.equal(answer.nativeThreadId, "native-thread");
+    assert.equal(answer.executionKind, "fresh-native-question");
+    const calls = current.calls.filter(call => call.args[0] === "exec");
+    assert.equal(calls.length, 1);
+    const {args} = calls[0];
+    assert.equal(args[args.indexOf("--sandbox") + 1], "read-only");
+    assert.ok(args.includes("--ephemeral") && args.includes("--ignore-user-config"));
+    assert.ok(args.includes("mcp_servers={}") && args.includes('history.persistence="none"'));
+    assert.ok(!args.includes("resume"));
+  } else {
+    await assert.rejects(check(current), {code: "version_not_qualified"});
+    assert.ok(!current.calls.some(call => call.args[0] === "exec"));
+  }
+  const standard = fixture({codexVersion: "0.180.0"});
+  await assert.rejects(provider(standard).answer({question: "Sample", budget}), {code: "version_not_qualified"});
+  for (const options of [{codexVersion: "0.180.0", auth: false},
+    {codexVersion: "0.180.0-rc1"}, {codexVersion: "0.180.1"}]) {
+    const unverified = fixture(options);
+    await assert.rejects(check(unverified), {code: "version_not_qualified"});
+    assert.ok(!unverified.calls.some(call => call.args[0] === "exec"));
+  }
+});

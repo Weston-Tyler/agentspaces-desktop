@@ -1,0 +1,168 @@
+--- a/QuicTransport.java
++++ b/QuicTransport.java
+@@ -14,4 +14,5 @@
+  * limitations under the License.
+  */
++// Modified for AgentSpaces Desktop: bound the UDP lifetime across failed dials.
+ package ai.badmonkey.agentspaces.transport.quic;
+
+@@ -105,4 +106,49 @@
+
+     private final NioEventLoopGroup group = new NioEventLoopGroup(1);
++    // One transport per relay. Never return capacity until Netty closes the socket.
++    private final java.util.Set<Channel> sockets = new java.util.HashSet<>();
++    private int peak;
++    private boolean stopped;
++    public int udpLimit() { return 8; }
++    public synchronized int openUdpChannels() { return sockets.size(); }
++    public synchronized int peakUdpChannels() { return peak; }
++
++    private synchronized io.netty.channel.ChannelFuture beginBind(Bootstrap bootstrap, InetSocketAddress local)
++            throws IOException {
++        if (stopped) throw new IOException("QUIC transport closed");
++        if (sockets.size() >= udpLimit()) throw new IOException("QUIC UDP channel limit reached");
++        var binding = bootstrap.bind(local);
++        Channel socket = binding.channel();
++        if (socket.isOpen()) {
++            sockets.add(socket);
++            peak = Math.max(peak, sockets.size());
++            socket.closeFuture().addListener(done -> {
++                synchronized (QuicTransport.this) { sockets.remove(socket); }
++            });
++        }
++        return binding;
++    }
++
++    private static void release(Channel socket) {
++        if (socket == null || !socket.isOpen()) return;
++        var closing = socket.close();
++        if (!socket.eventLoop().inEventLoop()) closing.awaitUninterruptibly(2, TimeUnit.SECONDS);
++    }
++
++    private Channel bindUdp(Bootstrap bootstrap, InetSocketAddress local)
++            throws IOException, InterruptedException {
++        var binding = beginBind(bootstrap, local);
++        boolean transferred = false;
++        try {
++            binding.sync();
++            transferred = true;
++            return binding.channel();
++        } finally {
++            // An interrupted sync may leave the bind pending. Close on completion
++            // even when it finishes after the dialing thread has gone away.
++            if (!transferred) binding.addListener(done -> release(binding.channel()));
++        }
++    }
++
+     /** The key this node presents; null in unattested mode. */
+     private final java.security.PrivateKey presentedKey;
+@@ -216,5 +262,12 @@
+     @Override
+     public TransportConnection dial(String address) throws IOException {
++        return dial(address, DIAL_TIMEOUT_MILLIS);
++    }
++
++    public TransportConnection dial(String address, long timeoutMillis) throws IOException {
++        if (timeoutMillis < 1 || timeoutMillis > DIAL_TIMEOUT_MILLIS) throw new IOException("Invalid dial timeout");
++        if (Thread.currentThread().isInterrupted()) throw new IOException("Interrupted before QUIC dial", new InterruptedException());
+         InetSocketAddress target = parse(address);
++        Channel udp = null;
+         try {
+             QuicSslContextBuilder clientSsl = noResumption(QuicSslContextBuilder.forClient()
+@@ -233,11 +286,8 @@
+                     .initialMaxStreamsBidirectional(16)
+                     .build();
+-            Channel udp = new Bootstrap()
++            udp = bindUdp(new Bootstrap()
+                     .group(group)
+                     .channel(NioDatagramChannel.class)
+-                    .handler(codec)
+-                    .bind(0)
+-                    .sync()
+-                    .channel();
++                    .handler(codec), new InetSocketAddress(0));
+             QuicChannel quic = QuicChannel.newBootstrap(udp)
+                     .handler(new ChannelInboundHandlerAdapter())
+@@ -245,5 +295,5 @@
+                     .remoteAddress(target)
+                     .connect()
+-                    .get(DIAL_TIMEOUT_MILLIS, TimeUnit.MILLISECONDS);
++                    .get(timeoutMillis, TimeUnit.MILLISECONDS);
+             QuicConnection connection = new QuicConnection(address, udp);
+             // The dialer's connect future completes with the handshake, so the
+@@ -259,4 +309,5 @@
+             connection.stream = stream;
+             stream.closeFuture().addListener(f -> connection.notifyClosed());
++            udp = null; // Only the fully constructed connection now owns the channel.
+             return connection;
+         } catch (InterruptedException e) {
+@@ -265,4 +316,6 @@
+         } catch (ExecutionException | TimeoutException e) {
+             throw new IOException("cannot reach " + address + " over QUIC", e);
++        } finally {
++            release(udp);
+         }
+     }
+@@ -327,12 +380,9 @@
+                     })
+                     .build();
+-            Channel server = new Bootstrap()
++            Channel server = bindUdp(new Bootstrap()
+                     .group(group)
+                     .channel(NioDatagramChannel.class)
+-                    .handler(codec)
+-                    .bind(bind)
+-                    .sync()
+-                    .channel();
+-            return server::close;
++                    .handler(codec), bind);
++            return () -> release(server);
+         } catch (InterruptedException e) {
+             Thread.currentThread().interrupt();
+@@ -346,5 +396,19 @@
+     @Override
+     public void close() {
+-        group.shutdownGracefully(0, 500, TimeUnit.MILLISECONDS);
++        Channel[] remaining;
++        synchronized (this) {
++            if (stopped) return;
++            stopped = true;
++            remaining = sockets.toArray(Channel[]::new);
++        }
++        try {
++            for (Channel socket : remaining) {
++                if (socket.isRegistered()) release(socket);
++            }
++        } finally {
++            // Shutdown also retires binds still queued for registration.
++            var shutdown = group.shutdownGracefully(0, 500, TimeUnit.MILLISECONDS);
++            if (!group.next().inEventLoop()) shutdown.awaitUninterruptibly(2, TimeUnit.SECONDS);
++        }
+     }
+
+@@ -502,5 +566,7 @@
+         void notifyClosed() {
+             if (closeNotified.compareAndSet(false, true)) {
+-                closeListener.run();
++                // A remote FIN can arrive before the caller installs onClose.
++                // Never delegate cleanup of the dialer's socket to that callback.
++                try { release(udp); } finally { closeListener.run(); }
+             }
+         }
+@@ -583,11 +649,9 @@
+         public void close() {
+             QuicStreamChannel current = stream;
+-            if (current != null) {
+-                current.parent().close();
+-            }
+-            if (udp != null) {
+-                udp.close();
+-            }
+-            notifyClosed();
++            try {
++                if (current != null) current.parent().close();
++            } finally {
++                notifyClosed();
++            }
+         }
+     }

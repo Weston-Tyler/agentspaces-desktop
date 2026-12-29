@@ -24,7 +24,7 @@ public final class NativeRelayContract {
  }
  public static void main(String[] args)throws Exception {
   PeerId a=PeerIdentity.generate().peerId(),b=PeerIdentity.generate().peerId();
-  try(var target=new ServerSocket(0,8,InetAddress.getLoopbackAddress());var fallback=new ServerSocket(0,8,InetAddress.getLoopbackAddress());
+  try(var target=new ServerSocket(0,NativeTransportRelay.MAX_STREAMS,InetAddress.getByName("127.0.0.1"));var fallback=new ServerSocket(0,8,InetAddress.getLoopbackAddress());
       var left=new NativeTransportRelay(a,b,true);var right=new NativeTransportRelay(b,a,false)){
    right.target("echo",target.getLocalPort());
    var accepted=new AtomicInteger();
@@ -47,9 +47,10 @@ public final class NativeRelayContract {
     int p=left.forward(0,"missing",new NativeTransportRelay.Fallback("127.0.0.1",saved.getLocalPort(),null));
     try(var s=new Socket("127.0.0.1",p)){s.setSoTimeout(4000);s.getOutputStream().write(31);check(s.getInputStream().read()==31,"explicit pre-byte refusal can fall back");}
    }
+   // The echo listener backlog must accommodate the whole burst even before the acceptor runs.
    // Independent concurrent duplex streams must not mix bytes or consume unbounded credit.
    var jobs=new ArrayList<CompletableFuture<Void>>();
-   for(int n=0;n<12;n++){final int value=n;jobs.add(CompletableFuture.runAsync(()->{try(var socket=new Socket("127.0.0.1",port)){socket.setSoTimeout(5000);socket.getOutputStream().write(value);socket.shutdownOutput();check(socket.getInputStream().read()==value,"stream isolation");check(socket.getInputStream().read()==-1,"concurrent half-close");}catch(Exception e){throw new RuntimeException(e);}}));}
+   for(int n=0;n<12;n++){final int value=n;jobs.add(CompletableFuture.runAsync(()->{try(var socket=new Socket("127.0.0.1",port)){socket.setSoTimeout(5000);socket.getOutputStream().write(value);socket.shutdownOutput();int actual=socket.getInputStream().read();check(actual==value,"stream isolation, expected "+value+" got "+actual);check(socket.getInputStream().read()==-1,"concurrent half-close");}catch(Exception e){throw new RuntimeException(e);}}));}
    CompletableFuture.allOf(jobs.toArray(CompletableFuture[]::new)).get(10,TimeUnit.SECONDS);
 
    var duplicate=new Wire(b);check(!left.attach(duplicate,"quic")&&duplicate.ended,"replacement cannot interrupt active link");

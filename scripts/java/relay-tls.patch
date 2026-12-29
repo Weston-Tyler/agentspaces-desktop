@@ -1,0 +1,85 @@
+--- a/TlsTcpTransport.java
++++ b/TlsTcpTransport.java
+@@ -14,4 +14,5 @@
+  * limitations under the License.
+  */
++// Modified for AgentSpaces Desktop: time out silent TLS handshakes and close failed handoffs.
+ package ai.badmonkey.agentspaces.peering.transport;
+
+@@ -164,13 +165,41 @@
+         InetSocketAddress target = TcpTransport.parse(address);
+         SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket();
+-        socket.connect(target, 5_000);
+-        socket.setUseClientMode(true);
+-        socket.startHandshake();
+-        X509Certificate[] presented = remoteChainOf(socket);
+-        Optional<PeerId> attested = attestOf(presented);
+-        // The attestation above came from this handshake; forbid resuming the
+-        // session so it can never vouch for a later connection (ASF-021).
+-        socket.getSession().invalidate();
+-        return new TlsConnection(socket, attested, presented);
++        return establish(socket, target, null);
++    }
++
++    public static int handshakeTimeoutMillis() {
++        return 5_000;
++    }
++
++    /** Keep ownership until the dial returns or the listener accepts the connection. */
++    private TlsConnection establish(SSLSocket socket, InetSocketAddress target,
++                                    Consumer<TransportConnection> onAccept) throws IOException {
++        boolean handedOff = false;
++        try {
++            if (target != null) {
++                socket.connect(target, 5_000);
++                socket.setUseClientMode(true);
++            }
++            int previous = socket.getSoTimeout();
++            socket.setSoTimeout(handshakeTimeoutMillis());
++            socket.startHandshake();
++            socket.setSoTimeout(previous); // Established links may legitimately remain idle.
++            X509Certificate[] presented = remoteChainOf(socket);
++            Optional<PeerId> attested = attestOf(presented);
++            // This attestation only vouches for this handshake (ASF-021).
++            socket.getSession().invalidate();
++            TlsConnection connection = new TlsConnection(socket, attested, presented);
++            if (onAccept != null) onAccept.accept(connection);
++            handedOff = true;
++            return connection;
++        } finally {
++            if (!handedOff) {
++                try {
++                    socket.close();
++                } catch (IOException ignored) {
++                    // Preserve the original failure.
++                }
++            }
++        }
+     }
+
+@@ -178,4 +207,5 @@
+     public AutoCloseable listen(String bindAddress, Consumer<TransportConnection> onAccept)
+             throws IOException {
++        Objects.requireNonNull(onAccept, "onAccept");
+         Objects.requireNonNull(onAccept, "onAccept");
+         InetSocketAddress bind = TcpTransport.parse(bindAddress);
+@@ -193,16 +223,7 @@
+                     Thread.ofVirtual().name("tls-handshake").start(() -> {
+                         try {
+-                            socket.startHandshake();
+-                            X509Certificate[] presented = remoteChainOf(socket);
+-                            Optional<PeerId> attested = attestOf(presented);
+-                            // Attested by this handshake alone (ASF-021).
+-                            socket.getSession().invalidate();
+-                            onAccept.accept(new TlsConnection(socket, attested, presented));
+-                        } catch (IOException e) {
+-                            try {
+-                                socket.close();
+-                            } catch (IOException ignored) {
+-                                // Best effort.
+-                            }
++                            establish(socket, null, onAccept);
++                        } catch (IOException ignored) {
++                            // A failed handshake retires only its own socket.
+                         }
+                     });
