@@ -388,14 +388,31 @@ export async function createPairingHost({root,openViewer=localBridge,clock=Date.
       default:throw safeError('Choose a valid host action.');
     }
   });
-  const retry=async()=>{
-    if(closed||!store.state.enabled)return;
-    try{await control(recover);}catch{/* Keep the grant offline until this same interface is available. */}
+  // A returning interface may need time to bind both transports. Wait for
+  // that one background task before reporting readiness or taking a command.
+  // Keep concurrent owner writes subject to the usual exclusion check.
+  let recovery;
+  const retry=()=>{
+    if(closed||!store.state.enabled||recovery)return;
+    recovery=control(recover)
+      .catch(()=>{/* Wait for the same private interface on the next tick. */})
+      .finally(()=>{recovery=undefined;});
+    return recovery;
   };
   await retry();
   const timer=setInterval(retry,recoveryIntervalMs);
   timer.unref();
-  return {control,close:async()=>{closed=true;clearInterval(timer);await stopGateway();}};
+  return {
+    async control(body){
+      if(recovery)await recovery;
+      return control(body);
+    },
+    async close(){
+      closed=true;
+      clearInterval(timer);
+      await Promise.all([stopGateway(),recovery]);
+    }
+  };
 }
 
 export async function createPairingClient({root,clock=Date.now,enableQuic=true,allowLoopbackForTests=false}={}){

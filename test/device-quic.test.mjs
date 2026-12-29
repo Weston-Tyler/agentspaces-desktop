@@ -337,3 +337,26 @@ test('closing a viewer during QUIC startup does not start a fallback connection'
   assert.equal(c.seen.length,0);
   assert.equal(lateConnections,0);
 });
+
+test('an owner can disable the host while a returning network restores the listener',async t=>{
+  const c=await computers(t);
+  const original=await c.host();
+  await original.close();
+  const started=Promise.withResolvers();
+  let ready=false;
+  const h=await c.host({recoveryIntervalMs:25,canRecover:()=>{
+    if(!ready)return false;
+    started.resolve();
+    return true;
+  }});
+  assert.equal((await status(h)).online,false);
+  ready=true;
+  await started.promise;
+  const state=await h.control({action:'disable'});
+  assert.equal(state.enabled,false);
+  assert.equal(state.online,false);
+  assert.equal(state.quicAvailable,false);
+  await wait(60);
+  assert.equal((await status(h)).online,false);
+  assert.equal(c.seen.length,0);
+});
