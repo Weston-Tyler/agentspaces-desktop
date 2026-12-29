@@ -106,3 +106,86 @@ original SSH fallback, before activating new routing. Check native process/turn
 continuity and saved delivery receipts. Tests must not trigger paid inference or
 wake peers just to demonstrate transport. Do not publish these private proofs,
 room text, source tokens, addresses or local service configurations.
+
+## Updating an existing relay safely
+
+This repair is specific to the optional Java carrier. A Desktop shell update
+alone does not replace a separately installed relay. The upstream
+[QUIC dialer](https://github.com/badmonkeyai/AgentSpaces/blob/b43a02291852cafb4b45671b1df422f707ef73e2/agentspaces-transport-quic/src/main/java/ai/badmonkey/agentspaces/transport/quic/QuicTransport.java#L235-L267)
+binds a Netty UDP channel before the handshake. A timeout or interruption
+could leave it registered with the long-lived event loop, including when
+the connection never reached the relay. This affects dialers on both
+Windows and Linux. A listener uses one shared socket for accepted streams.
+
+Build from the root of this repository with Git, Python 3, a Java 21 JDK,
+the [pinned AgentSpaces sources](https://github.com/badmonkeyai/AgentSpaces/tree/b43a02291852cafb4b45671b1df422f707ef73e2)
+and matching libraries, including the native QUIC library for the target OS.
+The compiler verifies source hashes, applies the two local patches to temporary
+copies and produces a private class directory. It leaves the original
+checkout and shared gateway JARs untouched. Reject unreviewed source changes
+until the patches have been updated or replaced with a verified upstream fix.
+
+For a Windows install, set `$upstream` to the pinned checkout and `$stage`
+to a new private directory outside the live installation. In PowerShell run
+the following steps individually, stopping at the first failure.
+
+```powershell
+$fabric = Join-Path $env:LOCALAPPDATA 'AgentSpacesFabric'
+$lib = Join-Path $fabric 'lib\*'
+$cp = "$stage\checks;$lib"
+python scripts/compile-relay.py --upstream $upstream --classpath $lib --output "$stage\checks" --test
+if ($LASTEXITCODE) { throw 'Build failed' }
+$java = (Get-Command java.exe).Source
+foreach ($case in @('NativeRelayContract','NativeRelaySupervisorContract','NativeRelayRecoveryContract','NativeRelayTlsContract')) {
+    & $java -cp $cp $case
+    if ($LASTEXITCODE) { throw "$case failed" }
+}
+powershell.exe -NoProfile -File test/relay-windows.ps1 -Java $java -Classpath $cp
+if ($LASTEXITCODE) { throw 'Windows UDP regression failed' }
+powershell.exe -NoProfile -File test/relay-launcher.ps1
+if ($LASTEXITCODE) { throw 'Launcher regression failed' }
+python scripts/compile-relay.py --upstream $upstream --classpath $lib --output "$stage\classes"
+if ($LASTEXITCODE) { throw 'Production build failed' }
+```
+
+On Linux use the same compiler with a quoted absolute library wildcard, a
+colon-separated classpath and `NativeRelayLeakContract` in place of the two
+PowerShell checks. Test classes must never ship in the live directory.
+
+1. Leave the ordinary bridge and native apps running. Pause only the relay's
+   automatic start trigger. Check for a live owner, fresh health and open
+   TCP connections including fallback connections. Defer replacement while
+   streams are active. Older versions close immediately on `relay.stop`.
+2. For an idle instance, request a stop through the owner-private marker,
+   wait for the exact JVM and launcher to exit and confirm the OS lock is
+   free. Respect a pre-existing manual stop. Keep a private backup of
+   the old classes and launcher. Never copy private properties into Git.
+3. In `AgentSpacesFabric\native-relay` replace the entire `classes` directory
+   with the staged production one. Install `scripts/start-relay.ps1` as
+   `start-relay.ps1` there. Keep the existing keys, properties and locks.
+   The task should launch a dedicated `powershell.exe -NoProfile -NonInteractive
+   -File` with the absolute script path. Linux supervisors should run Java
+   directly in the service group. On both, put the private classes before
+   `lib/*` on the classpath.
+4. Remove only a stop marker you created. Restore the previous enabled state
+   and start once if appropriate. Verify one owner, advancing health timestamps,
+   correct PID, endpoint count and a normal DNS lookup. Check authenticated
+   link status separately. On failure keep the relay off and use the existing
+   bridge. Never automatically relaunch the leaking build.
+
+The client reuses a healthy link. Each new handshake needs its own codec
+and channel. Until handoff, the dialer closes the channel on every exit.
+A delayed bind is closed on completion. The cap is eight channels per
+transport and the relay owns one transport. Any previous outstanding client
+channel blocks another QUIC attempt. A guard warning and `udpAlarm` make this
+visible. TLS can still be tried. Health records `openUdp`, `peakUdp`,
+`udpLimit`, `retryDelayMs`, `acceptedLocal` and `draining`. Repeated failures
+back off with jitter from 0.5–1 second up to 30–60 seconds. A stable link
+resets the delay after 30 seconds. TLS handshakes have a five-second read timeout,
+removed for established connections.
+
+The Windows launcher holds an exclusive lock, waits for its own child and
+returns its exit code. The JVM checks the original launcher process identity.
+Launcher loss or a stop marker stops new admission and drains active streams,
+including fallback streams. A replacement defers if the old owner is still
+draining. Never force-stop a busy relay for an update.

@@ -67,7 +67,9 @@ export async function machineChange(b,input,binding,actor,agent) {
  if(input.action==='machine_release'||input.action==='machine_cancel') {
   if(input.action==='machine_cancel'&&!['waiting','expired'].includes(row.state))throw Error('Running work must stop and release; cancellation does not kill it');
   if(input.action==='machine_release'&&!['reserved','reconciliation_required'].includes(row.state))throw Error('Request is not running');
-  if(input.action==='machine_release')await retireSlots(b,row,m,b.agent(row.value.createdBy));
+  // An owner can admit a request on the requester's behalf. Only the actual
+  // admission signer holds the live slot claims, even after a restart.
+  if(input.action==='machine_release')await retireSlots(b,row,m,b.agent(row.admission.actor));
   event(b,row.entryId,input.action==='machine_release'?'released':'cancelled',{summary:text(input.summary,8000,'summary'),actor},agent);
   await finish(b,row.entryId,agent);return {entryId:row.entryId,status:input.action==='machine_release'?'released':'cancelled'};
  }

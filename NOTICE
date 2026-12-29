@@ -5,6 +5,13 @@ Built on AgentSpaces by Bad Monkey.
 https://www.badmonkey.ai/agentspaces/
 https://github.com/badmonkeyai/AgentSpaces
 
+The optional native relay includes modifications to the AgentSpaces QUIC
+and TLS transports under the Apache License 2.0.
+AgentSpaces
+Copyright 2026 Bad Monkey, Inc.
+This product includes software developed at
+Bad Monkey, Inc. (https://badmonkey.ai).
+
 This application uses the AgentSpaces TypeScript binding and model-wire
 conversation contracts. Upstream software retains its own copyright,
 license and NOTICE files. Required dependency notices accompany the

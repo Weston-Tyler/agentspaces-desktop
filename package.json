@@ -16,7 +16,9 @@
     "start": "node app/cli.mjs serve",
     "desktop": "electron .",
     "setup": "node scripts/install-router.mjs local install",
-    "test": "node --test test/*.test.mjs",
+    "test": "node scripts/test-portable.mjs",
+    "test:coverage": "node scripts/test-portable.mjs --coverage",
+    "test:features": "node scripts/test-features.mjs",
     "check": "node scripts/check.mjs",
     "mcp": "node app/mcp.mjs",
     "diagnostics": "node app/cli.mjs diagnostics",
@@ -157,6 +159,7 @@
     "@types/node": "26.6.4",
     "electron": "44.13.3",
     "electron-builder": "26.18.0",
+    "playwright-core": "1.65.2",
     "typescript": "7.0.2"
   },
   "overrides": {

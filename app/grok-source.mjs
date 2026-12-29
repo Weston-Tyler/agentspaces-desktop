@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { inspectProcess, nativeUuid, privateFile } from './native-session-hook.mjs';
 
 export const GROK_QUALIFIED_VERSION = '1.0.88';
-export const GROK_QUALIFIED_VERSIONS = Object.freeze([GROK_QUALIFIED_VERSION,'1.0.92']);
+export const GROK_QUALIFIED_VERSIONS = Object.freeze([GROK_QUALIFIED_VERSION,'1.0.92','1.0.97']);
 
 const sessionFrom = env => {
   const matches = env.split('\0').filter(value => value.startsWith('GROK_SESSION_ID='));

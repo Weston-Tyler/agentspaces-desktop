@@ -15,8 +15,10 @@ export const qualifiedNativeVersion = (host, provider, output) =>
   qualifiedVersions[host][provider].includes(observedVersion(output));
 // Native login probes are separate from a read-only SDK contract. Never turn
 // a CLI finding into a claim about account availability or MCP authority.
+// The newer CLI was verified for fresh, ephemeral Linux reviews only.
+const reviewedCodexLogins = process.platform === 'linux' ? ['0.173.0', '0.180.0'] : ['0.173.0'];
 export const reviewedLoginVersion = (provider, output) =>
-  (provider === 'claude' ? ['2.1.314', '2.1.316'] : provider === 'codex' ? ['0.173.0'] : [])
+  (provider === 'claude' ? ['2.1.314', '2.1.316'] : provider === 'codex' ? reviewedCodexLogins : [])
     .includes(observedVersion(output));
 export const nativeAdapterCompatible = tool => tool?.installed !== false &&
   (tool?.adapterCompatible === undefined ? tool?.versionMatches === true : tool.adapterCompatible === true);

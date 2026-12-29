@@ -79,6 +79,12 @@ test('Grok upgrades preserve loaded device credentials, approved runtimes and so
   const device = f.service.device(first.token);
   assert.deepEqual(device.entries,['/fixture/new/bootstrap.mjs','/fixture/old/bootstrap.mjs']);
   assert.equal(device.nativeRuntimes.length,2);
+  const current = {...options,nativeExecutable:'/fixture/grok-1.0.97',nativeVersion:'1.0.97',entry:'/fixture/current/bootstrap.mjs'};
+  assert.equal(f.service.issueGrokDevice(current).token,first.token);
+  const upgraded = f.service.device(first.token);
+  assert.deepEqual(upgraded.entries,[current.entry,...device.entries]);
+  assert.deepEqual(upgraded.nativeRuntimes.map(r=>r.version).sort(),['1.0.88','1.0.92','1.0.97']);
+  assert.throws(()=>f.service.issueGrokDevice({...current,nativeVersion:'9.9.9'}),{code:'grok_device_setup_unavailable'});
   assert.equal((await f.service.register(first.token,proof)).token,bound.token);
   f.engine.grant(id,{share:false});
   f.service.issueGrokDevice(options);
