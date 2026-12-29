@@ -83,7 +83,10 @@ export function privateAgent(identity,host,route){
   const agent=new Agent({keepAlive:true,maxCachedSessions:0,maxSockets:8,maxFreeSockets:2});
   const options=deviceCredentials(identity);
   const keep=agent.keepSocketAlive.bind(agent);
-  agent.keepSocketAlive=socket=>!(route?.due&&socket.deviceTransport==='tls')&&keep(socket);
+  // Keep the multiplexed QUIC connection. A completed stream must never
+  // carry the next HTTP request while a revoke or restart is closing it.
+  // Re-enter device attestation on a fresh stream instead of replaying a write.
+  agent.keepSocketAlive=socket=>socket.deviceTransport!=='quic'&&!route?.due&&keep(socket);
   const handshake=(tunnel,done)=>{
     if(route?.closed){
       tunnel?.destroy();

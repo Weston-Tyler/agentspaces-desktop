@@ -235,11 +235,9 @@ test('a TLS-only peer coexists with a QUIC viewer and revocation remains per dev
   await verifyRoute(h,older,b,'tls');
   await h.control({action:'revoke',id:a.viewerId});
   await assert.rejects(current.open(a.hostId));
-  const denied=await send(fast,'{"denied":true}').catch(()=>null);
-  if(denied){
-    assert.ok([403,502].includes(denied.status));
-    await denied.text();
-  }
+  const denied=await send(fast,'{"denied":true}');
+  assert.equal(denied.status,403,'A revoked device sees the host denial, not a stale stream failure');
+  await denied.text();
   await delivered(classic);
   await verifyRoute(h,older,b,'tls');
   assert.equal(c.seen.length,3);
