@@ -52,6 +52,16 @@ try {
   if ($installed -ne 0) { throw 'Fresh silent installation failed.' }
   $app = Join-Path $destination 'resources\app'
   $binary = Join-Path $destination 'resources\runtime\node.exe'
+  $helper = Join-Path $destination 'resources\runtime\device-quic.exe'
+  $notices = Join-Path $destination 'resources\runtime\DEVICE-QUIC-LICENSES.txt'
+  $manifest = Get-Content -Raw (Join-Path $destination 'resources\runtime\build-manifest.json') | ConvertFrom-Json
+  $protocol = & $helper --version
+  if ($LASTEXITCODE -ne 0 -or $protocol -cne 'agentspaces-device-quic/1' -or $protocol -cne $manifest.deviceQuic.protocol) {
+    throw 'Installed private pairing helper did not report the expected protocol.'
+  }
+  if ((Get-FileHash -LiteralPath $notices -Algorithm SHA256).Hash -ne $manifest.deviceQuic.licensesSHA256) {
+    throw 'Installed private pairing helper notices differ from the build manifest.'
+  }
   $uninstaller = Join-Path $destination 'Uninstall AgentSpaces Desktop.exe'
   if (!(Test-Path (Join-Path $destination 'AgentSpaces Desktop.exe')) -or !(Test-Path $uninstaller)) {
     throw 'Installed application or uninstaller is absent.'

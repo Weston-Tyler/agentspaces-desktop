@@ -34,6 +34,14 @@ jobs:
           NATIVE_TARGET: ${{ inputs.target }}
         run: node -e "if (({linux:'linux',win32:'windows',darwin:'macos'})[process.platform]+'-'+process.arch!==process.env.NATIVE_TARGET)throw Error('Wrong release host')"
       - run: npm ci
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Test and build the paired computer transport
+        working-directory: transport/device-quic
+        run: go test -mod=readonly -timeout 90s ./...
+      - run: npm run build:quic
       - run: npm run check
       - run: npm test
       - name: Package with platform credentials and verify

@@ -51,6 +51,8 @@ npm ci
 npm run desktop
 ```
 
+For [automatic QUIC between paired computers](docs/native-quic.md#pairing-in-desktop) in a source build, run `npm run build:quic` with Go 1.27 before launching. Without the helper, pairing uses encrypted HTTPS. The alpha.5 downloads predate automatic QUIC.
+
 On a fresh workspace, choose an app, review sharing and check a chat. Choose **Maybe later** to explore before connecting. [Three-step setup](docs/installer.md#first-run-on-a-new-computer) · [Headless setup](docs/headless.md) · [Connect another computer](docs/installer.md#connect-another-computer)
 
 <details>

@@ -39,6 +39,12 @@ These instructions apply to the **alpha.5 preview and current source build**. Th
 
 Sharing starts off. Turning it on opens a separate encrypted listener on the selected private IPv4 address. Supported ranges are `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `100.64.0.0/10`. Keep the companion itself on loopback. Do not forward either port to the internet. This setup requires an existing network route and creates no public listing or internet beacon.
 
+### Check how the computers are connected
+
+New builds include [automatic QUIC](native-quic.md#pairing-in-desktop) for private pairing. Both computers need a build with this feature. The alpha.5 installers predate it. Existing saved workspaces stay approved across an ordinary upgrade.
+
+Open a saved workspace and check a room. On the host, choose **Refresh** beside your approved computers. **Last transfer via QUIC** confirms a workspace request used QUIC. **Last transfer via TLS** means the original encrypted connection carried it. You can keep working either way. Desktop needs private TCP connectivity for setup and fallback. It automatically tries UDP on the same port and never needs a public firewall rule. An explicit SSH connection keeps using SSH.
+
 ### Manage or remove access
 
 - **Lost device or unknown request** — on the host, decline the request or cancel the outstanding invitation. Under **Share this workspace → Approved computers**, choose **Revoke** beside the correct device and confirm **Revoke access**. This disconnects it and blocks future access until a fresh approval. Previously viewed or copied information cannot be recalled.

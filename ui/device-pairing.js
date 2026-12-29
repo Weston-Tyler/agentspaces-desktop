@@ -52,13 +52,30 @@ if(api?.pairClient){
     }catch{failure(null,again);}
     finally{main.inert=false;running=false;}
   }
+  // A ready listener does not say which route carried a particular transfer.
+  function lastTransfer(device){
+    if(device?.transport==='quic')return 'Last transfer via QUIC';
+    if(device?.transport==='tls')return 'Last transfer via TLS';
+    return '';
+  }
   function machineList(id,title,devices,isHost){
     const list=el(id);
     list.replaceChildren();
     if(!devices?.length)return;
     const heading=document.createElement('h2');
     heading.textContent=title;
-    list.append(heading);
+    const row=document.createElement('div');
+    row.className='machine-heading';
+    row.append(heading);
+    if(isHost){
+      const refresh=document.createElement('button');
+      refresh.className='text';
+      refresh.textContent='Refresh';
+      refresh.setAttribute('aria-label','Refresh approved computers');
+      refresh.onclick=manage;
+      row.append(refresh);
+    }
+    list.append(row);
     for(const device of devices){
       const item=document.createElement('div');
       item.className='machine';
@@ -68,6 +85,13 @@ if(api?.pairClient){
       const description=document.createElement('small');
       description.textContent=isHost?(device.connected?'Connected':'Approved'):'This computer · '+device.label;
       info.append(name,description);
+      const route=lastTransfer(device);
+      if(route){
+        const transfer=document.createElement('small');
+        transfer.className='transfer';
+        transfer.textContent=route;
+        info.append(transfer);
+      }
       item.append(info);
       const add=(text,click,style)=>{
         const button=document.createElement('button');
@@ -126,6 +150,14 @@ if(api?.pairClient){
       el('listening').textContent=state.online?
         'Available on '+state.address+'. Invite only computers you control. They can read this workspace, send messages and update work.':
         'Reconnect to the network for '+state.address+' and check again. To change networks, turn off sharing first.';
+      if(state.online&&typeof state.quicAvailable==='boolean'){
+        const route=document.createElement('small');
+        route.className='route';
+        route.textContent=state.quicAvailable?
+          'This computer supports QUIC. Desktop uses TLS when QUIC can’t connect.':
+          'QUIC is unavailable here. Computers can still connect securely over TLS.';
+        el('listening').append(route);
+      }
       el('invite').hidden=!state.online;
       if(!state.online){
         const reconnect=()=>act(()=>host('enable',{address:state.address}),hostScreen,reconnect,'Reconnecting on the same network…');
@@ -226,6 +258,14 @@ if(api?.pairClient){
       if(!result.connected){failure('Couldn’t open the workspace.',()=>openDevice(id));return;}
       clearNotice();
       show('done');
+      // Read the local activity snapshot once. Older versions may omit it.
+      const token=waiting;
+      client('status').then(state=>{
+        if(token!==waiting||el('done').hidden)return;
+        const device=state?.devices?.find(d=>d.id===id);
+        const transfer=lastTransfer(device);
+        if(transfer)notice(transfer+(device.transport==='tls'?' (secure fallback).':'.'));
+      }).catch(()=>{});
     },()=>openDevice(id),'Opening your workspace…');
   }
   el('request').oninput=clearNotice;

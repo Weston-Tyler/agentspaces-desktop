@@ -64,7 +64,7 @@ export const catalog = [
   feature("remote", "Route remote work, follow the selected host and recover the companion link", "remote-host-compatibility",
     "companion-host-routing companion-link companion-runtime companion-picker remote-host native-ssh-carrier", "companion-link-browser"),
   feature("devices", "Pair another computer and enforce expiry and revocation", "installer",
-    "device-pairing device-pairing-owner local-relay", "device-pairing-browser"),
+    "device-pairing device-pairing-owner device-quic local-relay", "device-pairing-browser"),
   feature("partners", "Control partner invitations, encrypted questions and scoped replies", "partner-spaces",
     "company-federation partner-room business-agent business-managed business-participant-tools", "federation-browser"),
   feature("desktop", "Navigate the Desktop shell and preserve the owner session", "walkthrough",

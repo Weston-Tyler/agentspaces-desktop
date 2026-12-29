@@ -1,5 +1,6 @@
 // Optional owner-to-owner viewer. The companion HTTP listener, registration
 // devices, provider logins and permission system all stay on the host.
+import {hostQuic,viewerQuic} from './device-quic.mjs';
 import {randomBytes,randomInt,timingSafeEqual} from 'node:crypto';
 import {networkInterfaces} from 'node:os';
 import {isIPv4} from 'node:net';
@@ -97,10 +98,10 @@ function exchange(url,options,body,timeout) {
   });
 }
 const endpoint=host=>'https://'+host.address+':'+host.port;
-async function command(agent,host,action,data={}){
+async function command(agent,host,action,data={},signal){
   const body=Buffer.from(JSON.stringify(data));
   const res=await exchange(new URL(reserved+action,endpoint(host)),{
-    agent,method:'POST',signal:AbortSignal.timeout(11000),headers:{'content-type':'application/json'}
+    agent,method:'POST',signal:signal?AbortSignal.any([signal,AbortSignal.timeout(11000)]):AbortSignal.timeout(11000),headers:{'content-type':'application/json'}
   },body,9000);
   const text=await read(res,1024);
   if(res.statusCode===429)throw safeError('Too many attempts. Wait a minute before trying again.');
@@ -146,7 +147,9 @@ async function forward(req,res,origin,target,agent,secret,stillAllowed){
     if(response.headers[name]!==undefined)safe[name]=response.headers[name];
   }
   res.writeHead(response.statusCode,safe);
+  const transport=response.socket?.deviceTransport;
   await pipeline(response,res);
+  return transport;
 }
 function controls(fn){
   let busy=false;
@@ -163,10 +166,12 @@ function controls(fn){
 
 const localBridge=async opts=>(await import('./companion-link.mjs')).openLocalViewer(opts);
 export async function createPairingHost({root,openViewer=localBridge,clock=Date.now,
-  interfaces=networkInterfaces,allowLoopbackForTests=false,recoveryIntervalMs=15_000,canRecover=()=>true}={}){
+  interfaces=networkInterfaces,enableQuic=true,allowLoopbackForTests=false,recoveryIntervalMs=15_000,canRecover=()=>true}={}){
   const store=deviceStore(root,'host');
   const list=()=>privatePairingInterfaces(interfaces(),allowLoopbackForTests);
   const clients=new Map(),sockets=new Map(),failures=new Map(),activity=new Map();
+  const routes=new Map();
+  let quic,inner,life;
   let gateway,invite,pending,attempts=0,closed=false;
   const approved=id=>!closed&&store.state.enabled&&store.state.devices.some(d=>d.id===id);
   function expire(){
@@ -178,10 +183,10 @@ export async function createPairingHost({root,openViewer=localBridge,clock=Date.
   function status(){
     expire();
     const {enabled,address,port,devices}=store.state;
-    return {enabled,online:online(),address,port,interfaces:list(),
+    return {enabled,online:online(),quicAvailable:!!quic?.available,address,port,interfaces:list(),
       pending:pending?{id:pending.id,label:pending.label,expiresAt:pending.expiresAt,code:pending.code}:null,
       inviteExpiresAt:invite?.expiresAt??0,
-      devices:devices.map(({id,label,pairedAt})=>({id,label,pairedAt,lastSeenAt:activity.get(id)??0,connected:!!sockets.get(id)?.size}))};
+      devices:devices.map(({id,label,pairedAt})=>({id,label,pairedAt,lastSeenAt:activity.get(id)??0,transport:routes.get(id)??null,connected:!!sockets.get(id)?.size}))};
   }
   async function disconnect(id){
     for(const socket of sockets.get(id)??[])socket.destroy();
@@ -196,6 +201,9 @@ export async function createPairingHost({root,openViewer=localBridge,clock=Date.
   async function stopGateway(){
     invite=pending=null;
     const old=gateway;gateway=null;
+    life?.abort();
+    await Promise.all([quic?.close(),stop(inner)]);
+    quic=inner=life=undefined;
     const ids=new Set([...clients.keys(),...sockets.keys()]);
     await Promise.all([stop(old),...[...ids].map(disconnect)]);
   }
@@ -235,7 +243,10 @@ export async function createPairingHost({root,openViewer=localBridge,clock=Date.
       const existing=store.state.devices.find(d=>d.id===id);
       if(approved(id)&&(!data?.ref||same(existing.ref,data.ref))){
         activity.set(id,clock());
-        return statusBody(res,200,{state:'paired'});
+        // Advertise the short-lived channel only over the original approved
+        // device connection, never in an invitation, owner status or saved grant.
+        const upgrade=data?.quic===1&&quic?.available;
+        return statusBody(res,200,{state:'paired',...(upgrade?{quic:quic.offer}:{})});
       }
       if(pending?.id!==id||!same(pending.ref,data?.ref))return error(res,403,denied);
     }else if(action==='cancel'){
@@ -255,40 +266,67 @@ export async function createPairingHost({root,openViewer=localBridge,clock=Date.
     statusBody(res,200,{state:'pending',ref:pending.ref,code:pending.code,expiresAt:pending.expiresAt});
   }
   async function serve(server,req,res){
-    const active=()=>server===gateway&&online()&&!closed;
+    const active=()=>(server===gateway||(server===inner&&quic?.available))&&online()&&!closed;
     try{
       const id=req.socket.deviceId;
       const origin=endpoint(store.state);
       if(!active()||!id||req.headers.host!==new URL(origin).host||req.headersDistinct.host?.length!==1)
         return error(res,403,denied);
-      if(req.url.startsWith(reserved))return await pairing(id,req,res,active);
+      if(req.url.startsWith(reserved))return server===gateway?
+        await pairing(id,req,res,active):error(res,403,denied);
       if(!approved(id)||!validRequest(req,origin))return error(res,403,denied);
       const {bridge,ref}=await viewer(id);
       activity.set(id,clock());
       try{await forward(req,res,origin,bridge.address,undefined,bridge.secret,
-        ()=>active()&&approved(id)&&clients.get(id)===ref);}
+        ()=>active()&&approved(id)&&clients.get(id)===ref);
+        if(active()&&approved(id)&&res.statusCode===200)routes.set(id,server===inner?'quic':'tls');
+      }
       finally{release(id,ref);}
     }catch{error(res,502,unavailable);}
   }
-  async function start(address,port){
-    const network=list().find(i=>i.address===address);
-    need(network,'Choose an available private network address.');
+  function secureServer(carrier){
     const server=guarded(https.createServer({...deviceCredentials(store.identity()),requestCert:true,
       handshakeTimeout:7000},(req,res)=>void serve(server,req,res)));
     server.on('secureConnection',socket=>{
       const id=attestedDevice(socket);
-      if(!id||!online()||server!==gateway||closed)return socket.destroy();
+      if(!id||!online()||server!==(carrier?inner:gateway)||closed)return socket.destroy();
       socket.deviceId=id;
       if(!sockets.has(id))sockets.set(id,new Set());
       const group=sockets.get(id);group.add(socket);
       socket.once('close',()=>{group.delete(socket);if(!group.size&&sockets.get(id)===group)sockets.delete(id);});
     });
+    return server;
+  }
+  async function offerQuic(){
+    if(!enableQuic||!online()||closed||quic?.available)return;
+    await stop(inner);
+    const controller=life,server=secureServer(true);
+    try{
+      // The helper can reach only this ephemeral loopback entry point.
+      // It reuses all the same certificate, revocation and request checks.
+      await listen(server,loopback,0);
+      const channel=await hostQuic({address:store.state.address,port:store.state.port,
+        target:server.address().port,signal:controller.signal});
+      if(!channel||closed||controller!==life){
+        await channel?.close();
+        await stop(server);
+        return;
+      }
+      inner=server;quic=channel;
+    }catch{await stop(server);}
+  }
+  async function start(address,port){
+    const network=list().find(i=>i.address===address);
+    need(network,'Choose an available private network address.');
+    const server=secureServer(false);
     await listen(server,address,port);
     try{
       need(!closed);
       if(!store.state.enabled||store.state.port!==server.address().port||store.state.address!==address||store.state.network!==network.label)
         store.write({enabled:true,address,network:network.label,port:server.address().port});
       gateway=server;
+      life=new AbortController();
+      await offerQuic();
     }catch(e){await stop(server);throw e;}
   }
   // Serialize recovery with approval and disable operations. An address reused
@@ -306,6 +344,7 @@ export async function createPairingHost({root,openViewer=localBridge,clock=Date.
         return;
       }
       if(!online())await start(address,port);
+      else await offerQuic();
       return;
     }
     switch(body.action){
@@ -344,7 +383,7 @@ export async function createPairingHost({root,openViewer=localBridge,clock=Date.
         need(store.state.devices.some(d=>d.id===body.id));
         store.write({devices:store.state.devices.filter(d=>d.id!==body.id)});
         if(pending?.id===body.id)pending=null;
-        activity.delete(body.id);
+        activity.delete(body.id);routes.delete(body.id);
         await disconnect(body.id);return status();
       default:throw safeError('Choose a valid host action.');
     }
@@ -359,17 +398,17 @@ export async function createPairingHost({root,openViewer=localBridge,clock=Date.
   return {control,close:async()=>{closed=true;clearInterval(timer);await stopGateway();}};
 }
 
-export async function createPairingClient({root,clock=Date.now,allowLoopbackForTests=false}={}){
-  const store=deviceStore(root,'client'),links=new Map(),activity=new Map();
+export async function createPairingClient({root,clock=Date.now,enableQuic=true,allowLoopbackForTests=false}={}){
+  const store=deviceStore(root,'client'),links=new Map(),activity=new Map(),routes=new Map();
   let closed=false,pending=null;
   const destination=data=>hostInfo(data,allowLoopbackForTests);
   const paired=id=>store.state.devices.find(device=>device.id===id);
   const status=()=>({devices:store.state.devices.map(({id,label,address,pairedAt})=>
-    ({id,label,address,pairedAt,lastSeenAt:activity.get(id)??0})),
+    ({id,label,address,pairedAt,lastSeenAt:activity.get(id)??0,transport:routes.get(id)??null})),
     pending:pending?{id:pending.id,label:pending.label,address:pending.address,code:pending.code,expiresAt:pending.expiresAt}:null});
-  async function contact(target,action,data){
+  async function contact(target,action,data,signal){
     const agent=privateAgent(store.identity(),destination(target));
-    try{return await command(agent,target,action,data);}
+    try{return await command(agent,target,action,data,signal);}
     finally{agent.destroy();}
   }
   const control=controls(async body=>{
@@ -415,7 +454,7 @@ export async function createPairingClient({root,clock=Date.now,allowLoopbackForT
       case 'forget':{
         need(paired(body.id));
         store.write({devices:store.state.devices.filter(i=>i.id!==body.id)});
-        activity.delete(body.id);
+        activity.delete(body.id);routes.delete(body.id);
         await Promise.allSettled([...links].filter(([,id])=>id===body.id).map(([close])=>close()));
         return status();
       }
@@ -426,29 +465,36 @@ export async function createPairingClient({root,clock=Date.now,allowLoopbackForT
     const saved=paired(id);
     need(!closed&&!signal?.aborted&&saved);
     const host=destination(saved);
-    const agent=privateAgent(store.identity(),host);
-    let address,closing;
+    let address,closing,agent,route;
     const secret=randomBytes(32).toString('hex');
     const active=()=>!closed&&!closing&&!signal?.aborted&&paired(id)===saved;
     const server=guarded(http.createServer(async(req,res)=>{
       if(!active()||!same(req.headers['x-agentspaces-link'],secret))return error(res,403,denied);
       try{
-        await forward(req,res,address,endpoint(host),agent,undefined,active);
-        if(res.statusCode===200)activity.set(id,clock());
+        const transport=await forward(req,res,address,endpoint(host),agent,undefined,active);
+        if(active()&&res.statusCode===200){
+          activity.set(id,clock());routes.set(id,transport);
+        }
       }catch{error(res,502,unavailable);}
     }));
     const close=()=>{
       if(closing)return closing;
       signal?.removeEventListener('abort',close);
-      links.delete(close);agent.destroy();
-      closing=stop(server);
+      links.delete(close);agent?.destroy();
+      closing=Promise.all([stop(server),route?.close()]);
       return closing;
     };
     links.set(close,id);
     signal?.addEventListener('abort',close,{once:true});
     try{
-      const response=await command(agent,host,'status');
-      need(active()&&response.state==='paired');
+      const check=async signal=>{
+        const response=await contact(host,'status',enableQuic?{quic:1}:{},signal);
+        need(active()&&response.state==='paired');
+        return response.quic;
+      };
+      const offer=await check(signal);
+      if(enableQuic)route=viewerQuic(host,offer,check);
+      agent=privateAgent(store.identity(),host,route);
       await listen(server,loopback,0);
       if(!active()){await stop(server);throw safeError(denied);}
       activity.set(id,clock());

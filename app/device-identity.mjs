@@ -79,11 +79,19 @@ export function attestedDevice(socket) {
 
 // A new HTTP socket is not handed to Node's request writer until after the
 // pinned PeerID check. No bearer token is sent during the handshake.
-export function privateAgent(identity,host){
+export function privateAgent(identity,host,route){
   const agent=new Agent({keepAlive:true,maxCachedSessions:0,maxSockets:8,maxFreeSockets:2});
   const options=deviceCredentials(identity);
-  agent.createConnection=(_options,done)=>{
-    const socket=connect({...options,host:host.address,port:host.port});
+  const keep=agent.keepSocketAlive.bind(agent);
+  agent.keepSocketAlive=socket=>!(route?.due&&socket.deviceTransport==='tls')&&keep(socket);
+  const handshake=(tunnel,done)=>{
+    if(route?.closed){
+      tunnel?.destroy();
+      return done(Error('Private connection closed.'));
+    }
+    const socket=connect({...options,host:host.address,port:host.port,
+      ...(route?{signal:route.signal}:{}),...(tunnel?{socket:tunnel}:{})});
+    socket.deviceTransport=tunnel?'quic':'tls';
     const fail=()=>{socket.destroy();done(Error('Private connection failed.'));};
     socket.once('error',fail);
     const timeout=()=>socket.destroy(Error('Handshake timed out.'));
@@ -92,9 +100,15 @@ export function privateAgent(identity,host){
       socket.off('error',fail);
       socket.off('timeout',timeout);
       socket.setTimeout(0);
-      if(attestedDevice(socket)!==host.id)return fail();
+      if(route?.closed||attestedDevice(socket)!==host.id)return fail();
       done(null,socket);
     });
+  };
+  agent.createConnection=(_options,done)=>{
+    if(!route)return handshake(null,done);
+    // Only a new socket can fall back. The request writer never receives
+    // an unverified connection and a dispatched operation is never retried.
+    route.connect().then(tunnel=>handshake(tunnel,done)).catch(()=>done(Error('Private connection failed.')));
   };
   return agent;
 }

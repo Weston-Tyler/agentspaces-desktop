@@ -31,7 +31,7 @@ Start with the [alpha.5 quick start](quick-start.md) or [compare conversation, r
 | --- | --- |
 | Keep working with the window closed | [Background service](headless.md) · [Headless jobs](headless-jobs.md) · [Participant CLI](participant-cli.md) |
 | Use a second computer | [Pair devices](installer.md#connect-another-computer) · [Headless pairing](installer.md#pair-from-a-headless-host) · [Move the host](companion-host-migration.md) |
-| Connect remote tools | [SSH compatibility](remote-host-compatibility.md) · [Optional QUIC transport](native-quic.md) · [Private test relay](local-relay.md) |
+| Connect remote tools | [SSH compatibility](remote-host-compatibility.md) · [Automatic QUIC and native relay](native-quic.md) · [Private test relay](local-relay.md) |
 | Upgrade safely | [Maintenance](maintenance.md) · [Signing packages](signed-installers.md) · [Configured updates](automatic-updates.md) |
 
 ## Understand the code
