@@ -56,7 +56,6 @@ try {
     $options.WorkingDirectory=$stage
     $options.UseShellExecute=$false
     $options.CreateNoWindow=$true
-    $options.RedirectStandardInput=$true
     $options.RedirectStandardOutput=$true
     $options.RedirectStandardError=$true
     $process=[Diagnostics.Process]::Start($options)
@@ -97,15 +96,13 @@ try {
             if ($null -eq $warm -and $count -eq 1 -and (++$warmCount) -ge 3) {
                 $warm=$observed.HandleCount
                 $sinkPort=$endpoints[0].LocalPort
-                $process.StandardInput.BaseStream.WriteByte(87) # W
-                $process.StandardInput.BaseStream.Flush()
+                [IO.File]::WriteAllText((Join-Path $stage 'sampled-warm'),'')
             }
             if ($null -eq $retried -and $text -match 'phase=retried' -and
                 $count -eq 1 -and (++$retriedCount) -ge 3) {
                 if ($endpoints[0].LocalPort -ne $sinkPort) { throw 'The original sink was replaced' }
                 $retried=$observed.HandleCount
-                $process.StandardInput.BaseStream.WriteByte(82) # R
-                $process.StandardInput.BaseStream.Flush()
+                [IO.File]::WriteAllText((Join-Path $stage 'sampled-retried'),'')
             }
             if ($null -ne $idleSince) {
                 if ($count -gt 0 -and $endpoints.LocalPort -notcontains $sinkPort) {

@@ -191,6 +191,17 @@ public final class NativeRelayLeakContract {
         }
     }
 
+    static void awaitObservation(String phase) throws Exception {
+        // A fresh working directory belongs to this child and its sampler.
+        // Windows console encodings can add a preamble to redirected stdin.
+        Path marker = Path.of("sampled-" + phase);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        while (!Files.isRegularFile(marker)) {
+            require(System.nanoTime() < deadline, "Missing observation of " + phase);
+            Thread.sleep(25);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         // The Windows sampler reads the endpoint table and handle count
         // separately. Do not let the next group of workers race those reads.
@@ -207,7 +218,7 @@ public final class NativeRelayLeakContract {
             var warm = sample();
             if (LINUX) require(warm.udp == 1, "Warm-up left sockets other than the silent sink");
             report("warm", client, 0, warm);
-            if (sampled) require(System.in.read() == 'W', "Missing warm-up observation");
+            if (sampled) awaitObservation("warm");
             else if (!LINUX) Thread.sleep(1500);
             for (int i = 1; i <= ATTEMPTS; i++) {
                 timeout(client, endpoint, 25);
@@ -224,7 +235,7 @@ public final class NativeRelayLeakContract {
             if (!LINUX) {
                 // Compare like-for-like before the extra interruption workers start.
                 report("retried", client, ATTEMPTS, sample());
-                if (sampled) require(System.in.read() == 'R', "Missing retry observation");
+                if (sampled) awaitObservation("retried");
                 else Thread.sleep(2000);
             }
             interruptsAndLimit(client, endpoint, sink);
