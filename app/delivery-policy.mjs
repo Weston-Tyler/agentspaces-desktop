@@ -66,29 +66,77 @@ export function changeDeliveryPolicy(engine,input) {
   return deliveryPolicy(engine);
 }
 
+function isBroad(message,target) {
+  return target.implicitSubscription || message.audienceBroadcast || message.targets.length > 1 ||
+    message.deliveryClass === 'broadcast' || /(?:^|\s)@(?:all\b|topic\(|recent\()/i.test(message.text);
+}
+
+export function wakeHoldReason(message,target) {
+  if (isBroad(message,target)) return;
+  const code = target.status === 'held-for-digest' && target.deliveryMode === 'digest' && !target.nativeQueue
+    ? target.reasonCode
+    : target.status === 'available-in-native-inbox' && target.nativeQueue?.state === 'held'
+      ? target.nativeQueue.reason : null;
+  if (['quiet_daily_limit','quiet_thread_limit','quiet_cooldown'].includes(code)) return code;
+}
+
+export function wakeReservation(message,target,reservations,now) {
+  const recipient = hash(target.sessionId);
+  const fingerprint = hash([message.source?.sessionId??'desktop-owner',recipient,target.destination,
+    message.replyTo ?? null,message.text.trim()]);
+  const duplicate = reservations.some(r=>r.requestId===target.requestId ||
+    (r.fingerprint===fingerprint && now-r.at < duplicateWindow));
+  return {recipient,fingerprint,duplicate};
+}
+
 // Called once, synchronously, after room/grant checks and before a new native
 // effect. No wake is inferred from a receipt. Recovery owns the same reservation.
-export function admitPeerWake(engine,message,target,{requireBudget=false}={}) {
-  if (!requireBudget && (!message.source?.sessionId || message.nativeOwnerDecision || message.continuation ||
+export function admitPeerWake(engine,message,target,{requireBudget=false,ownerOnce=false}={}) {
+  if (!ownerOnce && !requireBudget && (!message.source?.sessionId || message.nativeOwnerDecision || message.continuation ||
       engine.store.data.deliveryPolicy?.settings?.enabled !== true)) return true;
   const now = engine.clock();
   const state = snapshot(engine,now);
   const {settings,reservations,reasons} = state;
-  const recipient = hash(target.sessionId);
-  const fingerprint = hash([message.source?.sessionId??'desktop-owner',recipient,target.destination,
-    message.replyTo ?? null,message.text.trim()]);
-  const broad = target.implicitSubscription || message.audienceBroadcast || message.targets.length > 1 ||
-    message.deliveryClass === 'broadcast' || /(?:^|\s)@(?:all\b|topic\(|recent\()/i.test(message.text);
+  const {recipient,fingerprint,duplicate} = wakeReservation(message,target,reservations,now);
+  const broad = isBroad(message,target);
   const today = reservations.filter(r=>r.at >= Math.floor(now/day)*day);
   let reason;
   if (broad && settings.digestBroadcasts) reason = 'quiet_broadcast';
-  else if (reservations.some(r=>r.requestId===target.requestId ||
-    (r.fingerprint===fingerprint && now-r.at < duplicateWindow))) reason = 'quiet_duplicate';
+  else if (duplicate) reason = 'quiet_duplicate';
   else if (today.length >= settings.dailyLimit) reason = 'quiet_daily_limit';
   else if (today.filter(r=>r.recipient===recipient).length >= settings.perThreadLimit) reason = 'quiet_thread_limit';
   else if (reservations.some(r=>r.recipient===recipient && now-r.at < settings.cooldownMinutes*60000))
     reason = 'quiet_cooldown';
 
+  if (ownerOnce) {
+    // Attach the audit receipt and consume the exception before touching the
+    // transport. Never reopen a target on a timeout or uncertain submission.
+    const reasonCode = wakeHoldReason(message,target);
+    if (!reasonCode || target.wakeException || reason === 'quiet_duplicate')
+      throw Error('This notification is ineligible or already reserved.');
+    const prior = {...target};
+    target.wakeException = {reasonCode,at:now};
+    if (target.nativeQueue) {
+      target.nativeQueue = {...target.nativeQueue,state:'pending',at:now};
+      delete target.nativeQueue.reason;
+    } else {
+      target.status = 'dispatch-allocated';
+      delete target.reasonCode;
+      delete target.reason;
+      delete target.deliveryMode;
+      delete target.undispatched;
+      if (target.destination === 'main') target.quietQueueOnly = true;
+    }
+    reservations.push({at:now,recipient,fingerprint,requestId:target.requestId});
+    try { persist(engine.store,state); }
+    catch (error) {
+      delete target.wakeException;
+      delete target.quietQueueOnly;
+      Object.assign(target,prior);
+      throw error;
+    }
+    return true;
+  }
   if (reason) {
     reasons[reason] = (reasons[reason] ?? 0) + 1;
     Object.assign(target,{status:'held-for-digest',deliveryMode:'digest',undispatched:true,

@@ -30,7 +30,34 @@ try{
   await click('Save wake limits');await page.getByText('Wake limits saved.').waitFor();
   await page.reload();await click('Wake limits');
   assert.equal(await page.getByLabel('Per thread per day').inputValue(),'2');
-  await shot('wake-limits');await click('Interoperability');
+  await page.getByText('No eligible messages are waiting.').waitFor();
+  // No real sessions. Exercise the review and cancel/confirm path against one
+  // simulated held receipt. The real owner endpoints run in feature-delivery.
+  const approval={id:'room',messageId:'message',requestId:'request',key:'key'};
+  const item={approval,from:{title:'API review',alias:'claude1'},to:{title:'Retry tests',alias:'codex1'},
+    text:'<button>Untrusted question</button>',room:'Checkout',destination:'main',reason:'Quiet interval',at:new Date().toISOString()};
+  const attempts=[];
+  await page.route('**/api/ecosystem/held-wakes',r=>r.fulfill({json:attempts.length?
+    {total:0,items:[]}:{total:1,items:[item]}}));
+  await page.route('**/api/ecosystem/allow-wake',r=>{
+    attempts.push(r.request().postDataJSON());
+    return r.fulfill({json:{state:'pending',policy:{enabled:true,reserved:1,suppressed:1,remaining:23}}});
+  });
+  await click('Refresh held messages');
+  await page.locator('.eco-held summary').click();
+  assert.equal(await page.locator('.eco-held blockquote').textContent(),item.text);
+  assert.equal(await page.locator('.eco-held blockquote button').count(),0);
+  page.once('dialog',d=>d.dismiss());
+  await click('Allow one wake');
+  assert.equal(attempts.length,0);
+  await shot('wake-limits');
+  page.once('dialog',d=>d.accept());
+  await click('Allow one wake');
+  await page.getByText(/Notification pending/).waitFor();
+  assert.deepEqual(attempts,[approval]);
+  assert.equal(await page.getByLabel('Per thread per day').inputValue(),'2');
+  assert.equal(await page.locator('.eco-held details').count(),0);
+  await click('Interoperability');
   const download=page.waitForEvent('download');await click('Download A2UI JSON');
   const f=await download;await page.getByLabel('Choose JSON').setInputFiles(await f.path());
   await page.locator('.eco article').getByText('AgentSpaces connection report').waitFor();

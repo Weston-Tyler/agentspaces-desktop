@@ -75,6 +75,62 @@ export function mountEcosystem(container,{api,notice,page}){
    }]],0);
  }else network(root,api,notice);
 }
+function heldWakeReview(box,api,update) {
+ const section=panel(box,'Held messages','Review direct questions and replies from the last 24 hours. You can allow one extra notification without changing your limits.');
+ const list=el('div'),feedback=el('p'),pager=el('div');
+ feedback.setAttribute('role','status');
+ const refresh=button('Refresh held messages',()=>load());
+ section.append(feedback,list,pager,refresh);
+ const results={
+   accepted:'The native client accepted the notification. Check the room for an answer.',
+   pending:'Notification pending. Check the delivery receipt before following up.',
+   waiting:'Waiting for the original connection.',
+   replied:'The recipient has already replied.',
+   'not-sent':'No notification was submitted. Check the original connection.',
+   'side-unavailable':'Side chat unavailable. The message remains in the room.',
+ };
+ let sequence=0;
+ const renderItem=item=>{
+   const details=el('details'),summary=el('summary');
+   const label=m=>el('bdi',(m.title||m.provider)+' (@'+m.alias+')');
+   summary.append(label(item.from),' → ',label(item.to),tag(item.destination==='side'?'Side chat':'Main thread'));
+   const reason=el('p',item.reason+' · '+date(item.at));
+   const body=el('blockquote',item.text);
+   body.dir='auto';
+   const allow=button('Allow one wake',async()=>{
+     if(!window.confirm('Allow one notification for this message? It can use your provider allowance. This does not approve work or raise future limits.'))return;
+     ++sequence;
+     list.replaceChildren();pager.replaceChildren();refresh.disabled=true;
+     feedback.textContent='Requesting one notification…';
+     try{
+       const result=await api('ecosystem/allow-wake',item.approval);
+       update(result.policy);
+       await load(0,results[result.state]||'Submission unconfirmed. Check the original receipt before following up.');
+     }catch(e){
+       feedback.textContent=(e.message||'Submission unconfirmed.')+' Check the original message before trying again.';
+     }finally{refresh.disabled=false}
+   },true);
+   const room=el('p');room.append('Room · ',el('bdi',item.room));
+   details.append(summary,reason,room,body,el('small','The original sender stays on the message. This may use a model turn. The attempt counts even if delivery fails.'),allow);
+   list.append(details);
+ };
+ async function load(offset=0,note=''){
+   const current=++sequence;
+   feedback.textContent=note||'Checking held messages…';
+   list.replaceChildren();pager.replaceChildren();
+   try{
+     const page=await api('ecosystem/held-wakes',{offset});
+     if(current!==sequence||!box.isConnected)return;
+     for(const item of page.items)renderItem(item);
+     feedback.textContent=[note,page.total?(page.items.length?(offset+1)+'–'+(offset+page.items.length)+' of '+page.total:'No more held messages.'):'No eligible messages are waiting.'].filter(Boolean).join(' ');
+     if(offset) pager.append(button('Newer messages',()=>load(Math.max(0,offset-page.pageSize))));
+     if(offset+page.items.length<page.total)pager.append(button('Older messages',()=>load(offset+page.items.length)));
+   }catch(e){if(current===sequence)error(feedback,e)}
+ }
+ list.className='eco-held';
+ void load();
+ return load;
+}
 async function network(root,api,notice){
  const status=el('p','Checking saved connections…');status.setAttribute('role','status');root.append(status);
  try{
@@ -168,11 +224,12 @@ async function network(root,api,notice){
    for(const [name,title,max] of [['dailyLimit','Per day (UTC)',500],['perThreadLimit','Per thread per day',100],['cooldownMinutes','Quiet minutes',1440]]){
      const i=el('input');i.name=name;i.required=true;i.type='number';i.min=0;i.max=max;i.value=p[name];fields.append(field(title,i));
    }
-   const receipt=el('p');receipt.setAttribute('role','status');const render=()=>{receipt.textContent=data.policy.reserved+' wakes reserved · '+data.policy.suppressed+' saved quietly today. A reservation counts an attempt. Check provider bills for charges.'};
+   const receipt=el('p');receipt.setAttribute('role','status');const render=()=>{receipt.textContent=data.policy.reserved+' wakes reserved · '+data.policy.suppressed+' holds today. Only reserved attempts count toward the limits. The daily allowance covers all senders and resets at 00:00 UTC.'};
+   const refreshHeld=heldWakeReview(box,api,policy=>{data.policy=policy;summary();render()});
    render();form.append(receipt);const save=el('button','Save wake limits','eco-primary');line(form,save,link('digest','Read digest'),link('usage','Usage'));
    form.onsubmit=async e=>{e.preventDefault();save.disabled=true;try{
      const read=Object.fromEntries([...form.elements].filter(i=>i.name).map(i=>[i.name,i.type==='checkbox'?i.checked:i.valueAsNumber]));
-     data.policy=await api('ecosystem/policy',read);summary();render();notice('Wake limits saved.');
+     data.policy=await api('ecosystem/policy',read);summary();render();void refreshHeld();notice('Wake limits saved.');
    }catch(e){error(receipt,e)}finally{save.disabled=false}};
  }],['Interoperability',box=>{
    const section=panel(box,'Inspect a card or view','Open a local A2A agent card or a text-only A2UI surface. Advertised skills are unverified. No endpoints, actions or external content are loaded.');

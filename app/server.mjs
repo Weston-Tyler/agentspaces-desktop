@@ -56,7 +56,8 @@ import { ChannelHub } from "./channel-hub.mjs";
 import { ensureDesktopDiscovery } from "./desktop-discovery.mjs";
 import { connectAllOwnedWork } from "./connect-all.mjs";
 import { CodexDiscussionHub } from "./codex-discussions.mjs";
-import { routeConversation, messageDelivery, readGrokInbox } from "./conversation-routing.mjs";
+import { heldWakes } from './held-wakes.mjs';
+import { allowHeldWake, routeConversation, messageDelivery, readGrokInbox } from "./conversation-routing.mjs";
 import { ParticipantConnections } from "./participant-connection.mjs";
 import { SourceBindings } from './source-bindings.mjs';
 import { resolveNativeSourceMetadata } from './native-source-metadata.mjs';
@@ -344,6 +345,12 @@ export async function startServer({
     if (url.pathname === '/api/device-pairing' && !isAdmin) {
       json(res, 403, {error:'Local administration required'}); return;
     }
+    // A participant credential must never borrow a browser's owner cookie.
+    // The paired companion viewer cannot manage wake policy, either.
+    if (url.pathname.startsWith('/api/ecosystem/') &&
+        ((!isAdmin && req.headers.authorization !== undefined) || req.headers['x-agentspaces-link'] !== undefined)) {
+      json(res, 403, {error:'Owner access required'}); return;
+    }
     let connector = null, registrationDevice = null;
     if (!isAdmin && !ownerBrowser.valid(cookie)) {
       const token = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
@@ -527,6 +534,12 @@ export async function startServer({
         case '/api/ecosystem/inspect':
           if(!engine.dispatchAllowed())throw Error('Live route checks are offline.');
           result=await inspectConnection(engine,data,id=>codexAgents.inspectContinuation(id));break;
+        case '/api/ecosystem/held-wakes':
+          res.setHeader('Cache-Control','no-store');
+          result=heldWakes(engine,data);break;
+        case '/api/ecosystem/allow-wake':
+          res.setHeader('Cache-Control','no-store');
+          result={...await allowHeldWake(engine,{codexAgents,channels},data),policy:deliveryPolicy(engine)};break;
         case '/api/ecosystem/policy':
           result=changeDeliveryPolicy(engine,data);break;
         case '/api/history/search':

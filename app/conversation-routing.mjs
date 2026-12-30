@@ -1,3 +1,4 @@
+import { reviewedWake } from './held-wakes.mjs';
 import {admitPeerWake} from './delivery-policy.mjs';
 import {INBOX_PROVIDERS} from './agent-selection.mjs';
 import {deliveryState} from './delivery-review.mjs';
@@ -195,20 +196,52 @@ export async function routeConversation(engine, { codexAgents, channels }, group
         target.undispatched = true;
         target.reasonCode = 'native_side_provider_unavailable';
         target.reason = 'Automatic native side chat is unavailable for this client; kept in the room';
-      } else if (!source.fixture && source.provider === "codex") {
+      } else if (!source.fixture && source.provider === "codex" || channels.isConnected(target.sessionId) || channels.canQueue?.(target.sessionId)) {
         if (!admitPeerWake(engine,message,target)) continue;
-        const delivery = codexAgents.dispatch({ sessionId: source.id,
-          discussionId: group.id, messageId: message.id, text: message.text, requestId, destination });
-        target.status = delivery.status;
-        if (delivery.reasonCode) target.reasonCode = delivery.reasonCode;
-        if (delivery.undispatched === true) target.undispatched = true;
-      } else if (channels.isConnected(target.sessionId) || channels.canQueue?.(target.sessionId)) {
-        if (!admitPeerWake(engine,message,target)) continue;
-        target.status = (await channels.deliver({ sessionId: target.sessionId,
-          discussionId: group.id, messageId: message.id, text: message.text, requestId }, {waitForTransport:false})).status;
+        await submitWake({codexAgents,channels},group,message,target,source);
       } else target.status = "participant transport unavailable; not dispatched";
-    } catch(error) { target.status = "native agent unavailable or access changed"; if(['native_delivery_capacity_busy','channel_inbox_capacity_busy'].includes(error.code)){target.reasonCode=error.code;target.undispatched=true;target.reason='Native delivery capacity is busy; no input was submitted';} }
+    } catch(error) { dispatchError(target,error); }
     engine.store.save();
   }
   message.notice=messageDelivery(message).warning??null;engine.store.save();
+}
+
+function dispatchError(target,error) {
+  target.status = "native agent unavailable or access changed";
+  if (['native_delivery_capacity_busy','channel_inbox_capacity_busy'].includes(error.code)) {
+    target.reasonCode=error.code;target.undispatched=true;target.reason='Native delivery capacity is busy; no input was submitted';
+  }
+}
+
+// Eligibility and the durable reservation precede this shared transport path.
+async function submitWake({codexAgents,channels},group,message,target,source) {
+  const input = {sessionId:target.sessionId, discussionId:group.id, messageId:message.id,
+    text:message.text, requestId:target.requestId};
+  if (!source.fixture && source.provider === 'codex') {
+    const delivery = codexAgents.dispatch({...input,destination:target.destination});
+    target.status = delivery.status;
+    if (delivery.reasonCode) target.reasonCode = delivery.reasonCode;
+    if (delivery.undispatched === true) target.undispatched = true;
+  } else {
+    target.status = (await channels.deliver(input, {waitForTransport:false})).status;
+  }
+}
+
+export async function allowHeldWake(engine,services,input) {
+  const {group,message,target} = reviewedWake(engine,input);
+  const source = engine.session(target.sessionId);
+  if (source.provider === 'antigravity') {
+    if (!engine.antigravityQueue) throw Error('The Antigravity queue is offline.');
+    engine.antigravityQueue.allowHeld(group,message,target);
+  } else {
+    const {channels} = services;
+    if (source.provider !== 'codex' && !channels.isConnected(source.id) && !channels.canQueue?.(source.id))
+      throw Error('The original delivery route is unavailable. Check the connection before approving.');
+    admitPeerWake(engine,message,target,{ownerOnce:true});
+    try { await submitWake(services,group,message,target,source); }
+    catch(error) { dispatchError(target,error); }
+  }
+  message.notice = messageDelivery(message).warning ?? null;
+  engine.store.save();
+  return {requestId:target.requestId, status:target.nativeQueue?.state ?? target.status, state:deliveryState(target)};
 }

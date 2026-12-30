@@ -107,6 +107,14 @@ export function createAntigravityQueue(engine,{threads,host,enabledAt,newChats})
     pending.set(target.requestId,{group,message,target});
     return true; // The router saves it in the same write as inbox delivery.
   }
+  function allowHeld(group,message,target){
+    const q=target.nativeQueue;
+    if(!eligible(group,message,target)||q?.state!=='held'||q.enabledAt!==enabledAt||
+        q.digest!==messageReference(group,message).sha256||lastPoll===null||lastPoll>now()||now()-lastPoll>heartbeat)
+      throw Error('Antigravity notification route unavailable. Check the connection before approving.');
+    admitPeerWake(engine,message,target,{ownerOnce:true});
+    pending.set(target.requestId,{group,message,target});
+  }
   function expireSubmissions(){
     for(const [id,t] of active){
       if(now()-t.nativeQueue.at>30000){
@@ -140,7 +148,18 @@ export function createAntigravityQueue(engine,{threads,host,enabledAt,newChats})
       const previous=q.at;
       q.state='submitting';q.at=now();
       let admitted;
-      try{admitted=admitPeerWake(engine,message,check,{requireBudget:true});}
+      try{
+        if(target.wakeException){
+          // Owner reserved this exact notification before scheduling it. The
+          // sidecar may claim it once, only during a short, live handoff.
+          const at=target.wakeException.at;
+          if(now()<at||now()-at>=60000||!store.data.deliveryPolicy?.reservations?.some(
+            r=>r.requestId===requestId&&r.at===at)){
+            q.state='held';q.reason='one-time-wake-expired';store.save();continue;
+          }
+          store.save();admitted=true;
+        }else admitted=admitPeerWake(engine,message,check,{requireBudget:true});
+      }
       catch(error){q.state='pending';q.at=previous;pending.set(requestId,entry);throw error;}
       if(!admitted){
         q.state='held';q.reason=check.reasonCode;store.save();continue;
@@ -159,7 +178,7 @@ export function createAntigravityQueue(engine,{threads,host,enabledAt,newChats})
     active.delete(requestId);store.save();
     return true;
   }
-  return {offer,claim,ack,acceptsNewChat,ready:id=>lastPoll!==null&&now()>=lastPoll&&now()-lastPoll<=heartbeat&&!!recipient(id),
+  return {offer,claim,ack,allowHeld,acceptsNewChat,ready:id=>lastPoll!==null&&now()>=lastPoll&&now()-lastPoll<=heartbeat&&!!recipient(id),
     get busy(){return [...active.values()].some(t=>now()-t.nativeQueue.at<=30000);}};
 }
 
