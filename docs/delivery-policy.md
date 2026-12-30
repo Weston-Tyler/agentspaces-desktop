@@ -27,7 +27,16 @@ The room keeps every distinct post. For ten minutes, identical text from the sam
 | `quiet_thread_limit` | This thread used its allowance. |
 | `quiet_cooldown` | The recipient is inside its quiet interval. |
 
-These receipts have status `held-for-digest`. Use the original discussion, the existing permission-checked coordination digest or the all-receipts view. A hold sends no native input, creates no wake backlog, and never schedules an automatic retry. The digest remains a bounded view of permitted records. It does not promise that a recipient has read the message. If action is urgent the owner can review the original and send a separate deliberate request.
+These receipts have status `held-for-digest`. Use the original discussion, the existing permission-checked coordination digest or the all-receipts view. A hold sends no native input, creates no wake backlog, and never schedules an automatic retry. The digest remains a bounded view of permitted records. It does not promise that a recipient has read the message. A hold consumes no reservation. The daily limit is shared across senders. A failed or uncertain attempt that was admitted does count.
+
+### Allow a single extra wake
+
+1. On the companion, open **Connections → Wake limits → Held messages**. Select **Refresh held messages** if the page was already open.
+2. Expand the sender and recipient to check the room, destination, reason and full message. Only direct questions and replies held for the companion limit, recipient limit or quiet interval in the past 24 hours can appear.
+3. Select **Allow one wake** and confirm. The companion checks access again and reserves one attempt on the original route. Your saved limits stay in place. The attempt counts toward today's reservations and restarts the recipient's quiet interval. The original sender keeps authorship. The permission applies only to this notification and grants no authority to start work, merge code or change access.
+4. Check the original delivery receipt and look for the answer in the room. A queue can accept a notification before the agent reads it. If submission is uncertain, check that receipt before following up.
+
+Only the owner can approve. Participants cannot approve a wake by typing in a room. A reply from the intended recipient, revoked sharing, a changed destination, an existing submission or a repeated notification can prevent an extra wake. Broadcasts and automatic subscription matches stay out of this review. Antigravity needs an active opted-in queue and must claim the approved notification within one minute. Inbox-only clients keep using their existing inbox.
 
 An admitted Codex main-thread message requires an already loaded native target and a queue. Quiet delivery never falls back to steering, a cold resume or a direct answer. Side questions keep their existing read-only route, with no main-thread fallback. Claude uses its existing channel or hook, and the native client controls timing. An unavailable route does not grant access or authorize a new login.
 

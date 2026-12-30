@@ -126,6 +126,7 @@ test('rejects cross-site, malformed, terminal, installation and administrative r
     assert.equal((await request(link, path)).status, 403, path);
   }
   for (const path of ['/api/native/terminal/open','/api/stop','/api/updates/prepare','/api/desktop/connect-all','/api/router/install','/api/connector','/api/grant','/api/native/register','/api/headless/launch','/api/approvals/answer','/api/approvals/verify',
+    '/api/ecosystem/held-wakes','/api/ecosystem/allow-wake',
     '/api/coordinator/send-review','/api/ask/cancel','/api/agent/message','/api/unknown']) {
     assert.equal((await request(link, path, post(link))).status, 403, path);
   }

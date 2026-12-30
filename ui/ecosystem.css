@@ -30,3 +30,8 @@
 @media(max-width:1060px){.eco-grid{display:block}.eco-stats{grid-template-columns:1fr 1fr;gap:16px}.eco-stats div:nth-child(odd){padding:0;border:0}}
 @media(max-width:580px){.eco .eco-tabs button{padding:8px 6px}.eco .eco-row{gap:6px}.eco-stats b{font-size:25px}.eco .eco-tag{white-space:normal}.eco-row>div:first-child{flex-basis:100%}}
 .eco pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f6f9;border-radius:10px;padding:14px}.eco pre:empty{display:none}.eco form .eco-line:has(input[type=number]){gap:22px}
+
+.eco-held details{border-top:1px solid var(--edge);padding:14px 0}
+.eco-held blockquote{margin:14px 0;padding:12px 16px;border-inline-start:3px solid var(--pine);background:#f4f7fa;color:var(--ink);white-space:pre-wrap;max-height:18rem;overflow:auto}
+.eco-held summary .eco-tag{vertical-align:middle}
+.eco-held+div button{margin:0 8px 12px 0}

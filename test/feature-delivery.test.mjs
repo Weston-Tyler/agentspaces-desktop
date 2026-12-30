@@ -95,9 +95,9 @@ async function fixture(t) {
     assert.equal(app.engine.modelCalls,0);
   });
   await open();
-  async function post(who,path,body,ok=true) {
+  async function post(who,path,body,ok=true,extra={}) {
     const response = await fetch(app.address+path,{method:'POST',headers:{
-      Authorization:'Bearer '+tokens.get(who.id),'Content-Type':'application/json',
+      Authorization:'Bearer '+tokens.get(who.id),'Content-Type':'application/json',...extra,
     },body:JSON.stringify(body),signal:AbortSignal.timeout(10000)});
     const result = await response.json();
     if(ok) assert.equal(response.status,200,JSON.stringify(result).slice(0,220));
@@ -363,4 +363,164 @@ test('an update waits for native submission, drains safely and never replays a l
   assert.equal(record.state,'unknown');
   assert.equal(record.canRecover,false);
   assert.equal(f.engine.discussions.group(b.discussionId).messages.length,2);
+});
+
+const heldPath='/api/ecosystem/held-wakes',allowPath='/api/ecosystem/allow-wake';
+async function owner(f,path,body={},ok=true,headers={Authorization:'Bearer '+f.app.admin}){
+  const response=await fetch(f.app.address+path,{method:'POST',headers:{
+    ...headers,'Content-Type':'application/json',
+  },body:JSON.stringify(body)});
+  const result=await response.json();
+  if(ok)assert.equal(response.status,200,JSON.stringify(result).slice(0,160));
+  else assert.ok([400,403].includes(response.status),'Expected approval refusal, got '+response.status);
+  return result;
+}
+
+test('only the owner can release one held peer wake across an app restart, once, without changing grants or limits',async t=>{
+  const f=await fixture(t);
+  const from=f.sender('claude'),to=f.target('codex'),ask=request(to,'Check the serial number.');
+  changeDeliveryPolicy(f.engine,{perThreadLimit:0});
+  const sent=await f.post(from,opening,ask);
+  assert.equal(sent.posting.notificationStatus,'held-for-digest');
+  assert.equal(deliveryPolicy(f.engine).reserved,0);
+  const grants=structuredClone(f.engine.store.data.grants);
+  await f.restart();
+  const page=await fetch(f.app.address);
+  const browser={Cookie:page.headers.get('set-cookie').split(';')[0],'X-AgentSpaces':'local-companion'};
+  const {items:[item],total}=await owner(f,heldPath,{},true,browser);
+  assert.equal(total,1);
+  assert.equal(item.reasonCode,'quiet_thread_limit');
+  assert.ok(item.text.includes(ask.text));
+  for(const path of [heldPath,allowPath]){
+    await f.post(from,path,item.approval,false);
+    await f.post(to,path,item.approval,false);
+    await f.post(from,path,item.approval,false,browser);
+    await owner(f,path,item.approval,false,{Cookie:browser.Cookie});
+    await owner(f,path,item.approval,false,{...browser,'X-AgentSpaces-Link':'fixture'});
+  }
+  await owner(f,allowPath,{...item.approval,sessionId:from.id},false);
+  await owner(f,allowPath,{...item.approval,key:'a'.repeat(64)},false);
+  assert.equal(f.queued.length,0);
+  const [first,duplicate]=await Promise.allSettled([owner(f,allowPath,item.approval,true,browser),owner(f,allowPath,item.approval,true,browser)]);
+  assert.equal([first,duplicate].filter(r=>r.status==='fulfilled').length,1);
+  const group=f.engine.discussions.group(sent.discussionId),m=group.messages[0],target=m.targets[0];
+  await f.app.codexAgents.wait(target.requestId);
+  assert.equal(f.queued.length,1);
+  assert.equal(f.queued[0].requestId,target.requestId);
+  assert.equal(target.status,'queued-awaiting-reply');
+  assert.ok(target.quietQueueOnly);
+  assert.equal(target.undispatched,undefined);
+  assert.equal(target.reasonCode,undefined);
+  assert.equal(target.wakeException.reasonCode,'quiet_thread_limit');
+  assert.equal(m.source.sessionId,from.id);
+  assert.equal(group.messages.length,1);
+  assert.deepEqual(f.engine.store.data.grants,grants);
+  assert.equal(deliveryPolicy(f.engine).reserved,1);
+  assert.equal(deliveryPolicy(f.engine).perThreadLimit,0);
+  await f.restart();
+  assert.equal((await owner(f,heldPath)).total,0);
+  await owner(f,allowPath,item.approval,false);
+  assert.equal((await f.post(from,opening,ask)).duplicate,true);
+  assert.equal((await f.post(from,opening,request(to,'Another request'))).posting.notificationStatus,'held-for-digest');
+  assert.equal(f.queued.length,1);
+});
+
+test('one-time wake honors scope changes, answered requests, native uncertainty and stale evidence',async t=>{
+  const f=await fixture(t),from=f.sender('codex'),to=f.target('claude');
+  changeDeliveryPolicy(f.engine,{dailyLimit:0});
+  const sent=await f.post(from,opening,request(to,'Show the evidence.'));
+  const group=f.engine.discussions.group(sent.discussionId),m=group.messages[0],target=m.targets[0];
+  const {items:[{approval}]}=await owner(f,heldPath);
+  const check=async()=>{await owner(f,allowPath,approval,false);assert.equal(f.notified.length,0);assert.equal(deliveryPolicy(f.engine).reserved,0);};
+  const saved=m.text;
+  m.text+=' now';
+  await check();
+  m.text=saved;
+  target.uncertainOutcome=true;
+  await check();
+  delete target.uncertainOutcome;
+  f.engine.store.data.channelReceipts[target.requestId]={status:'uncertain-native-transport'};
+  await check();
+  delete f.engine.store.data.channelReceipts[target.requestId];
+  const clock=f.engine.clock;
+  f.engine.clock=()=>now+86400000;
+  await check();
+  f.engine.clock=clock;
+  group.messages.push({replyTo:m.id,source:group.members[1]});
+  await check();group.messages.pop();
+  f.engine.grant(to.id,{share:false});
+  await check();
+  assert.equal((await owner(f,heldPath)).total,0);
+});
+
+test('a held Claude or Antigravity question can use the same native route just once',async t=>{
+  const f=await fixture(t);
+  changeDeliveryPolicy(f.engine,{dailyLimit:0});
+  for(const provider of ['claude','antigravity']){
+    const sent=await f.post(f.sender('codex'),opening,request(f.target(provider),'Check release '+provider));
+    const group=f.engine.discussions.group(sent.discussionId),m=group.messages[0],target=m.targets[0];
+    assert.equal(f.engine.antigravityQueue.claim(),null);
+    const {items:[{approval}]}=await owner(f,heldPath);
+    await owner(f,allowPath,approval);
+    await owner(f,allowPath,approval,false);
+    if(provider==='antigravity'){
+      assert.equal(f.engine.antigravityQueue.claim().requestId,target.requestId);
+      assert.equal(f.engine.antigravityQueue.claim(),null);
+      assert.ok(f.engine.antigravityQueue.ack(target.requestId,'uncertain'));
+    } else assert.equal(f.notified.length,1);
+    assert.equal(target.wakeException.reasonCode,'quiet_daily_limit');
+    assert.equal(group.messages.length,1);
+  }
+  assert.equal(deliveryPolicy(f.engine).reserved,2);
+  assert.equal((await owner(f,heldPath)).total,0);
+});
+
+test('a cooldown exception preserves duplicate checks and rejects digest-only audiences',async t=>{
+  const f=await fixture(t),sender=f.sender('codex'),to=f.target('claude');
+  changeDeliveryPolicy(f.engine,{cooldownMinutes:10,dailyLimit:100,perThreadLimit:10});
+  const send=text=>f.post(sender,opening,request(to,text));
+  await send('First');
+  const second=await send('Check the build');
+  assert.equal(second.posting.targets[0].reasonCode,'quiet_cooldown');
+  const duplicate=await send('Check the build');
+  const {items}=await owner(f,heldPath);
+  const row=id=>items.find(i=>i.approval.messageId===id).approval;
+  const approve=row(second.messageId);
+  const m=f.engine.discussions.group(second.discussionId).messages.find(m=>m.id===second.messageId);
+  for (const key of ['audienceBroadcast','synthetic','nativeSideReply','businessNotice']) {
+    m[key]=true;await owner(f,allowPath,approve,false);delete m[key];
+  }
+  const target=m.targets[0];
+  target.implicitSubscription=true;
+  await owner(f,allowPath,approve,false);
+  delete target.implicitSubscription;
+  const save=f.engine.store.save.bind(f.engine.store);
+  f.engine.store.save=()=>{throw Error('No durable receipt')};
+  try{await owner(f,allowPath,approve,false);}finally{f.engine.store.save=save;}
+  assert.equal(target.status,'held-for-digest');
+  assert.equal(target.wakeException,undefined);
+  assert.equal(deliveryPolicy(f.engine).reserved,1);
+  await owner(f,allowPath,approve);
+  assert.equal(target.wakeException.reasonCode,'quiet_cooldown');
+  await owner(f,allowPath,row(duplicate.messageId),false);
+  assert.equal((await owner(f,heldPath)).total,0,'do not offer a duplicate notification');
+  assert.equal(f.notified.length,2);
+  assert.equal((await send('Check the build')).posting.targets[0].reasonCode,'quiet_duplicate');
+  assert.equal((await send('A new question')).posting.targets[0].reasonCode,'quiet_cooldown');
+});
+
+test('an Antigravity one-time wake expires if its sidecar fails to collect and is never reissued',async t=>{
+  const f=await fixture(t);
+  changeDeliveryPolicy(f.engine,{dailyLimit:0});
+  const sent=await f.post(f.sender('codex'),opening,request(f.target('antigravity'),'Check the hot path.'));
+  const queue=f.engine.antigravityQueue;
+  assert.equal(queue.claim(),null);
+  const {items:[{approval}]}=await owner(f,heldPath);
+  await owner(f,allowPath,approval);
+  f.engine.clock=()=>now+60000;
+  assert.equal(queue.claim(),null);
+  const target=f.engine.discussions.group(sent.discussionId).messages[0].targets[0];
+  assert.equal(target.nativeQueue.reason,'one-time-wake-expired');
+  await owner(f,allowPath,approval,false);
+  assert.equal(deliveryPolicy(f.engine).reserved,1);
 });
