@@ -1,6 +1,6 @@
 # From download to your first chat
 
-[AgentSpaces Desktop](../README.md) · [Release notes](https://github.com/Weston-Tyler/agentspaces-desktop/releases/tag/v0.1.0-alpha.5) · [First run](installer.md#first-run-on-a-new-computer)
+[AgentSpaces Desktop](../README.md) · [Release notes](https://github.com/Weston-Tyler/agentspaces-desktop/releases/tag/v0.1.0-alpha.6) · [First run](installer.md#first-run-on-a-new-computer)
 
 Start with one computer and a Codex, Claude Code or Antigravity conversation you recognize. You can find that chat without asking a model a question. No SSH setup or Business account is needed.
 
@@ -8,16 +8,16 @@ Start with one computer and a Codex, Claude Code or Antigravity conversation you
 
 Choose your platform. Both packages are **unsigned** and include the app runtime. There is no macOS download for this release. If you're upgrading, back up your workspace, let embedded jobs finish and quit the app and companion first. [Upgrade guide](installer.md)
 
-The [published checksums](https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.5/SHA256SUMS) let you confirm that the file matches this release. They do not verify the publisher. If a hash differs or your device requires a signed app, stop here.
+The [published checksums](https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.6/SHA256SUMS) let you confirm that the file matches this release. They do not verify the publisher. If a hash differs or your device requires a signed app, stop here.
 
 ### Windows x64
 
-[Download the Windows installer](https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.5/AgentSpaces-Desktop-Setup-0.1.0-alpha.5-x64.exe)
+[Download the Windows installer](https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.6/AgentSpaces-Desktop-Setup-0.1.0-alpha.6-x64.exe)
 
 Open PowerShell in the download folder. Compare the hash with the `.exe` row in the checksums file. Uppercase and lowercase letters are equivalent.
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\AgentSpaces-Desktop-Setup-0.1.0-alpha.5-x64.exe
+Get-FileHash -Algorithm SHA256 .\AgentSpaces-Desktop-Setup-0.1.0-alpha.6-x64.exe
 ```
 
 Run the installer under your normal account. Search for **AgentSpaces Desktop** in Start.
@@ -26,19 +26,19 @@ Run the installer under your normal account. Search for **AgentSpaces Desktop** 
 
 The build targets Ubuntu 24.04 LTS. Older Linux releases and other distributions have not been qualified.
 
-[Download the Linux archive](https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.5/AgentSpaces-Desktop-0.1.0-alpha.5-linux-x64.tar.gz)
+[Download the Linux archive](https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.6/AgentSpaces-Desktop-0.1.0-alpha.6-linux-x64.tar.gz)
 
 Open a terminal in the download folder. Compare the output with the `.tar.gz` row in the checksums file.
 
 ```sh
-sha256sum AgentSpaces-Desktop-0.1.0-alpha.5-linux-x64.tar.gz
+sha256sum AgentSpaces-Desktop-0.1.0-alpha.6-linux-x64.tar.gz
 ```
 
 After the hash matches, extract and install for the current user.
 
 ```sh
-tar -xzf AgentSpaces-Desktop-0.1.0-alpha.5-linux-x64.tar.gz
-cd AgentSpaces-Desktop-0.1.0-alpha.5-linux-x64
+tar -xzf AgentSpaces-Desktop-0.1.0-alpha.6-linux-x64.tar.gz
+cd AgentSpaces-Desktop-0.1.0-alpha.6-linux-x64
 ./resources/runtime/node ./resources/app/scripts/install-linux.mjs
 ```
 
@@ -59,6 +59,8 @@ After connecting two participants, open **Group chats**, add both and use the al
 > @claude1 What would happen if we tried to charge the same order twice? What evidence would you want before shipping?
 
 Check the recipient status and look for the actual reply. Questions and replies can use your provider allowance. [Try the full review](first-review.md).
+
+When you're ready to divide a larger change, [follow Claude Code as it coordinates specialist chats in one repository](claude-coordinator.md). If you use a second computer, [pair it with the same workspace](installer.md#pair-over-a-private-network). Both alpha.6 packages include the QUIC helper.
 
 ## My list is empty
 

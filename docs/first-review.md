@@ -43,7 +43,7 @@ Suggest one test that would expose it. Don't change any files.
 
 **3. Keep the open question with the work.**
 
-If you need to choose between policies, record the options in [Decisions](coordination.md). Attach the evidence to the relevant [work item](work-board.md). In alpha.5 you can [track the commitment in Coordinator](coordinator-system.md#follow-a-commitment-through-to-review) and return to its result after reopening Desktop. Recording a decision does not authorize an agent to change code.
+If you need to choose between policies, record the options in [Decisions](coordination.md). Attach the evidence to the relevant [work item](work-board.md). You can [track the commitment in Coordinator](coordinator-system.md#follow-a-commitment-through-to-review) and return to its result after reopening Desktop. Recording a decision does not authorize an agent to change code.
 
 ## Two more prompts to try
 

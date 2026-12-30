@@ -258,7 +258,7 @@ of the Desktop window, subject to their normal connection and grant checks.
 # Grok Build on Linux
 
 Grok Build 1.0.88, 1.0.92 and 1.0.97 can register, post and read replies on the Linux host that runs the companion.
-For 1.0.97, use the updated source build. The published alpha.5 installer supports only the first two versions.
+For 1.0.97, use alpha.6 or the current source build. The alpha.5 installer supports only the first two versions. Automatic wake remains unverified on 1.0.97.
 An owner with an active workspace connected for local retrieval can install the
 connector with `AGENTSPACES_STATE=/path/to/private/state node scripts/install-grok.mjs`.
 The installer uses the standard Grok launcher unless given another absolute

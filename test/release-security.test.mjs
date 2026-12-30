@@ -18,11 +18,11 @@ const minimum = new Map(Object.entries({
   hono: "4.13.26",
   "ip-address": "10.7.4",
   qs: "6.16.1",
-  tar: "8.0.2",
+  tar: "8.2.1",
   ws: "8.23.0",
   zod: "4.6.6",
   // minimatch 3 and 5 are outside the affected range starting at 7.
-  minimatch: major => major >= 7 ? "11.0.8" : null,
+  minimatch: major => major >= 7 ? "11.0.25" : null,
   undici: major => major <= 6 ? "6.29.1" : "7.30.1",
   semver: major => major <= 5 ? "5.7.3" : major === 6 ? "6.3.2" : "7.8.6",
 }));
@@ -91,7 +91,7 @@ test("nested and aliased regressions cannot hide behind a clean root or a prerel
   for (const [name, previous, patched] of [
     ["semver", "5.7.2", "5.7.3"], ["semver", "6.3.1", "6.3.2"], ["semver", "7.8.5", "7.8.6"],
     ["undici", "6.29.0", "6.29.1"], ["undici", "7.30.0", "7.30.1"],
-    ["minimatch", "10.2.6", "11.0.8"], ["electron", "44.9.0", "44.10.0"],
+    ["tar", "8.2.0", "8.2.1"], ["minimatch", "11.0.24", "11.0.25"], ["electron", "44.9.0", "44.10.0"],
   ]) {
     assert.equal(needsUpdate(name, previous), true);
     assert.equal(needsUpdate(name, patched), false);

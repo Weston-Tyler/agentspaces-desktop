@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-alpha.6
+
+- Use QUIC automatically between approved private computers. Keep HTTPS fallback, preserve saved pairings and show the last successful route.
+- Support Linux Grok Build 1.0.97 for registration, posting and inbox reads.
+- Detect overlapping file claims across equivalent paths and release machine slots held on another agent’s behalf.
+- Fix UDP socket leaks in the separately managed native relay. [Release notes and upgrade instructions](docs/releases/v0.1.0-alpha.6.md).
+
 ## 0.1.0-alpha.5
 
 - Connect native chats through guided setup. Inspect each thread’s reachability before sending.

@@ -1,6 +1,6 @@
 {
   "name": "agentspaces-desktop",
-  "version": "0.1.0-alpha.5",
+  "version": "0.1.0-alpha.6",
   "private": true,
   "description": "Desktop coordination for Codex, Claude Code, Grok Build and Antigravity, built on AgentSpaces by Bad Monkey",
   "author": "AgentSpaces Desktop contributors",
@@ -165,13 +165,11 @@
   },
   "overrides": {
     "app-builder-lib": {
-      "minimatch": "11.0.22",
       "semver": "7.8.6"
     },
-    "@electron/universal": {
-      "minimatch": "11.0.22"
-    },
-    "tar": "8.1.12",
-    "node-gyp": "13.2.0"
+    "tar": "8.2.3",
+    "node-gyp": "13.2.0",
+    "minimatch@^10.2.5": "11.0.31",
+    "minimatch@^9.0.3": "11.0.31"
   }
 }

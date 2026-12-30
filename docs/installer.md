@@ -4,11 +4,11 @@ AgentSpaces Desktop is built on [AgentSpaces by Bad Monkey](https://www.badmonke
 
 Windows releases provide `AgentSpaces-Desktop-Setup-<version>-x64.exe`. Run it under your normal account. The per-user NSIS installer adds AgentSpaces Desktop to Start/search, creates a desktop shortcut, and registers an uninstaller in Settings → Apps → Installed apps (Apps & Features). It does not require administrator access. Uninstalling preserves application data. Setup and uninstall refuse to proceed while a process is running from the installation directory. They never stop or force-kill AgentSpaces or native work. Finish active work, quit the tray application, and stop the companion before upgrading; silent setup returns a nonzero exit code while busy.
 
-The alpha.5 installers are unsigned and have no automatic update channel. A signed build can include a pinned [automatic update service](automatic-updates.md). Existing preview installations need a separately verified installer first. Download version-specific artifacts from [v0.1.0-alpha.5](https://github.com/Weston-Tyler/agentspaces-desktop/releases/tag/v0.1.0-alpha.5) or [all GitHub releases](https://github.com/Weston-Tyler/agentspaces-desktop/releases); verify the supplied SHA-256 checksum before installation. Publication and package construction do not establish platform/native acceptance or a production release.
+The [alpha.6 installers](https://github.com/Weston-Tyler/agentspaces-desktop/releases/tag/v0.1.0-alpha.6) are unsigned and have no automatic update channel. Use the [download and checksum guide](quick-start.md) for each computer you upgrade. For other versions, see [all GitHub releases](https://github.com/Weston-Tyler/agentspaces-desktop/releases). A signed build can include a pinned [automatic update service](automatic-updates.md).
 
 The companion is licensed under [Apache 2.0](../LICENSE) and built on [AgentSpaces](https://www.badmonkey.ai/agentspaces/) by [BadMonkey](https://www.badmonkey.ai/). Preserve the application's and bundled components' notices. See [brand and attribution](brand-and-attribution.md) for upstream links and repository ownership.
 
-The alpha.5 Linux build targets Ubuntu 24.04 LTS. Linux releases provide `AgentSpaces-Desktop-<version>-linux-x64.tar.gz`. Extract the archive, then run its bundled Node runtime:
+The alpha.6 Linux build targets Ubuntu 24.04 LTS. Linux releases provide `AgentSpaces-Desktop-<version>-linux-x64.tar.gz`. Extract the archive, then run its bundled Node runtime:
 
 ~~~bash
 ./resources/runtime/node ./resources/app/scripts/install-linux.mjs
@@ -16,7 +16,7 @@ The alpha.5 Linux build targets Ubuntu 24.04 LTS. Linux releases provide `AgentS
 
 This copies the application to `~/.local/opt/agentspaces-desktop/<version>` and installs a launcher in the user's applications menu. It uses the normal desktop sandbox. Linux desktop/provider parity still requires platform acceptance; archive creation alone does not establish that qualification. To remove a version, remove its installation directory; remove the `com.agentspaces.desktop.desktop` launcher to remove the menu entry. Application data remains separate.
 
-On macOS, use a signed, notarized disk image for your processor. Verify the publisher in the system prompt, then copy AgentSpaces Desktop into Applications. Keep Gatekeeper enabled. Availability depends on the published release.
+The alpha.6 preview has no macOS installer.
 
 All packages bundle a Node.js 24 worker runtime and its license. The read-only Claude SDK JavaScript is included with its notices; its optional native inference executables are excluded. Existing native provider binaries, account sign-in, permission prompts, and provider data remain native installations under the user's account. The installer does not bundle credentials or private application state. Native provider tools and sign-in must be available. Local use and private device pairing require no SSH configuration. The optional SSH connection uses your existing SSH setup.
 
@@ -24,7 +24,7 @@ All packages bundle a Node.js 24 worker runtime and its license. The read-only C
 
 Use this if you keep a workspace on one computer and want to open it on another. The **host** holds your workspace and runs the companion. The **viewer** opens that workspace in a separate window. Keep the host awake. Its Desktop window can stay closed after setup.
 
-These instructions apply to the **alpha.5 preview and current source build**. The original alpha.4 downloads predate this flow. Use compatible builds on both computers. If you use just one computer, you can skip this section.
+These instructions apply to the **alpha.6 preview and current source build**. The original alpha.4 downloads predate this flow. Use compatible builds on both computers. If you use just one computer, you can skip this section.
 
 **Pair only computers you control.** Both pairing and SSH give the viewer access to the host’s collaboration tools. Someone using the viewer can read workspace content, send messages, invite agents, change work items and answer ordinary decisions. Requests can wake agents and use your provider allowance. Verified approvals, terminals, sign-ins, permissions, machine reservations, device management and updates stay on the host. Pairing keeps the existing primary, provider accounts, source grants and histories in place.
 
@@ -41,7 +41,7 @@ Sharing starts off. Turning it on opens a separate encrypted listener on the sel
 
 ### Check how the computers are connected
 
-New builds include [automatic QUIC](native-quic.md#pairing-in-desktop) for private pairing. Both computers need a build with this feature. The alpha.5 installers predate it. Existing saved workspaces stay approved across an ordinary upgrade.
+Both alpha.6 installers include [automatic QUIC](native-quic.md#pairing-in-desktop) for private pairing. Upgrade both computers to use it. An alpha.5 peer can still connect over HTTPS. Existing saved workspaces stay approved across an ordinary upgrade.
 
 Open a saved workspace and check a room. On the host, choose **Refresh** beside your approved computers. **Last transfer via QUIC** confirms a workspace request used QUIC. **Last transfer via TLS** means the original encrypted connection carried it. You can keep working either way. Desktop needs private TCP connectivity for setup and fallback. It automatically tries UDP on the same port and never needs a public firewall rule. An explicit SSH connection keeps using SSH.
 
@@ -100,7 +100,7 @@ A configured client with an unavailable companion opens the picker and preserves
 
 ## Build from source
 
-Build on the target Windows/Linux x64 host using Node.js 24.15.0 or newer within the 24.x line. Install the pinned dependencies with `npm ci`, then run `npm run check` and `npm test`. `npm run package:win` creates the Windows installer; `npm run package:linux` creates the Linux archive; `npm run package:dir` creates an unpacked package for acceptance tests. Artifacts are written to `dist/`. These development commands do not publish artifacts. For distribution, use the [protected signed build and verification procedure](signed-installers.md).
+Build on the target Windows/Linux x64 host using Node.js 24.15.0 or newer within the 24.x line and Go 1.27 with current patches. Install the pinned dependencies with `npm ci`. Run `npm run build:quic` before `npm run check` and `npm test` to exercise the transport. Each packaging command builds the helper automatically. Use `npm run package:win` for the Windows installer, `npm run package:linux` for the Linux archive or `npm run package:dir` for an unpacked build. Artifacts are written to `dist/`. These development commands do not publish artifacts. For distribution, use the [protected signed build and verification procedure](signed-installers.md).
 
 If a development checkout borrows `node_modules` through a junction, preserve that junction and install build tools into a separate owned directory. Set `AGENTSPACES_PACKAGER_CLI` to that directory's absolute `node_modules/electron-builder/cli.js` path. The wrapper checks its exact repository pin before building; installing dependencies through a shared junction would change the original checkout.
 
@@ -118,7 +118,7 @@ A new setup uses the generic `remote` alias. Existing setups retain their curren
 
 ## First run on a new computer
 
-### Alpha.5 and current source build
+### Alpha.6 and current source build
 
 On a fresh local workspace, open Desktop from the installed shortcut. Sign in to your AI app as usual. Desktop never needs your provider password.
 
