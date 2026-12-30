@@ -9,7 +9,8 @@ import {createAntigravityQueue,startAntigravityQueue} from '../app/antigravity-q
 import {contributionReceipt,messageReference} from '../app/agent-message.mjs';
 import {changeDeliveryPolicy,deliveryPolicy} from '../app/delivery-policy.mjs';
 import {Discussions} from '../app/discussions.mjs';
-import {readNativeInbox,routeConversation,messageDelivery} from '../app/conversation-routing.mjs';
+import {heldWakes} from '../app/held-wakes.mjs';
+import {allowHeldWake,readNativeInbox,routeConversation,messageDelivery} from '../app/conversation-routing.mjs';
 
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const privateText='@antigravity1 Private request body that must stay in the discussion';
@@ -223,6 +224,50 @@ test('only explicit main delivery or a main room default can produce a native no
   }
 });
 
+test('a reviewed Antigravity hold goes through the installed queue exactly once with the same pairing',
+  {skip:process.platform!=='linux'},async t=>{
+    const f=fixture(),directory=mkdtempSync(join(realpathSync(tmpdir()),'as-h-'));
+    const file=join(directory,'client.json'),socket=join(directory,'notify.sock');
+    const config={schema:1,token:hash(randomUUID()),socket,...f.config};
+    const write=()=>writeFileSync(file,JSON.stringify(config),{mode:0o600});
+    write();
+    const server=await startAntigravityQueue(f.engine,{directory,host:'local'});
+    t.after(()=>{server.close();rmSync(directory,{recursive:true,force:true});});
+    f.engine.antigravityQueue=server;
+    const calls=[];
+    const poll=queueClient(file,{execute:async(name,args)=>{
+      calls.push(args);
+      const [,recipientId,content]=args;
+      return {stdout:JSON.stringify({response:{sendMessage:{recipientId,content}}})};
+    }});
+    changeDeliveryPolicy(f.engine,{enabled:true,perThreadLimit:0});
+    const message=f.engine.discussions.append(f.group,{text:privateText,member:f.group.members[0],
+      deliveryId:randomUUID(),destination:'main'});
+    await routeConversation(f.engine,{codexAgents:{},channels:{}},f.group,message);
+    await poll();
+    const [target]=message.targets;
+    assert.equal(target.nativeQueue.reason,'quiet_thread_limit');
+    const {approval}=heldWakes(f.engine).items[0];
+    const approve=()=>allowHeldWake(f.engine,{},approval);
+    const original=config.token;
+    config.token=hash(randomUUID());write();
+    await assert.rejects(approve,/unavailable/);
+    assert.equal(target.nativeQueue.state,'held');
+    assert.equal(deliveryPolicy(f.engine).reserved,0);
+    config.token=original;write();
+    await poll();
+    assert.equal((await approve()).status,'pending');
+    await assert.rejects(approve);
+    await poll();await poll();
+    assert.equal(calls.length,1);
+    assert.ok(calls[0][2].includes(message.id));
+    assert.ok(!calls[0][2].includes(privateText));
+    assert.equal(target.nativeQueue.state,'accepted');
+    assert.equal(deliveryPolicy(f.engine).reserved,1);
+    assert.equal(heldWakes(f.engine).total,0);
+    assert.equal(f.group.messages.length,1);
+  });
+
 test('a private socket sends one inert reference through the actual sidecar and refuses a changed pairing',
   {skip:process.platform!=='linux'},async t=>{
     const f=fixture(),directory=mkdtempSync(join(realpathSync(tmpdir()),'as-s-'));
@@ -292,9 +337,10 @@ test('one recipient left by an exhausted room budget cannot convert a group mess
   assert.equal(f.queue.claim(),null);
 });
 
-test('the native messenger reserves the default allowance even for owner messages',()=>{
+for (const enabled of [true,false]) test('the native messenger budgets owner messages with peer limits '+(enabled?'on':'off'),()=>{
   const f=fixture();
-  assert.equal(deliveryPolicy(f.engine).enabled,false);
+  if (!enabled) changeDeliveryPolicy(f.engine,{enabled:false});
+  assert.equal(deliveryPolicy(f.engine).enabled,enabled);
   const first=f.post();
   first.message.source=null;
   first.offer();

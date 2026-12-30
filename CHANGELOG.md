@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Choose Active, High volume or custom wake limits in Connections. Companions without a saved preference start in Active. Both presets keep broadcasts quiet.
+- Fix one-time wake approval for Antigravity through the installed companion. A changed pairing blocks approval before a wake is reserved.
+
 ## 0.1.0-alpha.7
 
 - Recover paired QUIC automatically after a helper fails. Preserve active streams and use verified HTTPS while the route is unavailable.

@@ -35,3 +35,17 @@
 .eco-held blockquote{margin:14px 0;padding:12px 16px;border-inline-start:3px solid var(--pine);background:#f4f7fa;color:var(--ink);white-space:pre-wrap;max-height:18rem;overflow:auto}
 .eco-held summary .eco-tag{vertical-align:middle}
 .eco-held+div button{margin:0 8px 12px 0}
+.eco-wake-current{display:flex;align-items:center;flex-wrap:wrap;gap:8px 16px;padding:14px 0;border-block:1px solid var(--edge);font-size:14px;font-variant-numeric:tabular-nums}
+.eco-wake-current b{margin-left:auto;color:var(--pine);font-weight:600}
+.eco-wake-current+form fieldset{border:0;margin:0;padding:0}
+.eco-wake-current+form legend{padding:18px 0 8px}
+.eco-wake-choices{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(195px,100%),1fr));gap:10px}
+.eco .eco-wake-choices label{grid-template-columns:auto 1fr;align-content:start;align-items:center;gap:6px 9px;cursor:pointer;padding:14px;border:1px solid #c9ccd4;border-radius:13px}
+.eco .eco-wake-choices label:hover{border-color:var(--pine)}
+.eco .eco-wake-choices label:has(:checked){border-color:var(--pine);background:#f1f6ff;box-shadow:inset 0 0 0 1px var(--pine)}
+.eco .eco-wake-choices input[type=radio]{width:16px;height:16px;margin:0;padding:0;accent-color:var(--pine)}
+.eco .eco-wake-choices strong{display:flex;align-items:center;flex-wrap:wrap;gap:8px;color:var(--ink);font-size:14px;font-weight:600}
+.eco .eco-wake-choices .eco-tag{padding:1px 8px;font-size:11px}
+.eco .eco-wake-choices small{grid-column:1/-1;white-space:pre-line;line-height:1.5;font-weight:400}
+.eco .eco-wake-custom label[for]{flex:1}
+.eco-wake-help{font-size:14px;line-height:1.5}

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { Engine } from '../app/engine.mjs';
 import { Store } from '../app/store.mjs';
 import { RoomSubscriptions } from '../app/room-subscriptions.mjs';
+import { changeDeliveryPolicy } from '../app/delivery-policy.mjs';
 import { routeConversation } from '../app/conversation-routing.mjs';
 
 function fixture(t) {
@@ -60,6 +61,7 @@ test('room-wide digest needs no topic and stays quiet for owner and peer status;
 });
 test('matching opt-in opening wakes once; unmatched posts and all implicit replies stay quiet; explicit mentions prevail',async t=>{
   const f=fixture(t);subscribe(f);
+  changeDeliveryPolicy(f.engine,{digestBroadcasts:false,cooldownMinutes:0});
   for(const [text,id] of [['unrelated result','unrelated-001'],['Recipe result','matching-001']])await routeConversation(f.engine,f.transports,f.group,contribution(f,text,id));
   assert.equal(f.delivered.length,1);
   const opening=f.group.messages.find(m=>m.deliveryId==='matching-001');
@@ -93,6 +95,7 @@ test('subscription edits are durable; subscription revocation prevents allocated
 });
 test('brief subscriptions require exact existing work references; digest preserves message/work/result/decision/artifact provenance and bounds',async t=>{
   const f=fixture(t);
+  changeDeliveryPolicy(f.engine,{digestBroadcasts:false});
   const work=await f.engine.workBoard.mutate({action:'create',deliveryId:'work-create-001',title:'Recipe test',brief:'Execute fixture only',repository:'synthetic/repository',base:'a'.repeat(40),allowedFiles:'recipe.mjs'},f.bindings[0]);
   subscribe(f,{topics:[],workEntryId:work.entryId});
   await routeConversation(f.engine,f.transports,f.group,contribution(f,'Update '+work.entryId,'brief-update-001'));

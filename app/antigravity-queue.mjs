@@ -237,7 +237,14 @@ export async function startAntigravityQueue(engine,{directory,host}){
   });
   try{chmodSync(socket,0o600);}catch(error){server.close();throw error;}
   server.on('error',()=>server.close());
-  return {offer:queue.offer,ready:queue.ready,
+  // Owner review must use this same queue and its live sidecar heartbeat.
+  // Re-check the paired client before reserving the one-time exception.
+  const paired=()=>{try{return current();}catch{return false;}};
+  return {offer:queue.offer,ready:id=>queue.ready(id)&&paired(),
+    allowHeld(group,message,target){
+      if(!paired())throw Error('Antigravity notification route unavailable. Check the pairing before approving.');
+      queue.allowHeld(group,message,target);
+    },
     acceptsNewChat:(...args)=>current()&&queue.acceptsNewChat(...args),
     get busy(){return queue.busy;},close:()=>server.close()};
 }
