@@ -1,6 +1,6 @@
 // Optional owner-to-owner viewer. The companion HTTP listener, registration
 // devices, provider logins and permission system all stay on the host.
-import {hostQuic,viewerQuic} from './device-quic.mjs';
+import {hostQuic,viewerQuic,quicRetryDelay} from './device-quic.mjs';
 import {randomBytes,randomInt,timingSafeEqual} from 'node:crypto';
 import {networkInterfaces} from 'node:os';
 import {isIPv4} from 'node:net';
@@ -171,7 +171,7 @@ export async function createPairingHost({root,openViewer=localBridge,clock=Date.
   const list=()=>privatePairingInterfaces(interfaces(),allowLoopbackForTests);
   const clients=new Map(),sockets=new Map(),failures=new Map(),activity=new Map();
   const routes=new Map();
-  let quic,inner,life;
+  let quic,inner,life,quicRetry,quicFailures=0;
   let gateway,invite,pending,attempts=0,closed=false;
   const approved=id=>!closed&&store.state.enabled&&store.state.devices.some(d=>d.id===id);
   function expire(){
@@ -202,6 +202,7 @@ export async function createPairingHost({root,openViewer=localBridge,clock=Date.
     invite=pending=null;
     const old=gateway;gateway=null;
     life?.abort();
+    clearTimeout(quicRetry);quicRetry=undefined;quicFailures=0;
     await Promise.all([quic?.close(),stop(inner)]);
     quic=inner=life=undefined;
     const ids=new Set([...clients.keys(),...sockets.keys()]);
@@ -297,9 +298,17 @@ export async function createPairingHost({root,openViewer=localBridge,clock=Date.
     });
     return server;
   }
+  function scheduleQuic(controller){
+    if(closed||controller!==life||controller.signal.aborted||quicRetry)return;
+    quicRetry=setTimeout(()=>{
+      quicRetry=undefined;
+      // Use the same interface, grant and update checks as normal recovery.
+      retry();
+    },quicRetryDelay(quicFailures++));
+    quicRetry.unref();
+  }
   async function offerQuic(){
-    if(!enableQuic||!online()||closed||quic?.available)return;
-    await stop(inner);
+    if(!enableQuic||!online()||closed||quic||quicRetry)return;
     const controller=life,server=secureServer(true);
     try{
       // The helper can reach only this ephemeral loopback entry point.
@@ -307,17 +316,30 @@ export async function createPairingHost({root,openViewer=localBridge,clock=Date.
       await listen(server,loopback,0);
       const channel=await hostQuic({address:store.state.address,port:store.state.port,
         target:server.address().port,signal:controller.signal});
-      if(!channel||closed||controller!==life){
+      if(!channel||!server.listening||closed||controller!==life){
         await channel?.close();
         await stop(server);
+        scheduleQuic(controller);
         return;
       }
       inner=server;quic=channel;
-    }catch{await stop(server);}
+      const opened=performance.now();
+      server.once('close',()=>void channel.close());
+      channel.closed.then(()=>{
+        if(controller!==life||controller.signal.aborted||quic!==channel)return;
+        quic=inner=undefined;
+        // The UDP process is gone. Retire its loopback listener only, leaving
+        // the verified HTTPS gateway, active HTTPS requests and grants alone.
+        void stop(server);
+        if(performance.now()-opened>=60_000)quicFailures=0;
+        scheduleQuic(controller);
+      });
+    }catch{await stop(server);scheduleQuic(controller);}
   }
   async function start(address,port){
     const network=list().find(i=>i.address===address);
     need(network,'Choose an available private network address.');
+    if(gateway&&(store.state.address!==address||store.state.network!==network.label))await stopGateway();
     const server=secureServer(false);
     await listen(server,address,port);
     try{
@@ -325,7 +347,9 @@ export async function createPairingHost({root,openViewer=localBridge,clock=Date.
       if(!store.state.enabled||store.state.port!==server.address().port||store.state.address!==address||store.state.network!==network.label)
         store.write({enabled:true,address,network:network.label,port:server.address().port});
       gateway=server;
-      life=new AbortController();
+      // A TCP-only rebind keeps the same helper and its exit callback.
+      // The controller changes only when the whole gateway is retired.
+      life??=new AbortController();
       await offerQuic();
     }catch(e){await stop(server);throw e;}
   }

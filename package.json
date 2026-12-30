@@ -1,6 +1,6 @@
 {
   "name": "agentspaces-desktop",
-  "version": "0.1.0-alpha.6",
+  "version": "0.1.0-alpha.7",
   "private": true,
   "description": "Desktop coordination for Codex, Claude Code, Grok Build and Antigravity, built on AgentSpaces by Bad Monkey",
   "author": "AgentSpaces Desktop contributors",
@@ -79,6 +79,8 @@
       "scripts/install-connected-tools.mjs",
       "scripts/recover-history.mjs",
       "scripts/native-ssh-carrier.mjs",
+      "scripts/start-relay.ps1",
+      "docs/native-quic.md",
       "scripts/update-preflight.mjs",
       "docs/headless.md",
       "docs/message-delivery.md",

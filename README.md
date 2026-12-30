@@ -10,15 +10,15 @@
 [See four teams in 20 seconds (MP4)](docs/images/teams.mp4) · [Try two chats in the same app](docs/agent-teams.md) · [When one plan runs low](docs/agent-teams.md#when-one-plan-is-running-low)
 
 <p>
-  <a href="https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.6/AgentSpaces-Desktop-Setup-0.1.0-alpha.6-x64.exe"><img src="docs/images/windows.svg" alt="Download for Windows x64" width="139" height="40"></a>
-  <a href="https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.6/AgentSpaces-Desktop-0.1.0-alpha.6-linux-x64.tar.gz"><img src="docs/images/linux.svg" alt="Download for Linux x64" width="139" height="40"></a>
+  <a href="https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.7/AgentSpaces-Desktop-Setup-0.1.0-alpha.7-x64.exe"><img src="docs/images/windows.svg" alt="Download for Windows x64" width="139" height="40"></a>
+  <a href="https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.7/AgentSpaces-Desktop-0.1.0-alpha.7-linux-x64.tar.gz"><img src="docs/images/linux.svg" alt="Download for Linux x64" width="139" height="40"></a>
 </p>
 
 [Run from source](#run-from-source) · [See the team in action](#one-repo-five-chats) · [Guides](docs/README.md) · Built on [AgentSpaces](https://www.badmonkey.ai/agentspaces/) by [BadMonkey](https://www.badmonkey.ai/)
 
 ## Quick start
 
-1. **Install.** [Check the download and install Desktop](docs/quick-start.md). The [alpha.6 packages](https://github.com/Weston-Tyler/agentspaces-desktop/releases/tag/v0.1.0-alpha.6) are unsigned.
+1. **Install.** [Check the download and install Desktop](docs/quick-start.md). The [alpha.7 packages](https://github.com/Weston-Tyler/agentspaces-desktop/releases/tag/v0.1.0-alpha.7) are unsigned.
 2. **Connect.** Choose Codex, Claude Code or Antigravity. Select **Set up**, review what you’ll share and choose **Allow and connect**. [Using Grok Build on Linux?](docs/native-connection.md#grok-build-on-linux)
 3. **Find a chat.** Ask your agent “Help me set up AgentSpaces.” Choose **Check for chats** in Desktop. [Nothing there yet?](docs/quick-start.md#my-list-is-empty)
 
@@ -75,7 +75,7 @@ npm ci
 npm run desktop
 ```
 
-For [automatic QUIC between paired computers](docs/native-quic.md#pairing-in-desktop) in a source build, run `npm run build:quic` with Go 1.27 before launching. Without the helper, pairing uses encrypted HTTPS. The alpha.6 installers include the helper.
+For [automatic QUIC between paired computers](docs/native-quic.md#pairing-in-desktop) in a source build, run `npm run build:quic` with Go 1.27 before launching. Without the helper, pairing uses encrypted HTTPS. The alpha.7 installers include the helper.
 
 On a fresh workspace, choose an app, review sharing and check a chat. Choose **Maybe later** to explore before connecting. [Three-step setup](docs/installer.md#first-run-on-a-new-computer) · [Headless setup](docs/headless.md) · [Connect another computer](docs/installer.md#connect-another-computer)
 

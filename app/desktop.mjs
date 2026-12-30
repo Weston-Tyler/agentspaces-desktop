@@ -4,7 +4,7 @@ import { COMPANION_ROLE } from './remote-host.mjs';
 import { app, dialog, clipboard, ipcMain, BrowserWindow, Tray, Menu, nativeImage, session, shell } from "electron";
 import { startServer } from "./server.mjs";
 import { resolveSavedCompanion } from "./companion-runtime.mjs";
-import { refreshRouterAtStartup } from "./router-startup.mjs";
+import { refreshManagedStartup } from "./router-startup.mjs";
 import { join, isAbsolute } from "node:path";
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -75,7 +75,7 @@ else {
         if (saved.status === 'attached') {
           hostRuntime=sharedRuntime;
           companion = { address: saved.address, close: async () => {} };
-          refreshRouterAtStartup({ attached: true });
+          refreshManagedStartup({ attached: true });
         }
       }
       if (clientOnly(COMPANION_ROLE,process.argv,!!companion)) return standalone();

@@ -24,6 +24,8 @@ module.exports = async context => {
     if (!manifest.sourceFiles?.[name]) throw new Error("Application source manifest must include review client script " + name);
   for (const name of ["scripts/install-grok.mjs", "scripts/install-antigravity-queue.mjs", "scripts/antigravity-queue.mjs", "docs/native-connection.md", "docs/provider-interactions.md"])
     if (!manifest.sourceFiles?.[name]) throw new Error("Application source manifest must include provider helper " + name);
+  for (const name of ["app/relay-recovery.mjs", "scripts/start-relay.ps1", "docs/native-quic.md"])
+    if (!manifest.sourceFiles?.[name]) throw new Error("Application source manifest must include recovery component " + name);
   if (!manifest.sourceFiles?.["app/desktop.mjs"] || createHash("sha256").update(JSON.stringify(manifest.sourceFiles)).digest("hex") !== manifest.sourceSHA256) throw new Error("Application source manifest is absent or inconsistent");
   if (createHash("sha256").update(readFileSync(binary)).digest("hex") !== manifest.nodeSHA256) throw new Error("Bundled Node runtime hash differs from the preparation manifest");
   const quic = quicManifest(runtime, context.electronPlatformName);
@@ -60,7 +62,7 @@ module.exports = async context => {
       import { createServer } from 'node:net';
       import { createSocket } from 'node:dgram';
       import { hostQuic, viewerQuic } from './app/device-quic.mjs';
-      const signal = AbortSignal.timeout(10000), address = '127.0.0.1';
+      const signal = AbortSignal.timeout(28000), address = '127.0.0.1';
       const target = createServer(s => s.once('data', b => s.end(b)));
       target.listen(0, address);
       await once(target, 'listening');
@@ -73,20 +75,31 @@ module.exports = async context => {
       try {
         host = await hostQuic({ address, port, target:target.address().port, signal });
         if (!host?.available) throw Error('Installed QUIC listener unavailable');
-        viewer = viewerQuic({ address, port }, host.offer, async () => null);
-        socket = await viewer.connect();
-        if (!socket) throw Error('Installed QUIC viewer unavailable');
-        const reply = once(socket, 'data', {signal});
-        socket.write('Q');
-        if ((await reply)[0].toString() !== 'Q') throw Error('Installed QUIC echo failed');
-        console.log('Packaged QUIC helper verified with a private loopback stream.');
+        viewer = viewerQuic({ address, port }, host.offer, async () => host.offer);
+        async function echo(text) {
+          while (!(socket = await viewer.connect())) {
+            signal.throwIfAborted();
+            await new Promise(resolve => setTimeout(resolve, 100));
+          }
+          const reply = once(socket, 'data', {signal});
+          socket.write(text);
+          if ((await reply)[0].toString() !== text) throw Error('Installed QUIC echo failed');
+          socket.destroy();
+        }
+        await echo('Q');
+        const previous = host.offer;
+        await host.close();
+        host = await hostQuic({ address, port, target:target.address().port, signal });
+        if (!host?.available || host.offer.token === previous.token) throw Error('Expected a fresh QUIC listener');
+        await echo('R');
+        console.log('Packaged QUIC verified before and after replacing the private loopback listener.');
       } finally {
         socket?.destroy();
         await viewer?.close();
         await host?.close();
         target.close();
       }
-    `], { ...probe, stdio: "inherit" });
+    `], { ...probe, timeout: 35000, stdio: "inherit" });
     for (const [script, option] of [["install-grok.mjs", "AGENTSPACES_STATE"], ["install-antigravity-queue.mjs", "--new-chats"]]) {
       const help = execFileSync(binary, [join(app, "scripts", script), "--help"], probe);
       if (!help.includes(option)) throw new Error("Packaged setup help unavailable for " + script);

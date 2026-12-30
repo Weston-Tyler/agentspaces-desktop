@@ -47,7 +47,7 @@ import { parseAgentSelectors } from './agent-selection.mjs';
 import { protectStateDirectory } from "./state-security.mjs";
 import { loadWorkspaceFixture } from "./workspace-fixture.mjs";
 import { installHostRouter } from "./router-install.mjs";
-import { refreshRouterAtStartup } from "./router-startup.mjs";
+import { refreshManagedStartup } from "./router-startup.mjs";
 import { detectAnswerProviders, activeNativeProcessCount } from "./answer-provider.mjs";
 import { WebSocketServer } from "ws";
 import { NativeTerminals } from "./native-terminal.mjs";
@@ -1171,7 +1171,7 @@ export async function startServer({
     JSON.stringify({ address, admin, instance, pid: process.pid }),
     { mode: 0o600 },
   );
-  refreshRouterAtStartup({
+  refreshManagedStartup({
     liveDiscovery, port, provided: !!provided, allowDemo, fixture: desktopStartup?.fixtureCacheIgnored,
   });
   if(process.platform==='linux'&&backgroundNative&&!provided&&!allowDemo&&port===43127&&COMPANION_ROLE==='primary'){
