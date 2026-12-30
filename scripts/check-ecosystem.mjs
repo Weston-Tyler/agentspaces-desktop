@@ -89,6 +89,8 @@ try{
   const disabled=await save();
   assert.match(await off,/Turn off wake limits/);
   assert.equal(disabled.enabled,false);await current('Limits off');
+  assert.match(await page.locator('.eco-wake-current').innerText(),/Antigravity.*150 left today/i);
+  assert.match(await page.locator('.eco-wake-help').innerText(),/Antigravity.*saved limits/i);
   assert.deepEqual(changes.at(-1),{enabled:false});
   await profile('Custom').check();
   assert.equal(await page.getByLabel('Per thread per day').inputValue(),'2');

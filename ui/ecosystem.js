@@ -153,7 +153,7 @@ function wakeLimits(box,data,api,summary,notice){
    if(p)choice(id,limits(p)+'\n'+interval(p));
  }
  choice('custom','Set your own limits and broadcast preference');
- choice('off','Return to standard delivery without quiet limits');
+ choice('off','Use standard delivery for peer messages');
  const custom=el('fieldset',null,'eco-wake-custom'),fields=line(custom);
  for(const [name,title,max] of [['dailyLimit','Per day (UTC)',500],['perThreadLimit','Per thread per day',100],['cooldownMinutes','Quiet minutes',1440]]){
    const i=el('input');i.name=name;i.required=true;i.type='number';i.min=0;i.max=max;fields.append(field(title,i));
@@ -172,7 +172,7 @@ function wakeLimits(box,data,api,summary,notice){
  function render(){
    const p=data.policy;
    current.replaceChildren(el('strong',names[saved()]),el('span',p.reserved+(p.enabled?' of '+p.dailyLimit:'')+' reserved · '+p.suppressed+' held'),
-     el('b',p.enabled?p.remaining+' left today':'No daily limit'));
+     el('b',p.enabled?p.remaining+' left today':'Antigravity · '+p.remaining+' left today'));
  }
  function preview(){
    const id=selected(),p=values();
@@ -182,7 +182,7 @@ function wakeLimits(box,data,api,summary,notice){
      active:'Direct messages queue quietly. Broadcasts stay in the digest.',
      'high-volume':'Removing the cooldown may increase provider usage. Broadcasts stay in the digest and duplicate suppression still applies.',
      custom:'The quiet interval applies to each receiving chat across all rooms.',
-     off:'Standard delivery may wake agents for broadcasts and can use more of your provider allowance.',
+     off:'Standard delivery may wake agents for broadcasts. Antigravity still uses your saved limits for its native queue.',
    }[id];
  }
  function sync(){
@@ -200,7 +200,7 @@ function wakeLimits(box,data,api,summary,notice){
    const id=selected(),p=profiles[id]||values(),active=profiles.active;
    const change=id==='off'?{enabled:false}:id==='custom'?p:{profile:id};
    let warning;
-   if(id==='off')warning='Turn off wake limits? Standard delivery may wake agents for broadcasts without a daily limit.';
+   if(id==='off')warning='Turn off wake limits? Broadcasts may wake agents. Antigravity keeps its queue limits.';
    else if(id==='high-volume')warning='Switch to High volume? Allow '+limits(p)+' with no cooldown. This may increase provider usage.';
    else if(id==='custom'&&active&&(!p.digestBroadcasts||p.dailyLimit>active.dailyLimit||p.perThreadLimit>active.perThreadLimit||p.cooldownMinutes<active.cooldownMinutes))
      warning='Save custom limits? These settings can allow more notifications than Active and may increase provider usage.';
