@@ -56,6 +56,12 @@ try {
   $notices = Join-Path $destination 'resources\runtime\DEVICE-QUIC-LICENSES.txt'
   $manifest = Get-Content -Raw (Join-Path $destination 'resources\runtime\build-manifest.json') | ConvertFrom-Json
   $protocol = & $helper --version
+  foreach ($relative in 'app/relay-recovery.mjs','scripts/start-relay.ps1') {
+    $component = Join-Path $destination ('resources\app\' + $relative)
+    if ((Get-FileHash -LiteralPath $component -Algorithm SHA256).Hash -ne $manifest.sourceFiles.$relative) {
+      throw 'Installed relay recovery files differ from the build manifest.'
+    }
+  }
   if ($LASTEXITCODE -ne 0 -or $protocol -cne 'agentspaces-device-quic/1' -or $protocol -cne $manifest.deviceQuic.protocol) {
     throw 'Installed private pairing helper did not report the expected protocol.'
   }

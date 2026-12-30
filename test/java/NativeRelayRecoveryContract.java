@@ -8,6 +8,48 @@ import ai.badmonkey.agentspaces.transport.quic.QuicTransport;
 /** No production service, credentials or network path. */
 public final class NativeRelayRecoveryContract {
     static void check(boolean ok, String why) { if (!ok) throw new AssertionError(why); }
+    static void drainHandoff(ai.badmonkey.agentspaces.common.id.PeerId a,
+                             ai.badmonkey.agentspaces.common.id.PeerId b) throws Exception {
+        var loop = InetAddress.getByName("127.0.0.1");
+        try (var left = new NativeTransportRelay(a,b,false);
+             var right = new NativeTransportRelay(b,a,true);
+             var service = new ServerSocket(0,1,loop); var backup = new ServerSocket(0,1,loop)) {
+            service.setSoTimeout(4000); backup.setSoTimeout(4000);
+            right.target("chat",service.getLocalPort());
+            var x=new NativeRelayContract.Wire(b);var y=new NativeRelayContract.Wire(a);
+            x.other=y; y.other=x;
+            check(left.attach(x,"quic") && right.attach(y,"quic"),"fixture pair");
+            int port=left.forward(0,"chat",new NativeTransportRelay.Fallback("127.0.0.1",backup.getLocalPort(),null));
+            try (var busy=new Socket(loop,port);var handler=service.accept()) {
+                busy.setSoTimeout(4000);handler.setSoTimeout(4000);
+                busy.getOutputStream().write(17);
+                check(handler.getInputStream().read()==17,"busy admission");
+                right.drain();
+                for(int i=0;i<100 && Boolean.TRUE.equals(left.health().get("connected"));i++) Thread.sleep(20);
+                check(Boolean.FALSE.equals(left.health().get("connected")) &&
+                      Boolean.TRUE.equals(left.health().get("peerDraining")),
+                      "standby controller still sees the retiring peer as ready");
+                check(!left.draining && !left.idle() && !right.idle(),"peer drain changed local admission or lost a stream");
+                handler.getOutputStream().write(19);
+                check(busy.getInputStream().read()==19,"drain interrupted established traffic");
+                try(var fresh=new Socket(loop,port);var standby=backup.accept()){
+                    standby.setSoTimeout(4000);
+                    fresh.getOutputStream().write(23);
+                    check(standby.getInputStream().read()==23,"new connection missed fallback");
+                }
+                check(!left.connectOnce(0,()->{throw new AssertionError("redial during drain");},null),"overlap");
+                busy.shutdownOutput();handler.shutdownOutput();
+            }
+            for(int i=0;i<100 && !(left.idle() && right.idle());i++) Thread.sleep(20);
+            check(left.idle() && right.idle(),"last stream did not drain");
+            right.close();
+            var u=new NativeRelayContract.Wire(b); var v=new NativeRelayContract.Wire(a);
+            u.other=v;v.other=u;
+            check(left.attach(u,"quic") && Boolean.TRUE.equals(left.health().get("connected"))
+                    && Boolean.FALSE.equals(left.health().get("peerDraining")),"drain leaked into replacement");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         for (int failure = 1; failure <= 500; failure++) {
             long upper = 1000L << Math.min(failure - 1, 6);
@@ -19,6 +61,7 @@ public final class NativeRelayRecoveryContract {
                 NativeTransportRelay.backoff(500, new java.util.Random(2)), "retry jitter missing");
         var a = PeerIdentity.generate().peerId();
         var b = PeerIdentity.generate().peerId();
+        drainHandoff(a,b);
         try (var r = new NativeTransportRelay(a,b,true); var q = new QuicTransport()) {
             var tls = new AtomicInteger();
             var attempts = new AtomicInteger();

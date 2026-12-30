@@ -18,6 +18,12 @@ const port=p=>Number.isInteger(p)&&p>1023&&p<65536;
 const certificate=v=>typeof v==='string'&&/^[a-zA-Z0-9+/]{200,800}={0,2}$/.test(v);
 let viewers=0;
 
+// Use monotonic time so clock changes cannot strand an otherwise healthy
+// connection. Keep jitter inside the advertised one-minute ceiling.
+export function quicRetryDelay(failures){
+  return Math.min(60_000,2000*2**Math.min(failures,5))*(0.75+Math.random()/4);
+}
+
 // Each live viewer consumes one multiplexed UDP socket, independent of
 // request count. Hold its slot until the OS reports process exit.
 async function launch(config,signal){
@@ -81,7 +87,7 @@ export async function hostQuic({address,port,target,signal}){
   const token=credential();
   const helper=await launch({role:'host',address,port,target,token},signal);
   if(!helper)return;
-  return {get available(){return helper.alive;},close:helper.close,
+  return {get available(){return helper.alive;},closed:helper.closed,close:helper.close,
     offer:{version:1,token,certificate:helper.reply.certificate}};
 }
 
@@ -111,8 +117,7 @@ export function viewerQuic(host,initial,refresh){
   const controller=new AbortController();
   const {signal}=controller;
   function backoff(){
-    const delay=Math.min(60_000,2000*2**Math.min(failures++,5));
-    retryAt=Date.now()+delay*(0.75+Math.random()/2);
+    retryAt=performance.now()+quicRetryDelay(failures++);
   }
   async function open(){
     const details=offer??await refresh(signal).catch(()=>null);
@@ -123,33 +128,51 @@ export function viewerQuic(host,initial,refresh){
     const helper=await launch({role:'viewer',address:host.address,port:host.port,
       certificate:details.certificate,token:details.token,local},signal);
     if(!helper)return;
-    current={helper,local};
+    current={helper,local,users:0,retiring:false};
     helper.closed.then(()=>{
-      if(current?.helper===helper){current=null;backoff();}
+      if(current?.helper!==helper)return;
+      if(!current.retiring&&!signal.aborted)backoff();
+      current=null;
     });
     return current;
   }
+  const due=()=>!signal.aborted&&!current?.retiring&&available()&&performance.now()>=retryAt;
   if(!initial)backoff();
   return {
     signal,
     get closed(){return signal.aborted;},
     async connect(){
-      if(signal.aborted||!available()||Date.now()<retryAt)return null;
+      if(!due())return null;
       if(!current&&!opening)opening=open().then(result=>{
         if(!result)backoff();
         return result;
       }).finally(()=>{opening=null;});
       const link=current??await opening;
-      if(!link?.helper.alive||signal.aborted)return null;
-      const socket=await stream(link.helper,link.local,signal);
-      if(socket)failures=0;
-      else backoff();
-      return socket;
+      if(!link?.helper.alive||link.retiring||signal.aborted)return null;
+      // The helper can still be alive after its remote listener disappears.
+      // Stop admitting streams on the first failed handshake, but never drop
+      // another request already using this helper. Count handshakes as users.
+      link.users++;
+      const release=()=>{
+        if(--link.users===0&&link.retiring)void link.helper.close();
+      };
+      const socket=await stream(link.helper,link.local,signal).catch(()=>null);
+      if(socket&&!socket.destroyed){
+        socket.once('close',release);
+        if(!link.retiring)failures=0;
+        return socket;
+      }
+      if(current===link&&!link.retiring&&!signal.aborted){
+        link.retiring=true;
+        backoff();
+      }
+      release();
+      return null;
     },
     async close(){
       controller.abort();
       await Promise.allSettled([opening,current?.helper.close()]);
     },
-    get due(){return !signal.aborted&&available()&&Date.now()>=retryAt;}
+    get due(){return due();}
   };
 }

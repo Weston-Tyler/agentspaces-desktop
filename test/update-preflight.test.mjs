@@ -88,7 +88,7 @@ test('packaged preflight checks the helper protocol and notices and binds final 
  const hash=data=>createHash('sha256').update(data).digest('hex');
  const file='sample helper '+protocol, notices='Synthetic license';
  const info={protocol,binarySHA256:hash(file),licensesSHA256:hash(notices)};
- const save=deviceQuic=>writeFileSync(manifest,JSON.stringify({schema:1,platform:process.platform,architecture:process.arch,deviceQuic}));
+ const save=(deviceQuic,sourceFiles)=>writeFileSync(manifest,JSON.stringify({schema:1,platform:process.platform,architecture:process.arch,deviceQuic,sourceFiles}));
  save();
  assert.doesNotThrow(()=>candidateFingerprint(root),'older versions lack a bundled helper');
  writeFileSync(join(root,'app','device-quic.mjs'),'synthetic adapter');
@@ -99,6 +99,19 @@ test('packaged preflight checks the helper protocol and notices and binds final 
  assert.throws(()=>candidateFingerprint(root),/preflight_quic/);
  writeFileSync(licenses,notices);
  const before=candidateFingerprint(root);
+ const module='app/relay-recovery.mjs', launcher='scripts/start-relay.ps1';
+ const sources={[module]:hash('adapter'),[launcher]:hash('launcher')};
+ writeFileSync(join(root,module),'adapter');
+ assert.throws(()=>candidateFingerprint(root),/preflight_quic_recovery/);
+ save(info,sources);
+ assert.throws(()=>candidateFingerprint(root),/preflight_quic_recovery/);
+ writeFileSync(join(root,launcher),'launcher');
+ assert.notEqual(candidateFingerprint(root),before);
+ writeFileSync(join(root,launcher),'modified');
+ assert.throws(()=>candidateFingerprint(root),/preflight_quic_recovery/);
+ rmSync(join(root,launcher));
+ rmSync(join(root,module));
+ assert.throws(()=>candidateFingerprint(root),/preflight_quic_recovery/);
  save({...info,protocol:'agentspaces-device-quic/0'});
  assert.throws(()=>candidateFingerprint(root),/preflight_quic/);
  const oldBinary='sample helper agentspaces-device-quic/0';

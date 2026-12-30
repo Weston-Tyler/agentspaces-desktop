@@ -6,10 +6,12 @@ import {createSocket} from 'node:dgram';
 import {once} from 'node:events';
 import {existsSync,mkdtempSync,readFileSync,rmSync} from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
 import {tmpdir} from 'node:os';
 import {basename,join} from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
-import {hostQuic,viewerQuic} from '../app/device-quic.mjs';
+import {hostQuic,viewerQuic,quicRetryDelay} from '../app/device-quic.mjs';
 import {createPairingClient,createPairingHost} from '../app/device-pairing.mjs';
 
 const loop='127.0.0.1';
@@ -261,7 +263,7 @@ function trackHelpers(t) {
     for(let i=0;i<100&&helpers.size!==n;i++)await wait(25);
     assert.equal(helpers.size,n,'Only the active host and open viewer may keep a transport process');
   }
-  return {expectHelpers,get count(){return count;}};
+  return {expectHelpers,get count(){return count;},get children(){return [...helpers];}};
 }
 
 test('closing and reopening viewers retires their helpers and disabling sharing releases the UDP port',needsQuic,async t=>{
@@ -359,4 +361,132 @@ test('an owner can disable the host while a returning network restores the liste
   await wait(60);
   assert.equal((await status(h)).online,false);
   assert.equal(c.seen.length,0);
+});
+
+test('a failed pre-submit stream drains its viewer without interrupting a healthy stream',needsQuic,async t=>{
+  const observed=trackHelpers(t);
+  const target=net.createServer(socket=>socket.on('error',()=>{}).pipe(socket));
+  const listen=async port=>{target.listen(port,loop);await once(target,'listening');};
+  await listen(0);
+  const endpoint={address:loop,port:target.address().port};
+  const host=await hostQuic({...endpoint,target:endpoint.port,signal:new AbortController().signal});
+  assert.ok(host?.available);
+  let refreshes=0;
+  const viewer=viewerQuic(endpoint,host.offer,async()=>{refreshes++;return host.offer;});
+  t.after(async()=>{await viewer.close();await host.close();if(target.listening)target.close();});
+  const first=await viewer.connect();
+  assert.ok(first);
+  const echo=async socket=>{
+    const received=once(socket,'data');
+    socket.write('still here');
+    assert.equal((await received)[0].toString(),'still here');
+  };
+  await echo(first);
+  const retired=once(target,'close');
+  target.close(); // Keep the existing stream open but refuse new streams.
+  assert.equal(await viewer.connect(),null);
+  assert.equal(viewer.due,false);
+  await observed.expectHelpers(2);
+  await echo(first);
+  first.end();
+  await retired;
+  await observed.expectHelpers(1);
+  assert.equal(refreshes,0,'Recovery must not contact the host until new work arrives');
+  await listen(endpoint.port);
+  for(let i=0;i<50&&!viewer.due;i++)await wait(100);
+  const next=await viewer.connect();
+  assert.ok(next);
+  assert.equal(refreshes,1,'Retire the failed route and fetch a fresh trusted offer');
+  await echo(next);
+  next.end();
+});
+
+async function interrupt(child){
+  const closed=once(child,'close');
+  assert.ok(child.kill(),'Only the fixture helper may be stopped');
+  await closed;
+}
+
+test('a lost host and viewer helper recover with the same open workspace, grants and no duplicate writes',needsQuic,async t=>{
+  const watched=trackHelpers(t);
+  const c=await computers(t),h=await c.host(),v=await c.viewer('first');
+  const ids=await pair(h,v),saved=c.grants();
+  const link=await v.open(ids.hostId);
+  let count=0;
+  const transfer=()=>delivered(link,JSON.stringify({sequence:count++}));
+  async function recover(){
+    for(let i=0;i<40;i++){
+      await wait(200);
+      await transfer();
+      if((await status(v)).devices[0].transport==='quic')break;
+    }
+    await verifyRoute(h,v,ids,'quic');
+    await watched.expectHelpers(2);
+    assert.deepEqual(c.grants(),saved);
+  }
+  await transfer();
+  await verifyRoute(h,v,ids,'quic');
+  await watched.expectHelpers(2);
+  const [host,viewer]=watched.children;
+  await interrupt(viewer);
+  await transfer();
+  await verifyRoute(h,v,ids,'tls');
+  await recover();
+  await interrupt(host);
+  await transfer();
+  await verifyRoute(h,v,ids,'tls');
+  await recover();
+  assert.deepEqual(c.seen.map(x=>JSON.parse(x.body).sequence),Array.from({length:count},(_,i)=>i));
+});
+
+test('a host helper crash cannot bypass an update hold or disable HTTPS',needsQuic,async t=>{
+  const watched=trackHelpers(t);
+  let checks=0;
+  const c=await computers(t),h=await c.host({canRecover:()=>{checks++;return false;}});
+  const v=await c.viewer('first',{enableQuic:false}),ids=await pair(h,v);
+  const link=await v.open(ids.hostId);
+  await watched.expectHelpers(1);
+  await interrupt(watched.children[0]);
+  for(let i=0;i<80&&!checks;i++)await wait(50);
+  assert.ok(checks,'Loss should trigger a guarded recovery check before the 15s interface poll');
+  await watched.expectHelpers(0);
+  assert.equal(watched.count,1);
+  assert.equal((await status(h)).quicAvailable,false);
+  await delivered(link);
+  await verifyRoute(h,v,ids,'tls');
+  assert.equal(c.seen.length,1);
+});
+
+test('host and viewer retry delays grow with jitter inside a one-minute limit',()=>{
+  for(const [index,ceiling] of [2000,4000,8000,16000,32000,60000,60000].entries()){
+    const delay=quicRetryDelay(index);
+    assert.ok(delay>=ceiling*0.75&&delay<=ceiling);
+  }
+  assert.ok(quicRetryDelay(1000)<=60000);
+});
+
+test('a gateway rebind preserves a live helper and still recovers a later helper exit',needsQuic,async t=>{
+  const watched=trackHelpers(t);
+  const servers=[],create=https.createServer;
+  t.mock.method(https,'createServer',(...args)=>{
+    const server=create(...args);
+    servers.push(server);
+    return server;
+  });
+  const c=await computers(t),h=await c.host({recoveryIntervalMs:100});
+  const {port}=await status(h);
+  await watched.expectHelpers(1);
+  const [host]=watched.children;
+  const gateway=servers.find(server=>server.address()?.port===port);
+  const closed=once(gateway,'close');
+  gateway.close();
+  await closed;
+  for(let i=0;i<40&&!(await status(h)).online;i++)await wait(50);
+  assert.equal((await status(h)).online,true);
+  assert.equal(watched.count,1);
+  await interrupt(host);
+  for(let i=0;i<100&&!(await status(h)).quicAvailable;i++)await wait(50);
+  await watched.expectHelpers(1);
+  assert.equal((await status(h)).quicAvailable,true);
+  assert.equal(watched.count,2);
 });

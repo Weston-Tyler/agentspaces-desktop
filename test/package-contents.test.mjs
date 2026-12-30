@@ -27,6 +27,7 @@ function fixture(t, { runnerInManifest = true, omitted } = {}) {
     'scripts/business-agent.mjs': 'synthetic partner connector', 'scripts/pair-review-client.mjs': 'synthetic owner pairing', 'scripts/antigravity-mcp.mjs': 'synthetic adapter',
     'scripts/install-router.mjs': 'synthetic router setup', 'scripts/install-antigravity-participant.mjs': 'synthetic participant setup',
     'scripts/pair-antigravity-participant.mjs': 'synthetic participant pairing',
+    'app/relay-recovery.mjs':'synthetic recovery', 'scripts/start-relay.ps1':'synthetic launcher', 'docs/native-quic.md':'synthetic guide',
     'scripts/install-grok.mjs':'synthetic Grok setup',
     'scripts/install-antigravity-queue.mjs':'synthetic queue setup',
     'scripts/antigravity-queue.mjs':'synthetic notification helper',
@@ -176,5 +177,16 @@ test('native connector presentations match the application version', () => {
   for (const name of ['native-bootstrap-mcp', 'native-managed-entry', 'native', 'mcp', 'claude-channel']) {
     const text=readFileSync(new URL('../app/' + name + '.mjs', import.meta.url),'utf8');
     assert.ok(text.includes(version), name);
+  }
+});
+
+test('recovery installer, adapter and guide are included and checked before any launch', async t => {
+  for (const name of ['app/relay-recovery.mjs','scripts/start-relay.ps1','docs/native-quic.md']) {
+    if (!name.startsWith('app/')) assert.ok(require('../package.json').build.files.includes(name),name);
+    const missing = fixture(t,{ omitted:name });
+    await assert.rejects(verifyPackage(missing.context),/manifest.*recovery/i);
+    const changed = fixture(t);
+    writeFileSync(join(changed.app,name),'altered');
+    await assert.rejects(verifyPackage(changed.context),/Packaged source changed/);
   }
 });

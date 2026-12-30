@@ -62,7 +62,7 @@ export const catalog = [
   feature("handoff", "Send a bounded review, compare evidence and keep acceptance with the owner", "roundtrip-pilot",
     "handoff-return handoff-critique pilot-send roundtrip-pilot", "roundtrip-baseline"),
   feature("remote", "Route remote work, follow the selected host and recover the companion link", "remote-host-compatibility",
-    "companion-host-routing companion-link companion-runtime companion-picker remote-host native-ssh-carrier", "companion-link-browser"),
+    "companion-host-routing companion-link companion-runtime companion-picker remote-host native-ssh-carrier relay-recovery", "companion-link-browser"),
   feature("devices", "Pair another computer and enforce expiry and revocation", "installer",
     "device-pairing device-pairing-owner device-quic local-relay", "device-pairing-browser"),
   feature("partners", "Control partner invitations, encrypted questions and scoped replies", "partner-spaces",

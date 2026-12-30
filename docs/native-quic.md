@@ -2,7 +2,7 @@
 
 ## Pairing in Desktop
 
-Open **Connect another computer** and [pair over a private network](installer.md#pair-over-a-private-network). Select a network you trust and approve the matching code. With alpha.6 installed on both computers, opening a saved workspace automatically tries QUIC. Both packages include the helper. Pairing requires no separate certificates, Go installation, Java runtime or SSH configuration. An alpha.5 peer still uses HTTPS.
+Open **Connect another computer** and [pair over a private network](installer.md#pair-over-a-private-network). Select a network you trust and approve the matching code. With alpha.7 installed on both computers, opening a saved workspace automatically tries QUIC. Both packages include the helper. Pairing requires no separate certificates, Go installation, Java runtime or SSH configuration. An alpha.5 peer still uses HTTPS.
 
 **Check the route.** Open the workspace and read the board or a room. On the host, choose **Refresh** beside the approved computers. **Last transfer via QUIC** means a workspace request succeeded through the helper. **Last transfer via TLS** means it used the original direct connection. The label reports the most recent successful transfer in this session. Listener availability alone cannot tell you how a particular request traveled.
 
@@ -15,6 +15,12 @@ Open **Connect another computer** and [pair over a private network](installer.md
 | Sharing disabled, device revoked or interface lost | The same sharing and device controls apply to both transports. Reconnect the original private interface for automatic recovery. |
 | Explicit **Use SSH** or a separately administered native bridge | Continues to use its configured route. These links do not grant private pairing access. |
 
+### If a helper goes away
+
+Leave the saved workspace open. The host retries a lost listener on the approved private interface. A viewer that cannot open a stream stops offering new work to that helper, lets its other requests finish and obtains a fresh offer over verified HTTPS. It retries QUIC on demand. The first delay is 1.5 to 2 seconds. The delay doubles after repeated failures, with jitter and a maximum of one minute. The connection still needs a working private network.
+
+To check recovery, open a room again and refresh **Approved computers** on the host. There is no need to resend a message, pair again or start a model turn. During an update hold Desktop defers listener recovery. Turning off sharing cancels retries.
+
 ### How the automatic path works
 
 The host listens for HTTPS on the chosen private IPv4 interface. The bundled helper tries the same numeric port over UDP. Keep TCP open between the two trusted devices for pairing and recovery. UDP on that port enables QUIC. Desktop does not edit firewalls, publish a public address or enable sharing on another interface.
@@ -26,7 +32,7 @@ The host listens for HTTPS on the chosen private IPv4 interface. The bundled hel
 
 ### Builds and updates
 
-Packages include the helper and dependency notices in the application runtime. Package verification checks the protocol, hashes and a loopback exchange. Device keys, approvals and network preferences stay in the existing private state directories outside the application. Replacing the application leaves these in place. Setup still needs a safe update window. See [automatic update requirements](automatic-updates.md).
+Packages include the helper and dependency notices in the application runtime. Package verification checks the protocol, hashes and a loopback exchange before and after replacing the listener. Device keys, approvals and network preferences stay in the existing private state directories outside the application. Replacing the application leaves these in place. Setup still needs a safe update window. See [automatic update requirements](automatic-updates.md).
 
 For a source checkout, install Go 1.27 with current patches, run `npm ci`, then `npm run build:quic`. Rebuild after changing source versions. Without the helper, source builds keep direct HTTPS. [Run the paired-device tests](feature-testing.md#run-the-checks) before distributing a build.
 
@@ -138,6 +144,16 @@ original SSH fallback, before activating new routing. Check native process/turn
 continuity and saved delivery receipts. Tests must not trigger paid inference or
 wake peers just to demonstrate transport. Do not publish these private proofs,
 room text, source tokens, addresses or local service configurations.
+
+### Windows scheduled recovery
+
+This section applies only to the optional Java relay. Ordinary Desktop pairing needs none of these steps.
+
+On startup, a packaged Windows companion or attached Desktop checks for an existing supervised relay under the current user's local application data directory. It can upgrade the standard alpha.6 launcher, keep its backup and add one repeating five-minute trigger to the existing **AgentSpaces Native QUIC Relay** login task. The task ignores overlapping starts. An existing owner keeps its lock while streams finish. A missed start can retry at the next interval. No idle connections are forced closed.
+
+The check requires the standard limited, interactive user task and the patched relay classes. It skips missing, disabled or customized installations. It never creates a task, provisions credentials, changes PowerShell policy or replaces Java classes. To keep a relay stopped, use the persistent `relay.stop` file or disable its task. Ending a process alone allows a later restart. The launcher and schedule live outside the Desktop installation. A new build checks the schedule again. For a managed source installation, run the reviewed launcher with `-InstallRecovery` to check or upgrade the standard task without launching Java. `-RepairOnly` checks the schedule for an already current launcher.
+
+With both Java peers updated, a retiring peer signals that it is draining. Health reports `peerDraining` and sets `connected` to false. Controllers should stop routing new connections there and keep established streams intact. A long-lived SSH connection can delay retirement until it closes. Older peers continue to use their previous health behavior.
 
 ## Updating an existing relay safely
 

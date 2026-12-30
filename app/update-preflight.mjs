@@ -39,6 +39,16 @@ function packagedTransport(root,adapter,observed){
   const bytes=readFileSync(join(root,path));
   observed.set(path,digest(bytes));
   const manifest=JSON.parse(bytes.toString('utf8')),info=manifest.deviceQuic;
+  // Older installers lack both files. A partially applied or modified
+  // recovery upgrade must not pass preflight. Never run candidate scripts.
+  const recovery=['app/relay-recovery.mjs','scripts/start-relay.ps1'];
+  if(recovery.some(name=>manifest.sourceFiles?.[name]!==undefined||entry(join(root,name)))){
+    for(const name of recovery){
+      const file=join(root,name);
+      if(!entry(file)||digest(readFileSync(file))!==manifest.sourceFiles?.[name])
+        throw Error('preflight_quic_recovery_mismatch');
+    }
+  }
   // Packages predating automatic pairing have neither the adapter nor a helper.
   if(info===undefined&&!adapter)return;
   if(!adapter||info?.protocol!=='agentspaces-device-quic/1'||manifest.platform!==process.platform||

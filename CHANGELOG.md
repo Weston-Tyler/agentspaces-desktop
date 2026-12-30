@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-alpha.7
+
+- Recover paired QUIC automatically after a helper fails. Preserve active streams and use verified HTTPS while the route is unavailable.
+- Check recovery on every installer build and verify the recovery files during upgrades.
+- Restore the retry schedule on eligible existing Windows relay installations. [Release notes and upgrade instructions](docs/releases/v0.1.0-alpha.7.md).
+- Let an owner approve one held wake without raising quiet delivery limits.
+
 ## 0.1.0-alpha.6
 
 - Use QUIC automatically between approved private computers. Keep HTTPS fallback, preserve saved pairings and show the last successful route.

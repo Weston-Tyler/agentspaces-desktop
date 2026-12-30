@@ -21,6 +21,7 @@ import java.util.concurrent.atomic.*;
  */
 public final class NativeTransportRelay implements AutoCloseable {
  static final int OPEN=1,READY=2,DATA=3,ACK=4,FIN=5,CLOSE=6,PING=7,PONG=8;
+ static final UUID CONTROL=new UUID(0,0);
  static final int CHUNK=16384,MAX_STREAMS=64,HEADER=21;
  static final ObjectMapper JSON=new ObjectMapper();
  record Fallback(String host,int port,String bind) {
@@ -91,7 +92,7 @@ public final class NativeTransportRelay implements AutoCloseable {
   final TransportConnection connection;final String scheme;
   final Map<UUID,Stream> streams=new ConcurrentHashMap<>();
   final BlockingQueue<byte[]> inbox=new ArrayBlockingQueue<>(256);
-  volatile boolean ended;final long started=System.nanoTime();volatile long lastReceive=started;
+  volatile boolean ended,peerDraining;final long started=System.nanoTime();volatile long lastReceive=started;
   Link(TransportConnection c,String scheme){connection=c;this.scheme=scheme;}
   void start(){
    connection.onClose(this::close);
@@ -105,7 +106,7 @@ public final class NativeTransportRelay implements AutoCloseable {
    connection.send(b.array());count(scheme+".bytesOut",b.capacity());
   }
   Stream open(Socket local,String name)throws IOException {
-   synchronized(streams){if(ended||streams.size()>=MAX_STREAMS)throw new IOException("Stream limit");
+   synchronized(streams){if(ended||peerDraining||streams.size()>=MAX_STREAMS)throw new IOException("Stream limit");
     UUID id=UUID.randomUUID(); // Separate UUID namespaces for each opener role.
     id=new UUID((id.getMostSignificantBits()&Long.MAX_VALUE)|(initiator?Long.MIN_VALUE:0),id.getLeastSignificantBits());
     Stream s=new Stream(this,id,local,name);streams.put(id,s);
@@ -117,11 +118,19 @@ public final class NativeTransportRelay implements AutoCloseable {
    lastReceive=System.nanoTime();count(scheme+".bytesIn",bytes.length);
    ByteBuffer b=ByteBuffer.wrap(bytes);int kind=b.get()&255;UUID id=new UUID(b.getLong(),b.getLong());int seq=b.getInt();byte[] payload=new byte[b.remaining()];b.get(payload);
    if(kind==PING||kind==PONG){if(!id.equals(new UUID(0,0))||seq!=0||payload.length!=0)throw new IOException("Invalid heartbeat");if(kind==PING)send(PONG,id,0,new byte[0]);return;}
+   // CLOSE on the reserved heartbeat ID withdraws admission on this link.
+   // Older peers ignore CLOSE for an unknown stream. Existing byte streams
+   // and their half-closes still use their own nonzero IDs.
+   if(kind==CLOSE && CONTROL.equals(id)){
+    if(seq!=0||payload.length!=0)throw new IOException("Invalid drain notice");
+    synchronized(streams){peerDraining=true;}
+    return;
+   }
    if(kind==OPEN){
     String name=new String(payload,java.nio.charset.StandardCharsets.US_ASCII);
-    if(seq!=0||!route(name)||!targets.containsKey(name)||(id.getMostSignificantBits()<0)==initiator){send(CLOSE,id,0,new byte[0]);return;}
+    if(CONTROL.equals(id)||seq!=0||!route(name)||!targets.containsKey(name)||(id.getMostSignificantBits()<0)==initiator){send(CLOSE,id,0,new byte[0]);return;}
     Stream s;
-    synchronized(streams){if(draining||ended||streams.size()>=MAX_STREAMS||streams.containsKey(id)){send(CLOSE,id,0,new byte[0]);return;}s=new Stream(this,id,null,name);streams.put(id,s);}
+    synchronized(streams){if(draining||peerDraining||ended||streams.size()>=MAX_STREAMS||streams.containsKey(id)){send(CLOSE,id,0,new byte[0]);return;}s=new Stream(this,id,null,name);streams.put(id,s);}
     Thread.startVirtualThread(()->{try{
      Socket target=new Socket();s.socket=target;target.connect(new InetSocketAddress("127.0.0.1",targets.get(name)),3000);target.setTcpNoDelay(true);
      if(s.closed||ended){target.close();return;}
@@ -227,6 +236,16 @@ public final class NativeTransportRelay implements AutoCloseable {
   if(draining)return;
   draining=true;
   if(connector!=null)connector.interrupt();
+  // A long-lived SSH master may keep the link open after its launcher
+  // exits. Tell the opposite controller to choose standby for NEW work.
+  // Do not block the drain loop on a stalled network or close a busy link.
+  Link current=link;
+  if(current!=null&&!current.ended&&!current.streams.isEmpty()){
+   Thread.startVirtualThread(()->{
+    try{current.send(CLOSE,CONTROL,0,new byte[0]);}
+    catch(IOException ignored){count("drainNoticeFailures",1);}
+   });
+  }
   for(var listener:listeners)try{listener.close();}catch(IOException ignored){}
  }
  synchronized boolean idle(){
@@ -240,7 +259,9 @@ public final class NativeTransportRelay implements AutoCloseable {
   result.put("openUdp",openUdp);result.put("peakUdp",peakUdp);result.put("udpLimit",udpLimit);
   result.put("udpAlarm",udpAlarm);result.put("retryDelayMs",retryInMs);result.put("draining",draining);
   result.put("acceptedLocal",accepted.get());
-  boolean available=!draining&&!closed&&l!=null&&!l.ended;
+  boolean peerDraining=l!=null&&!l.ended&&l.peerDraining;
+  result.put("peerDraining",peerDraining);
+  boolean available=!draining&&!peerDraining&&!closed&&l!=null&&!l.ended;
   result.putAll(Map.of("at",Instant.now().toString(),"pid",ProcessHandle.current().pid(),"connected",available,"scheme",available?l.scheme:"unavailable","activeStreams",l!=null?l.streams.size():0,"counters",counts,"rejectedPeers",rejectedPeers.get(),"nativeTurnsCancelled",0,"contentStored",false));return result;
  }
  public void close(){drain();closed=true;if(link!=null)link.close();}
