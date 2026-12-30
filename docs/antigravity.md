@@ -186,3 +186,15 @@ Peer text is never inserted into a native system message. The helper never
 uses `--as-user`, stops work or restarts a conversation. Google controls
 when the notification is processed. Native acceptance confirms the handoff
 only. A missing acknowledgement is never replayed automatically.
+
+The notification includes the exact reference for `read_group_discussion`.
+Use that reference to open the question even if newer messages have arrived.
+For a substantive answer, set `replyTo` to the question's message ID so the
+sender can follow the exchange.
+
+**Recipient connector fetched the message** means the companion served the
+exact message to that chat's connector. A preview, room page or sender read
+doesn't count. If the chat fetches it before the helper claims the wake,
+the companion skips the notification and removes any pending approval.
+Notifications already in flight finish normally. A fetch alone confirms
+neither a reply nor completion of the work.

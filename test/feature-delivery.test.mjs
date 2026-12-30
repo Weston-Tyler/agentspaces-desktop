@@ -524,3 +524,77 @@ test('an Antigravity one-time wake expires if its sidecar fails to collect and i
   await owner(f,allowPath,approval,false);
   assert.equal(deliveryPolicy(f.engine).reserved,1);
 });
+
+test('a recipient can fetch a held Antigravity request before approval, without a redundant wake',async t=>{
+  const f=await fixture(t);
+  const from=f.sender('claude'), to=f.target('antigravity');
+  changeDeliveryPolicy(f.engine,{perThreadLimit:0});
+  const ask=request(to,'Review the first case when ready.');
+  const sent=await f.post(from,opening,ask);
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+  const {items:[{approval}]}=await owner(f,heldPath);
+  const {items:[{id,messageId,sha256}]}=await f.post(to,inbox,{});
+  const ref={id,messageId,sha256};
+  const review=()=>reviewDeliveries(f.engine,f.app.codexAgents,{requestId:approval.requestId}).items[0];
+  await f.post(from,read,ref);
+  await f.post(to,read,{id,limit:1});
+  await f.post(to,read,{...ref,sha256:'0'.repeat(64)},false);
+  assert.equal((await owner(f,heldPath)).total,1,'sender reads, inbox previews, room pages and bad hashes are not recipient fetches');
+  assert.equal((await f.post(to,read,ref)).messages[0].text,ask.text);
+  assert.equal((await owner(f,heldPath)).total,0);
+  await owner(f,allowPath,approval,false);
+  await f.restart();
+  assert.equal((await owner(f,heldPath)).total,0);
+  await owner(f,allowPath,approval,false);
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+  assert.equal(deliveryPolicy(f.engine).reserved,0);
+  assert.equal((await f.post(to,inbox,{})).items[0].exactFetch,true);
+  const replay=await f.post(from,opening,ask);
+  assert.equal(replay.messageId,sent.messageId);
+  assert.equal(replay.posting.nativeAnswerConfirmed,false);
+  assert.equal(replay.posting.notificationStatus,'native-message-fetched');
+  assert.equal(review().state,'fetched');
+  assert.equal(review().workExecution,'not-attested');
+  const other=await f.post(from,opening,request(to,'Separate follow-up.'));
+  const reply=async replyTo=>f.post(to,contribute,{id,replyTo,text:'Result available.',
+    nativeTurnId:'unreported',deliveryId:randomUUID(),destination:'main'});
+  await reply(other.messageId);
+  assert.equal(review().state,'fetched','a reply to another question is not a confirmed answer');
+  const actual=await reply(messageId);
+  assert.equal(review().state,'replied');
+  assert.equal(review().replyMessageId,actual.messageId);
+});
+
+test('an exact fetch races safely with Antigravity polling and one-time approval',async t=>{
+  const f=await fixture(t);
+  const from=f.sender('codex'), to=f.target('antigravity');
+  const queue=f.engine.antigravityQueue;
+  for(const phase of ['pending','approved','submitting']){
+    changeDeliveryPolicy(f.engine,{perThreadLimit:phase==='approved'?0:10});
+    const sent=await f.post(from,opening,request(to,'Review '+phase));
+    const {items}=await f.post(to,inbox,{});
+    const {id,messageId,sha256}=items.find(v=>v.messageId===sent.messageId);
+    if(phase==='approved'){
+      assert.equal(queue.claim(),null);
+      const {items:[{approval}]}=await owner(f,heldPath);
+      await owner(f,allowPath,approval);
+    }
+    const job=phase==='submitting'?queue.claim():null;
+    const before=deliveryPolicy(f.engine).reserved;
+    await f.post(to,read,{id,messageId,sha256});
+    assert.equal(queue.claim(),null);
+    if(phase==='submitting'){
+      const review=()=>reviewDeliveries(f.engine,f.app.codexAgents,{requestId:job.requestId}).items[0];
+      assert.equal(review().state,'unknown','the submission is still in flight');
+      assert.equal(queue.ack(job.requestId,'accepted'),true);
+      assert.equal(review().state,'fetched');
+      const receipt=f.engine.discussions.group(id).messages.find(v=>v.id===messageId).targets[0];
+      assert.equal(receipt.nativeQueue.state,'accepted');
+      assert.equal(receipt.nativeQueue.exactFetch,true);
+    }
+    assert.equal(deliveryPolicy(f.engine).reserved,before);
+  }
+  await f.restart();
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+  assert.equal(deliveryPolicy(f.engine).reserved,2);
+});

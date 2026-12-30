@@ -147,7 +147,7 @@ test('optional inbox checks only an enrolled chat, once per minute, with scoped 
   const requestImpl=async (credentials,path,body)=>{
     calls.push({credentials,path,body});
     if(path==='/api/native/register')return {participantConfig:participant};
-    return {items:[item,item,{...item,messageId:'bad'}, {...item,messageId:randomUUID(),addressed:false}]};
+    return {items:[{...item,messageId:randomUUID(),exactFetch:true},item,item,{...item,messageId:'bad'}, {...item,messageId:randomUUID(),addressed:false}]};
   };
   const options={configPath:f.configPath,ancestors:()=>[f.exe],requestImpl};
   const run=(offset=4000)=>runAntigravityInbox(event,{...options,now:now+offset});

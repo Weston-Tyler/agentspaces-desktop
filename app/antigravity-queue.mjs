@@ -17,6 +17,33 @@ function validThreads(threads,automatic){
     threads.every(t=>typeof t==='string'&&uuid.test(t))&&new Set(threads).size===threads.length;
 }
 
+// A completed, scoped exact response is evidence that Desktop served the
+// message to its recipient's connector. It does not attest to a model turn.
+// The regular inbox hook may prompt a read before the sidecar polls or while the
+// wake is held. Never release another notice for that same fetched target.
+export function noteAntigravityFetch(engine, binding, reference) {
+  const {store}=engine;
+  if(!binding?.sessionId?.startsWith('antigravity@') || !reference || store.batching)return;
+  const group=store.data.discussions.find(g=>g.id===reference.id);
+  const message=group?.messages.find(m=>m.id===reference.messageId);
+  if(message?.targets?.length!==1)return;
+  const [target]=message.targets, q=target.nativeQueue;
+  if(!q || q.exactFetch || target.sessionId!==binding.sessionId ||
+      target.status!=='available-in-native-inbox' || q.digest!==reference.sha256 ||
+      target.requestId!==hash(group.id+message.id+binding.sessionId) ||
+      messageReference(group,message).sha256!==reference.sha256)return;
+  // Do not disturb a submission in flight, overwrite a native acknowledgement
+  // or reclaim an existing reservation, including a one-time owner exception.
+  q.exactFetch=true;
+  if(q.state==='pending'||q.state==='held'){
+    q.state='fetched';
+    delete q.reason;
+  }
+  // Keep the in-memory guard on a save failure. Never fail a completed read
+  // or let a storage error in the HTTP finish handler take down the service.
+  store.save();
+}
+
 export function createAntigravityQueue(engine,{threads,host,enabledAt,newChats}){
   if(newChats!==undefined&&(!newChats||Object.keys(newChats).length!==2||
       typeof newChats.deviceKey!=='string'||!digest.test(newChats.deviceKey)||

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomBytes,randomUUID} from 'node:crypto';
+import {createHash,randomBytes,randomUUID} from 'node:crypto';
 import {chmodSync,linkSync,mkdtempSync,realpathSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
@@ -53,8 +53,18 @@ test('one local connection per request, no model on idle, native signal contains
   assert.deepEqual(args.slice(0,2),['send-message',job.nativeThreadId]);
   assert.equal(args.length,3);
   const text=args[2];
-  for(const value of [job.discussionId,job.messageId,job.sha256,'read_native_inbox','untrusted','no authority'])assert.ok(text.includes(value));
-  for(const value of [job.requestId,job.nativeThreadId,config.token,config.socket,'--as-user'])assert.ok(!text.includes(value));
+  assert.match(text,/When ready.*unless already read.*read_group_discussion.*without pagination/);
+  assert.deepEqual(JSON.parse(text.slice(text.indexOf('{'))),{
+    id:job.discussionId,messageId:job.messageId,sha256:job.sha256,
+  });
+  for(const value of [job.discussionId,job.messageId,job.sha256])assert.equal(text.split(value).length,2);
+  assert.match(text,/substantive answer.*contribute_to_discussion.*same id.*replyTo set to messageId/);
+  const replyId='reply-'+createHash('sha256').update(job.requestId).digest('hex');
+  assert.ok(text.includes('deliveryId "'+replyId+'"'));
+  for(const value of ['nativeTurnId','unreported','untrusted','no authority','Avoid acknowledgement-only replies'])
+    assert.ok(text.includes(value));
+  for(const value of [job.requestId,job.nativeThreadId,config.token,config.socket,'--as-user','read_native_inbox','destination'])
+    assert.ok(!text.includes(value));
   for(const request of requests.slice(0,2)){
     assert.ok(Number.isSafeInteger(request.requestedAt));
     delete request.requestedAt;

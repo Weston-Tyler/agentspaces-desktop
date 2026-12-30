@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Skip pending and held Antigravity notifications when the recipient has already fetched the exact message. Link answers to the original question.
 - Choose Active, High volume or custom wake limits in Connections. Companions without a saved preference start in Active. Both presets keep broadcasts quiet.
 - Fix one-time wake approval for Antigravity through the installed companion. A changed pairing blocks approval before a wake is reserved.
 
