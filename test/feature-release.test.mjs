@@ -113,3 +113,26 @@ test("quick-start control names agree with the app's setup, route check and empt
     }
   }
 });
+
+test("the cross-provider tour ships both diagram sizes and a shared requirements example", () => {
+  const tour = read("docs/claude-coordinator.md");
+  const notes = read("docs/releases/" + tag + ".md");
+  assert.ok(links(readme).includes("docs/claude-coordinator.md"));
+  assert.ok(links(notes).includes(repo + "/blob/" + tag + "/docs/claude-coordinator.md"));
+  assert.ok(links(tour).includes("examples/checkout/SRAD.md"));
+  const example = read("docs/examples/checkout/SRAD.md");
+  assert.match(example, /^## 4\.2 /m);
+  for (const label of ["engineering control document", "System Requirements and Architecture Document", "PAY-42"]) {
+    assert.ok(tour.includes(label) && example.toLowerCase().includes(label.toLowerCase()), label);
+  }
+  for (const kind of ["team", "decision"]) {
+    for (const size of ["", "-mobile"]) {
+      const file = "images/checkout-" + kind + size + ".svg";
+      assert.ok(tour.includes(file));
+      const svg = read("docs/" + file);
+      for (const label of ["Claude", "Codex", "Antigravity", "Grok Build"]) assert.ok(svg.includes(label), file);
+      assert.match(svg, /<desc id="desc">[^<]+<\/desc>/);
+      assert.doesNotMatch(svg, /<script|<foreignObject|\son\w+=|href="(?!#)/i);
+    }
+  }
+});

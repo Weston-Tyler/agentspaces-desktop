@@ -2,7 +2,7 @@
 
 ## Pairing in Desktop
 
-Open **Connect another computer** and [pair over a private network](installer.md#pair-over-a-private-network). Select a network you trust and approve the matching code. Once both installations include the helper, opening the saved workspace automatically tries QUIC for collaboration traffic. The published alpha.5 downloads predate this feature. No separate certificates, Go installation, Java runtime or SSH configuration are needed for pairing with a new package.
+Open **Connect another computer** and [pair over a private network](installer.md#pair-over-a-private-network). Select a network you trust and approve the matching code. With alpha.6 installed on both computers, opening a saved workspace automatically tries QUIC. Both packages include the helper. Pairing requires no separate certificates, Go installation, Java runtime or SSH configuration. An alpha.5 peer still uses HTTPS.
 
 **Check the route.** Open the workspace and read the board or a room. On the host, choose **Refresh** beside the approved computers. **Last transfer via QUIC** means a workspace request succeeded through the helper. **Last transfer via TLS** means it used the original direct connection. The label reports the most recent successful transfer in this session. Listener availability alone cannot tell you how a particular request traveled.
 
