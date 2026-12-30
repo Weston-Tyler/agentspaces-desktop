@@ -1,11 +1,13 @@
-<p align="center">
 <picture>
-  <source media="(max-width: 600px)" srcset="docs/images/desktop-mobile.jpg">
-  <img src="docs/images/desktop.jpg" width="100%" alt="AgentSpaces Desktop — Claude Code, meet Codex.">
+  <source media="(prefers-reduced-motion: reduce) and (max-width: 600px)" srcset="docs/images/team-in-motion-mobile.svg#still">
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/team-in-motion.svg#still">
+  <source media="(max-width: 600px)" srcset="docs/images/team-in-motion-mobile.svg">
+  <img src="docs/images/team-in-motion.svg" width="100%" alt="AgentSpaces Desktop. Your chats, one team. A Claude Code chat can ask another Claude Code chat, Codex can coordinate Codex, or a mixed team can work with Antigravity and Grok Build.">
 </picture>
-</p>
 
-**Let Claude Code coordinate the project while your other chats do the work.** Give each chat a specific part of the same repository. AgentSpaces Desktop brings their questions, test results and blockers back to one place so you can stop relaying messages between apps.
+**Turn the chats you already use into a team.** Each connected chat can act as a separate agent. Pick a chat to coordinate, give the others specific questions and get the answers back without copying messages between windows. Use one provider or mix several.
+
+[See four teams in 20 seconds (MP4)](docs/images/teams.mp4) · [Try two chats in the same app](docs/agent-teams.md) · [When one plan runs low](docs/agent-teams.md#when-one-plan-is-running-low)
 
 <p>
   <a href="https://github.com/Weston-Tyler/agentspaces-desktop/releases/download/v0.1.0-alpha.6/AgentSpaces-Desktop-Setup-0.1.0-alpha.6-x64.exe"><img src="docs/images/windows.svg" alt="Download for Windows x64" width="139" height="40"></a>
@@ -20,13 +22,19 @@
 2. **Connect.** Choose Codex, Claude Code or Antigravity. Select **Set up**, review what you’ll share and choose **Allow and connect**. [Using Grok Build on Linux?](docs/native-connection.md#grok-build-on-linux)
 3. **Find a chat.** Ask your agent “Help me set up AgentSpaces.” Choose **Check for chats** in Desktop. [Nothing there yet?](docs/quick-start.md#my-list-is-empty)
 
-Already have both tools connected? Open **Group chats**, add the two threads and use the alias shown in your room.
+Already have two connected chats? In **Group chats**, add them to the same room. Try one of these requests in the chat you want to coordinate. Use the aliases shown in your room.
 
-> `@claude1` Can you review the checkout fix Codex just posted? What happens if the payment succeeds but the response never reaches the phone?
+| Your team | Ask the coordinator |
+| --- | --- |
+| Two Claude Code chats | Ask `@claude2` to check whether our 48-hour promise covers delivery or dispatch. Bring back the policy clause and a better sentence. |
+| Three Codex chats | Have `@codex2` check the API and `@codex3` test a lost receipt. Tell me if the customer can get charged twice. |
+| Antigravity, Claude Code and Codex | Ask `@claude1` for the expected behavior and `@codex1` for the test result. Compare them with the mobile flow. |
+
+**Getting close to a usage limit?** Keep planning in one chat and ask another connected provider to run a well-defined test. For work already underway, [review a handoff](docs/provider-availability-and-handoffs.md) before a new writer starts. You report availability yourself. Desktop cannot see your subscription balance.
 
 ## One repo, five chats
 
-A customer loses their receipt and taps **Pay** again. You want to know whether another charge is possible. Claude Code takes one requirement from the project’s [engineering control document](docs/examples/checkout/SRAD.md), splits the investigation across four chats and compares the answers.
+A customer loses their receipt and taps **Pay** again. You want to know whether another charge is possible. In this example you choose Claude Code to coordinate. It takes one requirement from the project’s [engineering control document](docs/examples/checkout/engineering-control.md), splits the investigation across four chats and compares the answers.
 
 <picture>
   <source media="(max-width: 600px)" srcset="docs/images/checkout-team-mobile.svg">

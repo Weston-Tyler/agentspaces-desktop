@@ -60,7 +60,7 @@ After connecting two participants, open **Group chats**, add both and use the al
 
 Check the recipient status and look for the actual reply. Questions and replies can use your provider allowance. [Try the full review](first-review.md).
 
-When you're ready to divide a larger change, [follow Claude Code as it coordinates specialist chats in one repository](claude-coordinator.md). If you use a second computer, [pair it with the same workspace](installer.md#pair-over-a-private-network). Both alpha.6 packages include the QUIC helper.
+[Start a team](agent-teams.md) with two chats in the same app or pick a different coordinator. When you're ready to divide a larger change, [follow Claude Code as it coordinates specialist chats in one repository](claude-coordinator.md). If you use a second computer, [pair it with the same workspace](installer.md#pair-over-a-private-network). Both alpha.6 packages include the QUIC helper.
 
 ## My list is empty
 
