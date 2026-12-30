@@ -23,9 +23,10 @@ export function deliveryState(target,effect={},receipt={},channel={}) {
   if(receipt.deliveryMode==='queue'&&receipt.nativeTurnId&&turnStates.has(receipt.status))return turnStates.get(receipt.status);
   if(states.some(s=>accepted.has(s))||records.some(row=>row.queuedSubmissionId||row.acceptedAt))return 'accepted';
   if(states.includes('available-in-native-inbox')){
+    if(['uncertain','submitting'].includes(target.nativeQueue?.state))return 'unknown';
+    if(target.nativeQueue?.exactFetch)return 'fetched';
     if(target.nativeQueue?.state==='accepted')return 'accepted';
     if(target.nativeQueue?.state==='pending')return 'pending';
-    if(['uncertain','submitting'].includes(target.nativeQueue?.state))return 'unknown';
     return 'inbox';
   }
   if(records.some(row=>row.uncertainOutcome||row.nativeTurnId)||states.some(s=>uncertain.has(s)))return 'unknown';
@@ -80,7 +81,7 @@ export function reviewDeliveries(engine,hub,{requestId,limit=30,offset=0,attenti
       const matchingChannel=channel?.requestId===target.requestId&&channel.discussionId===room.id&&channel.messageId===m.id&&channel.nativeThreadId===member.nativeThreadId&&channel.sessionId===member.sessionId;
       const replyMessageId=answers.get(m.id)?.get(member.sessionId);
       const state=replyMessageId?'replied':(receipt&&!r)||(channel&&!matchingChannel)?'unknown':deliveryState(target,e,r,channel);
-      if(attentionOnly&&['replied','accepted','inbox','digest','turn-running'].includes(state))continue;
+      if(attentionOnly&&['replied','accepted','fetched','inbox','digest','turn-running'].includes(state))continue;
       const entry={roomId:room.id,room:room.title,messageId:m.id,requestId:target.requestId,
         recipient:member.alias??member.provider,provider:member.provider,at:m.at,state,workExecution:'not-attested',
         ...(replyMessageId?{replyMessageId}:{}),

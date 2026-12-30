@@ -1,4 +1,4 @@
-import {startAntigravityQueue} from './antigravity-queue.mjs';
+import {startAntigravityQueue,noteAntigravityFetch} from './antigravity-queue.mjs';
 import {createPairingHost} from './device-pairing.mjs';
 import {desktopSetup,startGuidedSetup} from './desktop-setup.mjs';
 import { isDirectApi, directApiStatus } from './api-answer.mjs';
@@ -940,6 +940,15 @@ export async function startServer({
         }
         case "/api/discussions/context":
           result = engine.discussions.readPage(data, connector);
+          // A list, preview, owner read or aborted response cannot suppress a wake.
+          if (connector && data.messageId && result.available && result.reference) {
+            const {reference} = result;
+            res.once('finish', () => {
+              if (res.statusCode !== 200) return;
+              try { noteAntigravityFetch(engine, connector, reference); }
+              catch { console.warn('Could not record the Antigravity message fetch. Check companion storage.'); }
+            });
+          }
           break;
         case "/api/discussions/discover":
           result = engine.discussions.discover(data, connector);

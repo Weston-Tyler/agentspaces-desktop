@@ -15,7 +15,7 @@ export function messageDelivery(message) {
   const inbox=targets.filter(t=>t.status==='available-in-native-inbox');
   const signal=inbox.length===1?inbox[0].nativeQueue?.state:null;
   const inboxOnly=inbox.length>0&&inbox.length===targets.length;
-  const queued={pending:'notification-pending',submitting:'submission-unconfirmed',accepted:'native-notice-accepted',
+  const queued={fetched:'native-message-fetched',pending:'notification-pending',submitting:'submission-unconfirmed',accepted:'native-notice-accepted',
     uncertain:'delivery-uncertain',held:'inbox-only'}[signal];
   const warnings=[];
   if(sidePending)warnings.push('Saved to room; recipient not notified because automatic side chat is unavailable. Explicit destination main requests queued delivery to the work thread under its native permissions. Use a new delivery ID; existing side-only messages are not replayed.');
@@ -25,9 +25,12 @@ export function messageDelivery(message) {
   else if(!targets.length)warnings.push('Posted to room; no agent notified. Mention a recipient to request another turn.');
   if(queued){
     warnings.push({
+      fetched:'AgentSpaces served the exact message to the recipient connector. No additional wake is needed. A reply is unconfirmed.',
       pending:'In the inbox. An Antigravity notification is pending. Do not resend.',
       submitting:'In the inbox. Native submission is unconfirmed. Do not resend.',
-      accepted:'Antigravity accepted the reference. Reading and work are unconfirmed.',
+      accepted:inbox[0].nativeQueue.exactFetch
+        ? 'Antigravity accepted the notification and its connector fetched the exact message. A reply is unconfirmed.'
+        : 'Antigravity accepted the reference. Reading and work are unconfirmed.',
       uncertain:'In the inbox. Native acceptance is uncertain. No automatic replay.',
       held:'In the inbox. Access or quiet limits prevented a native notification.',
     }[signal]);
@@ -72,6 +75,7 @@ export function readNativeInbox(engine, binding, options = {}) {
       count++;
       items.push({
         ...messageReference(room, message), discussionTitle: room.title,
+        ...(target?.nativeQueue?.exactFetch ? {exactFetch:true} : {}),
         at: message.at, author: message.author, replyTo: message.replyTo ?? null, addressed:!!target,
         preview: message.text.slice(0, 240), contentOmitted: message.text.length > 240,
         destination: target?.destination ?? (message.nativeSideReply ? 'side' : conversationDestination(room, message)),

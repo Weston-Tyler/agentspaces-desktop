@@ -413,7 +413,8 @@ export async function runAntigravityInbox(event,{configPath,ancestors=nativeAnce
         typeof scoped.token==='string' && hex.test(scoped.token));
       const {items}=await request({...current,...options,token:scoped.token},'/api/native/grok/inbox',{limit:25});
       const refs=[], seen=new Set(state.seen);
-      for(const {id,messageId,sha256,at,addressed,replyTo} of items.slice(0,25)){
+      for(const {id,messageId,sha256,at,addressed,replyTo,exactFetch} of items.slice(0,25)){
+        if(exactFetch===true)continue;
         if((addressed!==true && !uuid.test(replyTo)) || typeof id!=='string' || !uuid.test(id) ||
           typeof messageId!=='string' || !uuid.test(messageId) || typeof sha256!=='string' || !hex.test(sha256) ||
           !(Date.parse(at)>=state.since) || seen.has(messageId) || sha256===device.token || sha256===scoped.token) continue;

@@ -9,6 +9,7 @@ export const roleBriefs={
 };
 const stateLabel={
   digest:'Saved to digest · no wake',waiting:'Waiting for the native connection · already queued for delivery',
+  fetched:'Recipient connector fetched the message · reply unconfirmed',
   replied:'Recipient replied',accepted:'Transport accepted · reply unconfirmed',inbox:'Available in native inbox',
   unknown:'Outcome uncertain · do not resend','not-sent':'Not submitted','side-unavailable':'Side chat unavailable',
   pending:'Awaiting a native receipt · do not resend',unconfirmed:'No confirmed receipt · check the original conversation',
