@@ -1,10 +1,10 @@
 # One repository, five chats, one decision
 
-[Get Desktop](quick-start.md) · [Open the sample engineering control document](examples/checkout/SRAD.md) · [See Coordinator in the app](first-review.md)
+[Get Desktop](quick-start.md) · [Open the sample engineering control document](examples/checkout/engineering-control.md) · [See Coordinator in the app](first-review.md)
 
 **“The customer paid, but the receipt never arrived. Can they tap Pay again?”**
 
-You ask Claude Code to coordinate. The API, tests and mobile app each have their own chat. A fourth chat challenges the evidence. Claude keeps the question open until the answers agree.
+Here you ask Claude Code to coordinate. [Other teams](agent-teams.md) can choose a different connected participant, including one in the same app as the other chats. The API, tests and mobile app each have their own chat. A fourth chat challenges the evidence. Claude keeps the question open until the answers agree.
 
 <picture>
   <source media="(max-width: 600px)" srcset="images/checkout-team-mobile.svg">
@@ -15,13 +15,13 @@ This is a fictional walkthrough. Claude is the chat you choose to coordinate. Th
 
 ## 1. Set one requirement
 
-Start with the **engineering control document** your team already uses. In this example the team calls it a System Requirements and Architecture Document (SRAD). [Section 4.2](examples/checkout/SRAD.md) gives the retry rule a stable ID, `PAY-42`. The same document records who owns the code, how a retry travels through the system, the decision still open and what would prove the fix works.
+Start with the **engineering control document** your team already uses. A project brief with the same information also works. [Section 4.2](examples/checkout/engineering-control.md) gives the retry rule a stable ID, `PAY-42`. The same document records who owns the code, how a retry travels through the system, the decision still open and what would prove the fix works.
 
 Claude gives each chat the same requirement ID, document revision and repository base, plus one question. Each chat keeps its own working context. Claude proposes changes to the shared document for your review. Any filename or format works.
 
 In your Claude Code chat, try this after substituting your own paths and requirement.
 
-> Coordinate this release from docs/SRAD.md §4.2, PAY-42. Check the document revision before assigning work. Identify the exact base commit and find the chats that already own the API, tests and mobile app. Show me any ownership gaps. Ask each connected owner only for the evidence we need. Keep a list of unanswered questions. Bring me one recommendation and the decision that blocks it. Leave publication and merging to me.
+> Coordinate this release from docs/engineering-control.md §4.2, PAY-42. Check the document revision before assigning work. Identify the exact base commit and find the chats that already own the API, tests and mobile app. Show me any ownership gaps. Ask each connected owner only for the evidence we need. Keep a list of unanswered questions. Bring me one recommendation and the decision that blocks it. Leave publication and merging to me.
 
 ## 2. Give each chat its own scope
 
@@ -32,7 +32,7 @@ In your Claude Code chat, try this after substituting your own paths and require
 
 | Chat | Scope | What Claude asks for |
 | --- | --- | --- |
-| Claude Code · coordinator | `docs/SRAD.md` | Which requirement is still open and who decides? |
+| Claude Code · coordinator | `docs/engineering-control.md` | Which requirement is still open and who decides? |
 | Codex · API | `src/payments/` | When does the server forget a previous payment? |
 | Codex · tests | `tests/payments/` | Can a retry create a second charge? Report the time range tested. |
 | Antigravity · mobile | `mobile/checkout/` | How late can a phone retry after losing a receipt? |

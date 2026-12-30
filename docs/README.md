@@ -17,6 +17,8 @@ Start with the [alpha.6 quick start](quick-start.md) or [compare conversation, r
 
 ## Work with your agents
 
+**[Build a team from chats you already use](agent-teams.md)** · Start with two chats in the same tool, mix providers or share a test when one plan is low. [Watch four teams (MP4)](images/teams.mp4)
+
 **[Watch Claude Code coordinate one repository](claude-coordinator.md)** · Follow a shared requirements document from the first assignment through separate worktrees, evidence and a decision.
 
 - **Find past work.** [Workspace map](workspace-map.md) · [Historical recovery](historical-recovery.md) · [Ask and workflows](ask-and-workflows.md)

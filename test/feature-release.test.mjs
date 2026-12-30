@@ -119,10 +119,10 @@ test("the cross-provider tour ships both diagram sizes and a shared requirements
   const notes = read("docs/releases/" + tag + ".md");
   assert.ok(links(readme).includes("docs/claude-coordinator.md"));
   assert.ok(links(notes).includes(repo + "/blob/" + tag + "/docs/claude-coordinator.md"));
-  assert.ok(links(tour).includes("examples/checkout/SRAD.md"));
-  const example = read("docs/examples/checkout/SRAD.md");
+  assert.ok(links(tour).includes("examples/checkout/engineering-control.md"));
+  const example = read("docs/examples/checkout/engineering-control.md");
   assert.match(example, /^## 4\.2 /m);
-  for (const label of ["engineering control document", "System Requirements and Architecture Document", "PAY-42"]) {
+  for (const label of ["engineering control document", "PAY-42"]) {
     assert.ok(tour.includes(label) && example.toLowerCase().includes(label.toLowerCase()), label);
   }
   for (const kind of ["team", "decision"]) {
@@ -134,5 +134,26 @@ test("the cross-provider tour ships both diagram sizes and a shared requirements
       assert.match(svg, /<desc id="desc">[^<]+<\/desc>/);
       assert.doesNotMatch(svg, /<script|<foreignObject|\son\w+=|href="(?!#)/i);
     }
+  }
+});
+
+test("the team tour covers same-app collaboration, handoffs and reduced motion", () => {
+  const guide = read("docs/agent-teams.md");
+  assert.ok(links(readme).includes("docs/agent-teams.md"));
+  assert.ok(links(guide).includes("provider-availability-and-handoffs.md"));
+  for (const phrase of ["Two Claude Code chats", "Three Codex chats", "Antigravity", "usage limit"]) {
+    assert.ok(readme.includes(phrase), phrase);
+  }
+  assert.ok(!readme.includes("SRAD"));
+  assert.ok(links(readme).includes("docs/images/teams.mp4"));
+  const video = readFileSync(new URL("../docs/images/teams.mp4", import.meta.url));
+  assert.equal(video.toString("ascii", 4, 8), "ftyp");
+  assert.ok(video.includes(Buffer.from("avc1")));
+  for (const variant of ["", "-mobile"]) {
+    const path = "docs/images/team-in-motion" + variant + ".svg";
+    const image = read(path);
+    assert.ok(readme.includes(path + "#still") && readme.includes(path + '"'));
+    assert.ok(image.includes('id="still"') && image.includes("prefers-reduced-motion"));
+    assert.doesNotMatch(image, /<script|<foreignObject|\son\w+=|href="(?!#)/i);
   }
 });
