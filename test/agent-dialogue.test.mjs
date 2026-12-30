@@ -9,6 +9,7 @@ import { Store } from "../app/store.mjs";
 import { Engine } from "../app/engine.mjs";
 import { FabricAdapter } from "../app/fabric.mjs";
 import { startServer } from "../app/server.mjs";
+import { changeDeliveryPolicy } from "../app/delivery-policy.mjs";
 import { routeConversation } from "../app/conversation-routing.mjs";
 
 const CODEX_THREAD = "11111111-2222-4333-8444-555555555555";
@@ -20,6 +21,8 @@ function engineFixture() {
 }
 async function httpSetup(t) {
   const { root, engine } = engineFixture(); const codex = engine.session("sample-codex-old"), claude = engine.session("sample-claude-new");
+  // This fixture exercises legacy inline replies when the owner opts out of queue-only delivery.
+  changeDeliveryPolicy(engine, { enabled: false });
   Object.assign(codex, { fixture: false, host: "remote", nativeThreadId: CODEX_THREAD, cwd: "/tmp/agentspaces-agent-dialogue", status: "unknown" });
   Object.assign(claude, { fixture: false, host: "local", nativeThreadId: "99999999-2222-4333-8444-555555555555" });
   engine.store.data.projects[codex.project].fixture = false;
@@ -89,6 +92,8 @@ test("revoking a peer after targeted notification prevents its HTTP reply and su
 
 function routingFixture() {
   const { root, engine } = engineFixture(), template = engine.session("sample-claude-new");
+  // Exercise the room's hop and recipient caps independently of the digest.
+  changeDeliveryPolicy(engine, { digestBroadcasts: false, cooldownMinutes: 0 });
   engine.catalog = Array.from({ length: 12 }, (_, i) => ({ ...template, id: "routing-source-" + i }));
   for (const source of engine.catalog) engine.grant(source.id, { enrolled: true, content: true, share: true, retrieve: true });
   const created = engine.discussions.create({ title: "Bounded routing fixture", sessionIds: engine.catalog.map(s => s.id) });

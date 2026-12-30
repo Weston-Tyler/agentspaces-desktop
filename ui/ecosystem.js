@@ -131,6 +131,91 @@ function heldWakeReview(box,api,update) {
  void load();
  return load;
 }
+function wakeLimits(box,data,api,summary,notice){
+ const section=panel(box,'Automatic wakes','Choose how often agents can notify each other on this companion. Changing limits keeps today’s counts and leaves held messages for review.');
+ const current=el('div',null,'eco-wake-current'),form=el('form'),options=el('fieldset'),choices=el('div',null,'eco-wake-choices');
+ current.setAttribute('role','status');
+ options.append(el('legend','Wake profile'),choices);
+ const profiles=data.policy.profiles||{},names={active:'Active','high-volume':'High volume',custom:'Custom',off:'Limits off'};
+ const saved=()=>!data.policy.enabled?'off':profiles[data.policy.profile]?data.policy.profile:'custom';
+ const limits=p=>p.dailyLimit+' per day · '+p.perThreadLimit+' per chat';
+ const interval=p=>p.cooldownMinutes===0?'No cooldown':p.cooldownMinutes+' min between wakes';
+ function choice(id,details){
+   const label=el('label'),radio=el('input'),description=el('small',details);
+   radio.type='radio';radio.name='profile';radio.value=id;radio.setAttribute('aria-label',names[id]);
+   description.id='eco-wake-'+id;radio.setAttribute('aria-describedby',description.id);
+   const title=el('strong',names[id]);
+   if(id==='active')title.append(tag('Default',true));
+   label.append(radio,title,description);choices.append(label);
+ }
+ for(const id of ['active','high-volume']){
+   const p=profiles[id];
+   if(p)choice(id,limits(p)+'\n'+interval(p));
+ }
+ choice('custom','Set your own limits and broadcast preference');
+ choice('off','Use standard delivery for peer messages');
+ const custom=el('fieldset',null,'eco-wake-custom'),fields=line(custom);
+ for(const [name,title,max] of [['dailyLimit','Per day (UTC)',500],['perThreadLimit','Per thread per day',100],['cooldownMinutes','Quiet minutes',1440]]){
+   const i=el('input');i.name=name;i.required=true;i.type='number';i.min=0;i.max=max;fields.append(field(title,i));
+ }
+ const digest=el('input');digest.type='checkbox';digest.name='digestBroadcasts';digest.id='eco-digestBroadcasts';
+ const digestLabel=el('label','Save broadcasts to the digest without waking agents');digestLabel.htmlFor=digest.id;
+ line(custom,digest,digestLabel);
+ custom.append(el('small','Set the daily limit to zero to keep all automatic peer notifications in the digest.'));
+ const help=el('p',null,'eco-wake-help'),feedback=el('p'),save=el('button','Save wake limits','eco-primary');
+ help.setAttribute('aria-live','polite');feedback.setAttribute('role','status');
+ form.append(options,custom,help,feedback);
+ line(form,save,link('digest','Read digest'),link('usage','Usage'));
+ section.append(current,form,el('small','Counts reset at midnight UTC. Reserved attempts count even if delivery fails. Held messages use no allowance. Owner actions and provider usage have separate limits.'));
+ const selected=()=>form.elements.profile.value;
+ const values=()=>({enabled:true,...Object.fromEntries([...fields.querySelectorAll('input')].map(i=>[i.name,i.valueAsNumber])),digestBroadcasts:digest.checked});
+ function render(){
+   const p=data.policy;
+   current.replaceChildren(el('strong',names[saved()]),el('span',p.reserved+(p.enabled?' of '+p.dailyLimit:'')+' reserved · '+p.suppressed+' held'),
+     el('b',p.enabled?p.remaining+' left today':'Antigravity · '+p.remaining+' left today'));
+ }
+ function preview(){
+   const id=selected(),p=values();
+   custom.hidden=custom.disabled=id!=='custom';
+   save.disabled=id==='custom'?Object.entries(p).every(([key,value])=>data.policy[key]===value):id===saved();
+   help.textContent={
+     active:'Direct messages queue quietly. Broadcasts stay in the digest.',
+     'high-volume':'Removing the cooldown may increase provider usage. Broadcasts stay in the digest and duplicate suppression still applies.',
+     custom:'The quiet interval applies to each receiving chat across all rooms.',
+     off:'Standard delivery may wake agents for broadcasts. Antigravity still uses your saved limits for its native queue.',
+   }[id];
+ }
+ function sync(){
+   form.elements.profile.value=saved();
+   for(const i of fields.querySelectorAll('input'))i.value=data.policy[i.name];
+   digest.checked=data.policy.digestBroadcasts;
+   render();preview();
+ }
+ const refreshHeld=heldWakeReview(box,api,policy=>{data.policy={...data.policy,...policy};summary();render()});
+ sync();
+ form.oninput=()=>{feedback.textContent='';preview()};
+ form.onsubmit=async event=>{
+   event.preventDefault();
+   if(save.disabled)return;
+   const id=selected(),p=profiles[id]||values(),active=profiles.active;
+   const change=id==='off'?{enabled:false}:id==='custom'?p:{profile:id};
+   let warning;
+   if(id==='off')warning='Turn off wake limits? Broadcasts may wake agents. Antigravity keeps its queue limits.';
+   else if(id==='high-volume')warning='Switch to High volume? Allow '+limits(p)+' with no cooldown. This may increase provider usage.';
+   else if(id==='custom'&&active&&(!p.digestBroadcasts||p.dailyLimit>active.dailyLimit||p.perThreadLimit>active.perThreadLimit||p.cooldownMinutes<active.cooldownMinutes))
+     warning='Save custom limits? These settings can allow more notifications than Active and may increase provider usage.';
+   if(warning&&!window.confirm(warning)){
+     if(id!=='custom')sync();
+     return;
+   }
+   save.disabled=options.disabled=custom.disabled=true;
+   try{
+     data.policy=await api('ecosystem/policy',change);
+     summary();sync();void refreshHeld();notice('Wake limits saved.');
+   }catch(e){error(feedback,e)}
+   finally{options.disabled=false;preview()}
+ };
+}
 async function network(root,api,notice){
  const status=el('p','Checking saved connections…');status.setAttribute('role','status');root.append(status);
  try{
@@ -215,23 +300,7 @@ async function network(root,api,notice){
      }catch(e){error(count,e)}
    }
    input.oninput=()=>{clearTimeout(timer);seq++;timer=setTimeout(()=>load(),250)};filter.onchange=()=>load();void load();
- }],['Wake limits',box=>{
-   const p=data.policy,section=panel(box,'Protect focus and model usage','Limit automatic peer notifications across this companion. Messages stay in their rooms. Manual reviews, owner decisions and direct provider usage have separate costs.');
-   const form=el('form');section.append(form);
-   const toggle=(name,title)=>{const input=el('input');input.type='checkbox';input.name=name;input.checked=p[name];line(form,input,field(title,el('span')));input.id='eco-'+name;input.nextSibling.htmlFor=input.id};
-   toggle('enabled','Queue quietly and enforce these limits');toggle('digestBroadcasts','Save broadcasts to the digest without waking agents');
-   const fields=line(form);
-   for(const [name,title,max] of [['dailyLimit','Per day (UTC)',500],['perThreadLimit','Per thread per day',100],['cooldownMinutes','Quiet minutes',1440]]){
-     const i=el('input');i.name=name;i.required=true;i.type='number';i.min=0;i.max=max;i.value=p[name];fields.append(field(title,i));
-   }
-   const receipt=el('p');receipt.setAttribute('role','status');const render=()=>{receipt.textContent=data.policy.reserved+' wakes reserved · '+data.policy.suppressed+' holds today. Only reserved attempts count toward the limits. The daily allowance covers all senders and resets at 00:00 UTC.'};
-   const refreshHeld=heldWakeReview(box,api,policy=>{data.policy=policy;summary();render()});
-   render();form.append(receipt);const save=el('button','Save wake limits','eco-primary');line(form,save,link('digest','Read digest'),link('usage','Usage'));
-   form.onsubmit=async e=>{e.preventDefault();save.disabled=true;try{
-     const read=Object.fromEntries([...form.elements].filter(i=>i.name).map(i=>[i.name,i.type==='checkbox'?i.checked:i.valueAsNumber]));
-     data.policy=await api('ecosystem/policy',read);summary();render();void refreshHeld();notice('Wake limits saved.');
-   }catch(e){error(receipt,e)}finally{save.disabled=false}};
- }],['Interoperability',box=>{
+ }],['Wake limits',box=>wakeLimits(box,data,api,summary,notice)],['Interoperability',box=>{
    const section=panel(box,'Inspect a card or view','Open a local A2A agent card or a text-only A2UI surface. Advertised skills are unverified. No endpoints, actions or external content are loaded.');
    const input=el('input'),result=el('article');input.type='file';input.accept='.json,application/json';input.setAttribute('aria-label','Choose JSON');section.append(input,result);
    input.onchange=async()=>{try{

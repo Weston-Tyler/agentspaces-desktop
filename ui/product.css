@@ -98,7 +98,7 @@ body>main>header{height:62px;font-size:12px;gap:12px;border-bottom:none}
 #view :where(.eco-tabs,.actions,.row-actions){gap:8px}
 #view .eco-tabs{border-bottom:0}
 #view .eco-tabs button{margin-bottom:0}
-#view .eco-tabs button[aria-pressed=true]{background:#1a1a1f;color:white}
+#view .eco-tabs button[aria-pressed=true],#view .eco-tabs button[aria-pressed=true]:enabled:hover{background:#1a1a1f;color:white}
 #view .tag,.tag,.pill,.chip{border-radius:30px;letter-spacing:0;line-height:1.4}
 #view .card :is(p,small,li),#view :is(article,details,fieldset,.card,form,.panel){min-width:0;overflow-wrap:anywhere}
 #view details:not(.card)>summary{font-size:14px;font-weight:540;line-height:1.4;letter-spacing:-.02em}

@@ -10,7 +10,7 @@ import {CodexDiscussionHub} from '../app/codex-discussions.mjs';
 import {messageDelivery, routeConversation} from '../app/conversation-routing.mjs';
 import {deliveryState} from '../app/delivery-review.mjs';
 import {deliveryIntent} from '../app/agent-message.mjs';
-import {changeDeliveryPolicy, deliveryPolicy} from '../app/delivery-policy.mjs';
+import {admitPeerWake, changeDeliveryPolicy, deliveryPolicy} from '../app/delivery-policy.mjs';
 
 function setup(t,{native=false}={}) {
   const root = mkdtempSync(join(tmpdir(),'as-quiet-'));
@@ -45,12 +45,42 @@ function setup(t,{native=false}={}) {
   return {engine,root,sender,receiver,post,send,transport,sent,advance:minutes=>{now+=minutes*60000;}};
 }
 
-test('quiet delivery requires an explicit owner setting and validates partial changes', async t=>{
+const active={enabled:true,dailyLimit:150,perThreadLimit:30,cooldownMinutes:1,digestBroadcasts:true};
+const highVolume={...active,dailyLimit:500,perThreadLimit:100,cooldownMinutes:0};
+const legacy={enabled:false,dailyLimit:24,perThreadLimit:4,cooldownMinutes:10,digestBroadcasts:true};
+
+function checkProfile(policy,name,expected){
+  assert.equal(policy.profile,name);
+  for(const [key,value] of Object.entries(expected))assert.equal(policy[key],value,key);
+}
+
+test('Active defaults apply to the first peer notification and never steer or wake broadcasts',async t=>{
   const f=setup(t);
-  assert.equal(deliveryPolicy(f.engine).enabled,false);
-  assert.equal(f.engine.store.data.deliveryPolicy,undefined);
-  for(const input of [null,{},[],{enabled:1},{reserved:0},{perThreadLimit:-1},{perThreadLimit:101},{dailyLimit:501},{dailyLimit:0.5},{cooldownMinutes:1441},{digestBroadcasts:'false'}])
-    assert.throws(()=>changeDeliveryPolicy(f.engine,input));
+  const policy=deliveryPolicy(f.engine);
+  checkProfile(policy,'active',active);
+  assert.deepEqual(policy.profiles,{active,'high-volume':highVolume});
+  assert.equal(f.engine.store.data.deliveryPolicy,undefined,'reading the default must not write preferences');
+  const msg=f.post('@codex1 First question');
+  assert.equal(deliveryIntent(msg,await f.send(msg)),'queue');
+  assert.equal((await f.send(f.post('@codex1 Too soon'))).reasonCode,'quiet_cooldown');
+  assert.equal((await f.send(f.post('@all Report'))).reasonCode,'quiet_broadcast');
+  f.advance(1);
+  await f.send(f.post('@codex1 Next question'));
+  assert.equal(f.sent.length,2);
+  assert.equal(deliveryPolicy(f.engine).remaining,148);
+  assert.deepEqual(f.engine.store.data.deliveryPolicy.settings,active);
+  assert.equal(f.engine.modelCalls,0);
+});
+
+test('prior explicit choices, including disabled and partial settings, survive reload',async t=>{
+  const f=setup(t);
+  for(const settings of [{enabled:false},{enabled:true},{...legacy,enabled:true},{...legacy,dailyLimit:0,digestBroadcasts:false}]){
+    f.engine.store.data.deliveryPolicy={settings};
+    f.engine.store.save();
+    const old={store:new Store(f.root),clock:f.engine.clock};
+    checkProfile(deliveryPolicy(old),'custom',{...legacy,...settings});
+    assert.deepEqual(old.store.data.deliveryPolicy,{settings});
+  }
   const msg=f.post('@codex1 Hello');
   assert.equal(deliveryIntent(msg,await f.send(msg)),'steer');
   assert.equal(deliveryPolicy(f.engine).reserved,0);
@@ -58,6 +88,70 @@ test('quiet delivery requires an explicit owner setting and validates partial ch
   assert.equal(changeDeliveryPolicy(f.engine,{cooldownMinutes:0}).dailyLimit,2);
   assert.equal(deliveryPolicy(f.engine).enabled,true);
 });
+
+test('profile selection rejects unknown names, mixed requests and malformed limits atomically',t=>{
+  const f=setup(t);
+  const before=deliveryPolicy(f.engine);
+  for(const input of [null,{},[],{enabled:1},{reserved:0},{perThreadLimit:-1},{perThreadLimit:101},
+    {dailyLimit:501},{dailyLimit:0.5},{cooldownMinutes:1441},{digestBroadcasts:'false'},
+    {profile:null},{profile:'custom'},{profile:'unknown'},{profile:'constructor'},{profile:'__proto__'},
+    {profile:['active']},{profile:'active',enabled:true},{dailyLimit:500,profile:'high-volume'}])
+    assert.throws(()=>changeDeliveryPolicy(f.engine,input));
+  assert.deepEqual(deliveryPolicy(f.engine),before);
+  assert.equal(f.engine.store.data.deliveryPolicy,undefined);
+});
+
+test('switching profiles retains holds, grants and reservations, with no automatic replay',async t=>{
+  const f=setup(t),grants=structuredClone(f.engine.store.data.grants);
+  await f.send(f.post('@codex1 First'));
+  const pending=f.post('@codex1 Held');
+  assert.equal((await f.send(pending)).reasonCode,'quiet_cooldown');
+  const high=changeDeliveryPolicy(f.engine,{profile:'high-volume'});
+  checkProfile(high,'high-volume',highVolume);
+  assert.equal(high.reserved,1);
+  assert.equal(high.remaining,499);
+  assert.equal(high.suppressed,1);
+  assert.deepEqual(deliveryPolicy({store:new Store(f.root),clock:f.engine.clock}),high);
+  await f.send(pending);
+  assert.equal(f.sent.length,1);
+  assert.equal((await f.send(f.post('@codex1 First'))).reasonCode,'quiet_duplicate');
+  assert.equal((await f.send(f.post('@all News'))).reasonCode,'quiet_broadcast');
+  const immediate=f.post('@codex1 Different');
+  assert.equal(deliveryIntent(immediate,await f.send(immediate)),'queue');
+  assert.equal(f.sent.length,2);
+  checkProfile(changeDeliveryPolicy(f.engine,{enabled:false}),'custom',{...highVolume,enabled:false});
+  checkProfile(changeDeliveryPolicy(f.engine,{enabled:true}),'high-volume',highVolume);
+  checkProfile(changeDeliveryPolicy(f.engine,{dailyLimit:0}),'custom',{...highVolume,dailyLimit:0});
+  assert.equal(deliveryPolicy(f.engine).remaining,0);
+  const normal=changeDeliveryPolicy(f.engine,{profile:'active'});
+  checkProfile(normal,'active',active);
+  assert.equal(normal.remaining,148);
+  assert.equal((await f.send(f.post('@codex1 Wait'))).reasonCode,'quiet_cooldown');
+  assert.equal(f.sent.length,2);
+  assert.deepEqual(f.engine.store.data.grants,grants);
+});
+
+for(const [profile,settings] of [['active',active],['high-volume',highVolume]]){
+  test(profile+' enforces exact recipient and shared daily ceilings',()=>{
+    let minute=0,sequence=0;
+    const engine={clock:()=>Date.UTC(2026,0,1,0,minute),store:{data:{},save(){}}};
+    changeDeliveryPolicy(engine,{profile});
+    const send=sessionId=>{
+      const requestId=String(++sequence);
+      const target={destination:'main',requestId,sessionId};
+      const msg={source:{sessionId:'sender'},text:requestId,targets:[target]};
+      return admitPeerWake(engine,msg,target)?target.quietQueueOnly:target.reasonCode;
+    };
+    for(let i=0;i<settings.dailyLimit;i++){
+      assert.equal(send('receiver-'+Math.floor(i/settings.perThreadLimit)),true);
+      minute++;
+      if(i===settings.perThreadLimit-1)assert.equal(send('receiver-0'),'quiet_thread_limit');
+    }
+    assert.equal(send('another'),'quiet_daily_limit');
+    assert.equal(deliveryPolicy(engine).reserved,settings.dailyLimit);
+    assert.equal(deliveryPolicy(engine).remaining,0);
+  });
+}
 
 test('durable reservations and holds survive repeated requests, restarts, toggles and midnight',async t=>{
   const f=setup(t);
@@ -178,6 +272,7 @@ test('a failed preference save cannot lift a daily block in memory',async t=>{
   const save=f.engine.store.save;
   f.engine.store.save=()=>{throw Error('Not saved')};
   assert.throws(()=>changeDeliveryPolicy(f.engine,{enabled:false}));
+  assert.throws(()=>changeDeliveryPolicy(f.engine,{profile:'high-volume'}));
   f.engine.store.save=save;
   assert.equal(deliveryPolicy(f.engine).enabled,true);
   assert.equal((await f.send(f.post('@codex1 This stays in the room'))).reasonCode,'quiet_daily_limit');
