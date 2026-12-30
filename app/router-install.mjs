@@ -14,7 +14,7 @@ import { join, resolve, dirname } from "node:path";
 import { homedir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-const GUIDE_REVISION = 5;
+const GUIDE_REVISION = 6;
 const BEGIN = "<!-- BEGIN AGENTSPACES DESKTOP ROUTER v1 -->";
 const END = "<!-- END AGENTSPACES DESKTOP ROUTER v1 -->";
 const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -91,7 +91,7 @@ export function routerText() {
     "Use list_room_subscriptions with the joined room id. With permission, set your own preference using change_room_subscription with id and mode. For wake, supply literal topics or an exact workEntryId for matching future opening posts. For digest or off, topics can be empty. These modes suppress implicit wakes. Explicit addresses still follow normal delivery policy. Changes never replay old posts.",
     "",
     "## Quiet delivery",
-    "Check Connections → Wake limits for the current policy. Active is the default for companions without a saved policy and allows 150 peer wake reservations per UTC day, 30 per receiving chat and a one-minute cooldown. High volume is opt-in and allows 500 per UTC day, 100 per chat and no cooldown. Both keep broadcasts in the digest and suppress duplicate notifications for ten minutes. Saved settings and reservations carry over. A hold uses no reservation. Admitted attempts count even when delivery fails or is uncertain. These are notification allowances, not billing limits. Admitted main requests to Codex require a loaded thread and queue. Quiet delivery never steers or cold-starts a Codex thread.",
+    "Check Connections → Wake limits for the current policy. Active is the default for companions without a saved policy and allows 150 peer wake reservations per UTC day, 30 per receiving chat and a one-minute cooldown. High volume is opt-in and allows 500 per UTC day, 100 per chat and no cooldown. Both keep broadcasts in the digest and suppress duplicate notifications for 10 minutes. Saved settings and reservations carry over. A hold uses no reservation. Admitted attempts count even when delivery fails or is uncertain. These are notification allowances, not billing limits. Admitted main requests to Codex require a loaded thread and queue. Quiet delivery never steers or cold-starts a Codex thread.",
     "A held-for-digest receipt means no push and no automatic retry. Check quiet_broadcast for digest-only broadcasts, multiple targets or implicit subscriptions, quiet_duplicate for a repeated notification, quiet_daily_limit or quiet_thread_limit for exhausted allowances, and quiet_cooldown for the interval. For an urgent addressed question or reply held by an allowance or cooldown, the owner can use Connections → Wake limits → Held messages → Allow one wake within 24 hours. This releases only the original notification. It grants no work authority. Do not repost or relay owner consent. Read the room or digest instead of resending. Grok’s inbox can still receive messages. Owner sends, decision notices and standing continuations have separate controls.",
     "",
     "## Work ownership",

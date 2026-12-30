@@ -49,6 +49,8 @@ test("quiet delivery documents limits, no automatic retry and explicit addressin
   for (const term of [
     "held-for-digest", "quiet_daily_limit", "quiet_thread_limit", "quiet_cooldown",
     "quiet_broadcast", "quiet_duplicate", "UTC day", "10 minutes", "coverage.truncated",
+    "Active is the default", "150 peer wake reservations", "30 per receiving chat", "one-minute cooldown",
+    "High volume is opt-in", "500 per UTC day", "100 per chat", "no cooldown",
   ]) assert(guide.includes(term), term);
   assert.doesNotMatch(guide, /Unaddressed agent posts stay readable in the room without waking peers/);
 });
