@@ -121,6 +121,15 @@ export class SourceBindings {
     const payload = JSON.stringify([kind, device.host, nativeThreadId, workingCwd, issuedAt, nonce, ...(start ? [startedAt] : [])]);
     const publicKey = createPublicKey({key:Buffer.from(device.hookKey,'base64'),type:'spki',format:'der'});
     if (!verify(null, Buffer.from(payload), publicKey, Buffer.from(signature,'base64'))) throw invalid();
+    // Only an existing participant may record a boundary, authenticated
+    // separately so older inbox hooks retain their original proof format.
+    const {turn,turnSignature}=input.sourceProof;
+    if (turn !== undefined || turnSignature !== undefined) {
+      const bytes = JSON.stringify(['antigravity-turn-v1',device.host,nativeThreadId,workingCwd,issuedAt,nonce,turn]);
+      if (start || input.existingOnly !== true || !['started','ended','idle'].includes(turn) ||
+          typeof turnSignature !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(turnSignature) ||
+          !verify(null,Buffer.from(bytes),publicKey,Buffer.from(turnSignature,'base64'))) throw invalid();
+    }
     // Keep the replay window across companion restarts. Never evict an unexpired call.
     const dir = join(this.root,'native-connections');
     assertUnlinkedParents(dir);
@@ -220,9 +229,11 @@ export class SourceBindings {
       return Promise.reject(failure('grok_native_session_required'));
     const hubStart = device.provider==='antigravity' && input.sourceProof?.kind==='antigravity-hub-start'
       ? input.sourceProof.startedAt : null;
-    const key = hash(JSON.stringify([hash(token), hubStart, input.nativeThreadId ?? null, input.nativeSessionId ?? null, cwd ?? null, workingCwd ?? null, grokPid ?? null, input.existingOnly === true]));
+    const observation = device.provider==='antigravity' && input.sourceProof?.turn
+      ? {turn:input.sourceProof.turn,at:input.sourceProof.issuedAt} : null;
+    const key = hash(JSON.stringify([hash(token), hubStart, observation, input.nativeThreadId ?? null, input.nativeSessionId ?? null, cwd ?? null, workingCwd ?? null, grokPid ?? null, input.existingOnly === true]));
     if (this.pending.has(key)) return this.pending.get(key);
-    const operation = this.bind(token, { nativeThreadId: input.nativeThreadId, nativeSessionId: input.nativeSessionId, cwd, workingCwd, grokPid, hubStart, existingOnly:input.existingOnly===true });
+    const operation = this.bind(token, { nativeThreadId: input.nativeThreadId, nativeSessionId: input.nativeSessionId, cwd, workingCwd, grokPid, hubStart, observation, existingOnly:input.existingOnly===true });
     this.pending.set(key, operation);
     return operation.finally(() => { if (this.pending.get(key) === operation) this.pending.delete(key); });
   }
@@ -291,6 +302,16 @@ export class SourceBindings {
       let config; try { config = JSON.parse(readFileSync(configPath, "utf8")); } catch { throw failure("native_registration_private_config_changed"); }
       if (config.schema !== 1 || config.address !== this.address || config.authority !== new URL(this.address).host || typeof config.token !== "string" || config.nativeThreadId !== source.nativeThreadId || config.sessionId !== source.id || config.host !== source.host || config.provider !== source.provider || hash(config.token) !== old.connectorKey) throw failure("native_registration_private_config_changed");
       this.engine.connector(config.token);
+      if (input.observation && input.existingOnly && device.provider==='antigravity') {
+        const {turn,at}=input.observation;
+        const key=turn==='started'?'startedAt':'endedAt';
+        const previous=old.turnObservation;
+        if(at>(previous?.[key]??0)){
+          old.turnObservation={...previous,[key]:at,...(turn==='started'?{}:{fullyIdle:turn==='idle'})};
+          try { this.engine.store.save(); }
+          catch(error){ old.turnObservation=previous; throw error; }
+        }
+      }
       if(input.hubStart && !old.hubEnrollment) {
         // A signed startup can race the first ordinary tool registration.
         // A prior session's activity or re-pairing cannot promote a binding.

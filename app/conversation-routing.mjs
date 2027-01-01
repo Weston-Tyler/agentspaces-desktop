@@ -1,11 +1,11 @@
 import { reviewedWake } from './held-wakes.mjs';
-import {admitPeerWake} from './delivery-policy.mjs';
+import {admitPeerWake,wakeBudget} from './delivery-policy.mjs';
 import {INBOX_PROVIDERS} from './agent-selection.mjs';
 import {deliveryState} from './delivery-review.mjs';
 import { conversationDestination, currentDeliveryTarget, messageReference } from './agent-message.mjs';
 import { implicitRoomWake } from "./room-subscriptions.mjs";
 import { createHash } from "node:crypto";
-export function messageDelivery(message) {
+export function messageDelivery(message,engine,group,caller) {
   const targets = message?.targets ?? [];
   const blockedReason=message?.routing?.status==='forward-hop-limit-reached'?'Forward-hop limit reached. Start a new opening post without replyTo; earlier messages will not be replayed.':message?.routing?.status==='target-budget-exhausted'?'Exchange recipient budget exhausted. Start a new opening post for another exchange.':null;
   const held = targets.filter(target=>target.status==='held-for-digest').length;
@@ -40,9 +40,46 @@ export function messageDelivery(message) {
     if(inbox.some(t=>t.sessionId?.startsWith('grok@')))warnings.push('Grok needs a running monitor for notifications between turns.');
     warnings.push('No native turn was started for these inbox items. Avoid resending.');
   }
-  return { ...(blockedReason?{routingStatus:message.routing.status}:{}),messageId: message?.id, roomPosted: !!message, selectedRecipients: targets.length,
+  // Delivery is observable. Starting a model turn is not guaranteed by queue
+  // acceptance. A definite false is useful even when room storage succeeded.
+  const senderAlias=message?.source?.alias ? '@'+message.source.alias : null;
+  const recipientRows=targets.slice(0,32).map(currentDeliveryTarget).map(t=>{
+    const state=deliveryState(t);
+    const destination=t.destination??(group?conversationDestination(group,message):message.destination??'side');
+    const inbox=t.status==='available-in-native-inbox';
+    const wakeRequested=inbox ? ['pending','submitting','accepted','uncertain'].includes(t.nativeQueue?.state)
+      : destination!=='main' || ['not-sent','side-unavailable','digest','withdrawn'].includes(state) ||
+        t.status?.startsWith('pending native eligibility') || t.undispatched===true ? false
+      : state==='unconfirmed' ? null : true;
+    const allowance=engine&&destination==='main'?wakeBudget(engine,t.sessionId,caller):undefined;
+    // Do not multiply a full policy snapshot by every broadcast recipient.
+    const budget=!allowance||targets.length===1?allowance:{
+      applies:allowance.applies,dailyRemaining:allowance.dailyRemaining,perThreadRemaining:allowance.perThreadRemaining,
+      cooldownUntil:allowance.cooldownUntil,resetsAt:allowance.resetsAt};
+    const alias=t.alias??group?.members.find(m=>m.sessionId===t.sessionId)?.alias;
+    return {sessionId:t.sessionId,alias:alias?'@'+alias:null,status:t.status,destination,
+      wakeRequested,willStartTurn:wakeRequested===false?false:null,
+      ...(t.nativeQueue?{nativeNotification:t.nativeQueue.state}:{}),
+      deliveryMode:t.deliveryMode??null,reasonCode:t.nativeQueue?.reason??(['accepted','replied','fetched'].includes(state)?null:t.reasonCode??null),
+      ...(budget?{wakeBudget:budget}:{})};
+  });
+  const single=targets.length===1?recipientRows[0]:null;
+  const willStartTurn=targets.length>recipientRows.length||recipientRows.some(t=>t.willStartTurn===null)?null:false;
+  // Do not guess intent or silently upgrade side to main. A sender needs to
+  // see this even if the catalog failed to observe that a chat went idle.
+  const attention=single?.destination==='side'&&single.status==='available-in-native-inbox'
+    ? 'NO WAKE. Side delivery saved this message in the inbox. An idle chat may stay asleep. Use main for work that needs a turn. Check this message before sending anything else.'
+    : single?.status==='side-chat-unavailable'
+      ? 'NO WAKE. Saved to the room only. This chat cannot receive side notifications. Choose main for work that needs a turn.'
+    : single?.destination==='main'&&single.status==='available-in-native-inbox'&&!single.wakeRequested&&signal!=='fetched'
+      ? 'NO WAKE. Saved to the inbox. Check the native route and wake budget before retrying.'
+      : null;
+  return { ...(attention?{attention}:{}),willStartTurn,senderAlias,
+    ...(single?{wakeRequested:single.wakeRequested,recipientAlias:single.alias}:{}),
+    ...(single?.wakeBudget?{wakeBudget:single.wakeBudget}:{}),
+    ...(blockedReason?{routingStatus:message.routing.status}:{}),messageId: message?.id, roomPosted: !!message, selectedRecipients: targets.length,
     notificationStatus: queued??(blockedReason ? 'routing-limited' : !targets.length ? 'no-recipients' : inboxOnly ? 'inbox-only' : sidePending ? 'side-chat-unavailable' : uncertain ? 'delivery-uncertain' : deliveryPending ? 'delivery-pending' : held === targets.length ? 'held-for-digest' : held ? 'some-held-for-digest' : 'see-recipient-receipts'),
-    targets: targets.slice(0,32).map(currentDeliveryTarget).map(t=>({sessionId:t.sessionId,status:t.status,...(t.nativeQueue?{nativeNotification:t.nativeQueue.state}:{}),deliveryMode:t.deliveryMode??null,reasonCode:['accepted','replied'].includes(deliveryState(t))?null:t.reasonCode??null})),
+    targets:recipientRows,
     ...(inbox.length?{inboxRecipients:inbox.length}:{}),
     ...(warnings.length?{warning:warnings.join(' ')}:{}),
     workExecution:'not-attested',
@@ -73,9 +110,10 @@ export function readNativeInbox(engine, binding, options = {}) {
         catch { break; }
       }
       count++;
+      const reference=messageReference(room,message);
       items.push({
-        ...messageReference(room, message), discussionTitle: room.title,
-        ...(target?.nativeQueue?.exactFetch ? {exactFetch:true} : {}),
+        ...reference, discussionTitle: room.title,
+        ...(target?.nativeQueue?.exactFetch || room.inboxFetches?.[caller.id]?.[message.id]===reference.sha256 ? {exactFetch:true} : {}),
         at: message.at, author: message.author, replyTo: message.replyTo ?? null, addressed:!!target,
         preview: message.text.slice(0, 240), contentOmitted: message.text.length > 240,
         destination: target?.destination ?? (message.nativeSideReply ? 'side' : conversationDestination(room, message)),
@@ -150,6 +188,30 @@ export async function routeConversation(engine, { codexAgents, channels }, group
             !group.messages.some(item => item !== message && item.routing?.kind === 'reply-return' && item.replyTo === parent.id) && permitted(requester)) {
           const member = group.members.find(item => item.sessionId === requester);
           if (member) { candidates = [{ sessionId: requester, alias: member.alias, status: 'connecting-native-agent' }]; replyReturn = true; }
+        }
+      }
+      // An Antigravity requester explicitly chose the main thread for a
+      // direct question. Return its first linked answer via the same queue.
+      // A coordinator following up on a main report must also name the
+      // reporting lane. A plain acknowledgement in that position stays quiet.
+      if(message.replyTo && message.replyNotificationVersion===1 && message.destination===undefined &&
+          candidates.length===1 && !broadcast && !message.audienceBroadcast){
+        const parent=group.messages.find(item=>item.id===message.replyTo);
+        const followUp=parent?.replyTo===chain.root.id && aliases.includes(candidates[0].alias) &&
+          chain.root.source?.sessionId===message.source.sessionId && chain.root.destination==='main' &&
+          chain.root.targets?.length===1 && chain.root.targets[0].sessionId===parent.source?.sessionId &&
+          !chain.root.targets[0].implicitSubscription && !chain.root.audienceBroadcast &&
+          !chain.root.wire?.metadata?.agentSelection && chain.root.deliveryClass!=='broadcast' &&
+          !/(?:^|\s)@(?:all\b|topic\(|recent\()/i.test(chain.root.text);
+        if(parent?.source?.provider==='antigravity' && parent.destination==='main' && (!parent.replyTo||followUp) &&
+            parent.source.sessionId===candidates[0].sessionId && parent.targets?.length===1 &&
+            parent.targets[0].sessionId===message.source.sessionId && !parent.targets[0].implicitSubscription &&
+            !parent.audienceBroadcast && !parent.wire?.metadata?.agentSelection &&
+            !/(?:^|\s)@(?:all\b|topic\(|recent\()/i.test(parent.text) &&
+            !group.messages.some(item=>item!==message&&item.replyTo===parent.id&&
+              item.source?.sessionId===message.source.sessionId&&item.targets?.some(t=>t.sessionId===parent.source.sessionId))){
+          replyReturn=true;
+          message.returnToRequester=true;
         }
       }
     }

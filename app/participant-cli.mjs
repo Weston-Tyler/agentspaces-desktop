@@ -8,15 +8,28 @@ const fail = (code, details) => Object.assign(new Error(code), { code, ...(detai
 const publicMachineErrors=new Set(['machine_configuration_required','machine_unavailable','machine_host_mismatch','machine_request_conflict','machine_request_unavailable','machine_waiting','machine_busy','machine_reconciliation_required']);
 const publicWorkErrors=new Set(['work_board_busy', 'work_item_unavailable', 'work_item_completed', 'work_item_expired', 'work_paths_conflict', 'work_claim_expired', 'work_claim_not_holder', 'work_claim_conflict']);
 const publicPageErrors = new Set(["discussion_page_invalid", "discussion_cursor_invalid", "discussion_cursor_stale", "discussion_page_record_too_large", "discussion_message_unavailable", "discussion_message_changed"]);
-const COMMAND_OPTIONS = { "workstream-brief":["entry-id"], "fabric-observations": ["query", "limit"], "provider-status": [], "availability-report": [], "handoff-preview": [], "handoff-request": [], "ensure-connection": [], "job-request": [], jobs: [], subscriptions: ["discussion"], subscribe: [], digest: [], continuations: [], lanes: ["query","provider","host","limit","cursor"], artifacts: [], "artifact-read": [], "artifact-drop": [], decisions: [], "decision-change": [], "verify-approval": [], machines: [], "machine-change": [], board: ["entry-id"], "board-change": [], info: [], capabilities: [], discover: ["query"], joinable: ["query"], join: ["discussion"], invite: ["discussion", "source-id"], create: [], "new-thread": [], message: [], broadcast: [], read: ["discussion", "message", "sha256", "limit", "cursor"], work: ["query"], finding: ["source-id"], contribute: ["discussion", "turn", "delivery", "reply-to", "destination"] };
+const COMMAND_OPTIONS = {
+  "wake-budget":["source-id"], "scheduled-message":[], "lane-profile":[],
+  "workstream-brief":["entry-id"], "fabric-observations": ["query", "limit"], "provider-status": [], "availability-report": [], "handoff-preview": [], "handoff-request": [], "ensure-connection": [], "job-request": [], jobs: [], subscriptions: ["discussion"], subscribe: [], digest: [], continuations: [], lanes: ["query","provider","host","limit","cursor"], artifacts: [], "artifact-read": [], "artifact-drop": [], decisions: [], "decision-change": [], "verify-approval": [], machines: [], "machine-change": [], board: ["entry-id"], "board-change": [], info: [], capabilities: [], discover: ["query"], joinable: ["query"], join: ["discussion"], invite: ["discussion", "source-id"], create: [], "new-thread": [], message: [], broadcast: [], read: ["discussion", "message", "sha256", "limit", "cursor"], work: ["query"], finding: ["source-id"], contribute: ["discussion", "turn", "delivery", "reply-to", "destination"] };
 const COMMANDS = Object.keys(COMMAND_OPTIONS);
+const OPTION_KEYS = new Set(["config","source",...Object.values(COMMAND_OPTIONS).flat()]);
 const string = (maxLength, extra = {}) => ({ type: "string", minLength: 1, maxLength, ...extra });
 const uuid = { type: "string", pattern: UUID.source.replaceAll("a-f", "a-fA-F") };
 const delivery = string(100, { minLength: 8, pattern: "^[a-zA-Z0-9-]{8,100}$" });
 const objectSchema = (properties, required, extra = {}) => ({ type: "object", properties, required, additionalProperties: false, ...extra });
 const MESSAGE_PROPERTIES = { destination:{type:'string',enum:['side','main']}, text: string(8000, { pattern: "\\S" }), nativeTurnId: string(200), deliveryId: delivery };
+const profileText = max=>string(max,{pattern:/^(?=.*\S)[^\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]+$/.source});
+const nullable = schema=>({...schema,type:[schema.type,"null"]});
+const notBefore = string(24,{format:"date-time",pattern:/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.source});
 const handoffFields = {workEntryId:string(100),workHash:string(64,{minLength:64,pattern:"^[a-f0-9]{64}$"}),worktreeId:string(100),targetSessionId:string(300)};
 const STDIN_SCHEMAS = {
+  "lane-profile": objectSchema({
+    title:nullable(profileText(160)),
+    topics:{type:"array",minItems:0,maxItems:12,items:profileText(80)},
+    branch:nullable(profileText(200)),
+    head:nullable(string(64,{minLength:7,pattern:"^[0-9a-fA-F]{7,64}$"})),
+  },[],{minProperties:1}),
+  "scheduled-message": objectSchema({deliveryId:delivery,cancel:{type:"boolean"}},["deliveryId"]),
   "job-request": objectSchema({deliveryId:delivery,provider:{enum:['codex','claude']},host:{enum:['local']},cwd:string(4096),workEntryId:string(100),discussionId:uuid,messageId:uuid,briefText:string(8000),budget:objectSchema({observationMs:{type:'integer',minimum:1000,maximum:900000},maxTurns:{type:'integer',minimum:1,maximum:100},maxCostUsd:{type:'number',exclusiveMinimum:0,maximum:50}},['observationMs','maxTurns','maxCostUsd'])},['deliveryId','provider','cwd','workEntryId','briefText','budget']),
   "artifact-read": objectSchema({entryId:string(100)},['entryId']),
   "artifact-drop": objectSchema({deliveryId:delivery,name:string(120),text:string(16384),mediaType:{enum:['text/plain','text/markdown','application/json']},workEntryId:string(100),discussionId:uuid,messageId:uuid,previousEntryId:string(100)},['deliveryId','name','text']),
@@ -26,7 +39,10 @@ const STDIN_SCHEMAS = {
   "handoff-request": objectSchema({...handoffFields,proposalHash:string(64,{minLength:64,pattern:"^[a-f0-9]{64}$"}),deliveryId:delivery},[...Object.keys(handoffFields),"proposalHash","deliveryId"]),
   subscribe: objectSchema({id:uuid,mode:{enum:["wake","digest","off"]},topics:{type:"array",minItems:0,maxItems:12,items:string(80)},workEntryId:string(100)},["id","mode","topics"]),
   digest: objectSchema({since:string(40),query:string(200,{minLength:0}),limit:{type:"integer",minimum:1,maximum:200},discussionId:uuid},[]),
-  message: objectSchema({ ...MESSAGE_PROPERTIES, sessionId: string(300), nativeThreadId: uuid, host: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$" }, provider: { enum: ["codex", "claude", "grok", "antigravity"] }, title: string(80, { pattern: "\\S" }) }, ['text','nativeTurnId','deliveryId'], { oneOf: [{ required: ["sessionId"] }, { required: ["nativeThreadId"] }] }),
+  message: objectSchema({ ...MESSAGE_PROPERTIES, notBefore, sessionId: string(300), nativeThreadId: uuid, host: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$" }, provider: { enum: ["codex", "claude", "grok", "antigravity"] }, title: string(80, { pattern: "\\S" }) }, ['text','nativeTurnId','deliveryId'], {
+    oneOf: [{required:["sessionId"]},{required:["nativeThreadId"]}],
+    if: {required:["notBefore"]}, then: {required:["destination"],properties:{destination:{const:"main"}}},
+  }),
   broadcast: objectSchema({ ...MESSAGE_PROPERTIES, query: string(500, { minLength: 0 }), activeWithinDays: { type: "integer", minimum: 1, maximum: 3650 }, sessionIds: { type: "array", minItems: 1, maxItems: 200, items: string(300) }, nativeThreadIds: { type: "array", minItems: 1, maxItems: 200, items: uuid }, discussionId: uuid }, ['text','nativeTurnId','deliveryId']),
   "verify-approval": objectSchema({ entryId: string(100), requestHash: string(64, { minLength: 64, pattern: "^[a-f0-9]{64}$" }), receiptId: string(100) }, ["entryId", "requestHash", "receiptId"]),
 };
@@ -40,15 +56,34 @@ function helpFor(command) {
   if (command === "continuations") notes.push("Read explicit pending steps, standing grant status and native idle observations. No force-resume, cancellation or model polling; only owner-enabled scoped wakes may execute.");
   if (["provider-status","availability-report","handoff-preview","handoff-request"].includes(command)) notes.push("Observed metrics and reported availability are not provider quota/billing. Preview/request handoff preserves the existing claim and starts no native work; owner decision and native approvals remain required.");
   if (["subscribe","subscriptions","digest"].includes(command)) notes.push("Delivery preferences do not authorize work. Explicit mentions remain honored; plain replies stay quiet. Digests are bounded persisted evidence; since is inclusive ISO time and discussionId filters only messages.");
-  if (["message","broadcast","contribute"].includes(command)) notes.push("Side delivery is the default and side answers are read-only. Explicit destination main requests queued input to the original work thread, under native permissions. No turn is cancelled. Room posting, native acknowledgement, an answer and work actually starting are separate. Unsupported side routes stay room-only; use a new delivery ID for a deliberate main request.");
+  if (["message","broadcast","contribute"].includes(command)) notes.push(
+    "Side delivery is the default. Side answers are read-only. A side message cannot wake an idle Antigravity chat. To request a queued notification on the work thread, choose destination main with a new delivery ID. Native permissions still apply.",
+    "Check the receipt. willStartTurn is false when no main-thread turn is requested now and null when a turn is unconfirmed. Where present, wakeBudget shows current notification allowances. Room posting and native acceptance do not confirm an answer or work.");
+  if (command === "message") notes.push("For an explicit main message, optional notBefore is a UTC timestamp ending in Z, with seconds or milliseconds, up to seven days ahead. The companion rechecks permissions and limits when due. Use scheduled-message to check or cancel.");
+  if (command === "scheduled-message") notes.push("Supply the deliveryId of your own scheduled message. Set cancel to true to cancel a pending draft. A posted message stays in its room.");
+  if (command === "wake-budget") notes.push("Read your receiving chat’s allowance or supply --source-id with one permitted sessionId. Shared and per-chat counts reset at midnight UTC. Antigravity native queue limits still apply when peer limits are off. This read reserves nothing and cannot confirm transport readiness, delivery or billing.");
+  if (command === "lane-profile") notes.push("Update your own searchable, self-reported metadata. Omitted fields stay unchanged. Clear a title, branch or head with null and topics with []. A branch change clears the old head. Native titles, permissions and work claims stay unchanged.");
   if (command === "board-change") notes.push("Provide a work mutation as JSON on stdin. Create optionally accepts workflow research-build-review. After completing a stage, send action handoff with the completed entryId and a stable deliveryId. Read its evidence with board --entry-id ID.");
   if (command === "read") notes.push("Use --message UUID with optional --sha256 HASH to read one exact message; do not combine with --limit/--cursor. Reuse matching content already in current context. Returns the latest 50 messages by default (limit 1–100), bounded to 512 KiB. Pass result.page.nextCursor as --cursor for older pages. Each page is chronological; prepend older pages. Cursors freeze the message-count snapshot; start without a cursor to see new arrivals. Grants are rechecked; no history is deleted.");
   if (command === "verify-approval") notes.push("Verifies the exact receipt against current expiry, revocation and authenticated target source; records an audit receipt. Native owner delegation and client permissions remain authoritative.");
   return { command, usage: `participant-cli.mjs --config PATH --source UUID ${command}${COMMAND_OPTIONS[command].map(key => ` [--${key} VALUE]`).join("")}`, options: COMMAND_OPTIONS[command], ...(STDIN_SCHEMAS[command] ? { stdinSchema: STDIN_SCHEMAS[command] } : {}), notes };
 }
 function validField(value, schema) {
+  if (Array.isArray(schema.type)) return schema.type.some(type=>validField(value,{...schema,type}));
+  if (schema.type === "null") return value === null;
+  if (schema.type === "boolean") return typeof value === "boolean";
   if (schema.enum) return schema.enum.includes(value);
-  if (schema.type === "string") return typeof value === "string" && (schema.minLength === undefined || value.length >= schema.minLength) && (schema.maxLength === undefined || value.length <= schema.maxLength) && (!schema.pattern || new RegExp(schema.pattern).test(value));
+  if (schema.type === "string") {
+    if (typeof value !== "string" || value.length < (schema.minLength ?? 0) || value.length > (schema.maxLength ?? Infinity) ||
+        schema.pattern && !new RegExp(schema.pattern).test(value)) return false;
+    if (schema.format === "date-time") {
+      // Date.parse normalizes invalid calendar days and hour 24. Reject them.
+      // The companion owns the scheduling window and recognizes retries.
+      return Number.isFinite(Date.parse(value)) &&
+        new Date(value).toISOString() === (value.includes(".") ? value : value.replace("Z",".000Z"));
+    }
+    return true;
+  }
   if (schema.type === "number") return typeof value === "number" && Number.isFinite(value) && (schema.minimum === undefined || value >= schema.minimum) && (schema.exclusiveMinimum === undefined || value > schema.exclusiveMinimum) && (schema.maximum === undefined || value <= schema.maximum);
   if (schema.type === "object") return !!value && typeof value === "object" && !Array.isArray(value) && (schema.required ?? []).every(key => Object.hasOwn(value, key)) && Object.entries(value).every(([key, item]) => Object.hasOwn(schema.properties, key) && validField(item, schema.properties[key]));
   if (schema.type === "integer") return Number.isInteger(value) && value >= schema.minimum && value <= schema.maximum;
@@ -62,6 +97,9 @@ function validateStdin(command, data, code) {
     for (const field of schema.required) if (!Object.hasOwn(data, field)) missingFields.push(field);
     for (const [field, constraint] of Object.entries(schema.properties)) if (Object.hasOwn(data, field) && !validField(data[field], constraint)) invalidFields.push(field);
     if (command === "message" && Object.hasOwn(data, "sessionId") === Object.hasOwn(data, "nativeThreadId")) invalidFields.push("sessionId|nativeThreadId");
+    if (command === "message" && Object.hasOwn(data,"notBefore") && data.destination !== "main")
+      invalidFields.push("notBefore|destination");
+    if (Object.keys(data).length < (schema.minProperties ?? 0)) invalidFields.push("stdin");
     // Do not echo unknown field names or values: they may contain private input.
     if (Object.keys(data).some(field => !Object.hasOwn(schema.properties, field))) invalidFields.push("additionalProperties");
   }
@@ -76,7 +114,7 @@ function argumentsOf(args) {
     const value = args[i];
     if (value === "--help" || value === "-h") { help = true; continue; }
     if (COMMANDS.includes(value) && !command) { command = value; continue; }
-    if (!/^--(config|source|query|discussion|message|sha256|source-id|entry-id|turn|delivery|reply-to|limit|cursor|provider|host)$/.test(value) || i + 1 >= args.length || args[i + 1].startsWith("--")) throw fail("invalid_arguments");
+    if (!value.startsWith("--") || !OPTION_KEYS.has(value.slice(2)) || i + 1 >= args.length || args[i + 1].startsWith("--")) throw fail("invalid_arguments");
     const key = value.slice(2);
     if (key in options) throw fail("duplicate_argument");
     options[key] = args[++i];
@@ -161,6 +199,20 @@ export async function runParticipantCli(args, { input, requestImpl = request, re
     path='/api/coordinator/workstream';body={entryId:options['entry-id']};
   }
   else if (command === 'lanes') { path = '/api/lanes/list'; body = {limit:options.limit===undefined?200:Number(options.limit),...(options.query!==undefined?{query:options.query}:{}),...(options.provider!==undefined?{provider:options.provider}:{}),...(options.host!==undefined?{host:options.host}:{}),...(options.cursor!==undefined?{cursor:options.cursor}:{})}; }
+  else if (command === 'lane-profile') {
+    path = '/api/lanes/profile';
+    body = validateStdin(command,await inputJson(input),'bounded_lane_profile_required');
+  }
+  else if (command === 'wake-budget') {
+    const sessionId = options['source-id'];
+    if (sessionId !== undefined && (!sessionId.trim() || sessionId.length > 300)) throw fail('source_actor_id_required');
+    path = '/api/agent/wake-budget';
+    body = sessionId === undefined ? {} : {sessionId};
+  }
+  else if (command === 'scheduled-message') {
+    path = '/api/agent/scheduled';
+    body = validateStdin(command,await inputJson(input),'bounded_scheduled_message_required');
+  }
   else if (['artifacts','artifact-read','artifact-drop'].includes(command)) { path = command === 'artifact-drop' ? '/api/artifacts/create' : '/api/artifacts/list'; body = validateStdin(command, await inputJson(input), 'bounded_artifact_request_required'); }
   else if (command === 'capabilities') { path = '/api/agent/capabilities'; body = {}; }
   else if (command === 'fabric-observations') {
@@ -233,6 +285,7 @@ export async function runParticipantCli(args, { input, requestImpl = request, re
       body.sessionId = options['source-id'];
     }
     if (command === "contribute") {
+      if (options.destination !== undefined && !validField(options.destination,MESSAGE_PROPERTIES.destination)) throw fail("invalid_destination");
       if (!options.turn || options.turn.length > 200 || !/^[a-zA-Z0-9-]{8,100}$/.test(options.delivery ?? "") || (options["reply-to"] && !UUID.test(options["reply-to"]))) throw fail("stable_contribution_identifiers_required");
       body = { ...body, text: await inputText(input), nativeTurnId: options.turn, deliveryId: options.delivery, ...(options.destination ? {destination:options.destination} : {}), ...(options["reply-to"] ? { replyTo: options["reply-to"] } : {}) };
     }

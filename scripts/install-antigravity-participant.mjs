@@ -14,11 +14,12 @@ import { readDeviceConfig } from '../app/native-session-hook.mjs';
 import { protectStateDirectory } from '../app/state-security.mjs';
 
 const usage = [
-  'node scripts/install-antigravity-participant.mjs --config ABSOLUTE/device.json [--app-dir ABSOLUTE/app] [--previous-app-dir ABSOLUTE/old-app] [--inbox] [--new-chats] [--room-tools | --eager] [--install]',
+  'node scripts/install-antigravity-participant.mjs --config ABSOLUTE/device.json [--app-dir ABSOLUTE/app] [--previous-app-dir ABSOLUTE/old-app] [--inbox] [--turn-status] [--new-chats] [--room-tools | --eager] [--install]',
   'Preview only unless --install is supplied. Requires a private Antigravity participant device and its hook key.',
   'Adds a separate local MCP server and PreToolUse hook. --eager preloads three connection tools.',
   '--room-tools preloads those three and eight direct communication tools. It changes no permissions.',
   '--inbox adds a PreInvocation check on native turns. Use --no-inbox or --no-eager to undo either preference.',
+  '--turn-status records signed start and stop times for registered chats with inbox checks. Use --no-turn-status to remove it.',
   '--new-chats adds SessionStart and requires inbox checks for new Linux App chats. Companion opt-in is separate.',
   '--no-new-chats removes SessionStart. Add --no-inbox to also remove inbox checks.',
   '--new-only refuses to alter any existing participant entry.',
@@ -70,9 +71,11 @@ function plan(dir, file, base, extra, choice, nested = false, previous = [], fre
   const existing=scope[name];
   if (Object.hasOwn(scope, name)) {
     if (fresh) fail('A participant entry already exists. Keep it and review its connection.');
-    const recognized = [{base,extra}, ...previous].find(item =>
+    const recognized = [{base,extra,status:choice?.status}, ...previous].find(item =>
       isDeepStrictEqual(existing,item.base) || isDeepStrictEqual(existing,{...item.base,...item.extra}) ||
-      (!nested && !win && isDeepStrictEqual(existing,{...item.base,...item.extra,SessionStart:item.extra.PreInvocation})));
+      (!nested && !win && isDeepStrictEqual(existing,{...item.base,...item.extra,SessionStart:item.extra.PreInvocation})) ||
+      (!nested && item.status && isDeepStrictEqual(existing,{...item.base,...item.status,
+        ...(!win && existing?.SessionStart?{SessionStart:item.extra.PreInvocation}:{})})));
     if (!recognized) fail('An existing agentspaces-participant entry differs. Review it before installing.');
     if (nested && choice === undefined && !isDeepStrictEqual(existing,recognized.base))
       selected = recognized.extra;
@@ -84,6 +87,9 @@ function plan(dir, file, base, extra, choice, nested = false, previous = [], fre
       fail('New chat registration requires inbox checks. Use --no-new-chats --no-inbox to disable both.');
     if (start) selected = { ...extra, SessionStart:extra.PreInvocation };
     else if (choice.inbox ?? !!existing?.PreInvocation) selected = extra;
+    if (choice.turnStatus && !selected.PreInvocation) fail('Turn status requires --inbox or --new-chats.');
+    if (selected.PreInvocation && (choice.turnStatus ?? !!existing?.Stop))
+      selected = {...selected,...choice.status};
   }
   const desired = { ...base, ...selected };
   if (isDeepStrictEqual(existing,desired)) return null;
@@ -155,12 +161,12 @@ export function undoFreshParticipant(receipt) {
 async function main() {
   const { values, tokens } = parseArgs({ allowNegative: true, tokens: true, options: {
     config: { type:'string' }, 'app-dir': { type:'string' }, 'previous-app-dir': { type:'string' }, help: { type:'boolean' },
-    'new-chats': { type:'boolean' }, 'new-only': { type:'boolean' }, 'room-tools': { type:'boolean' }, eager: { type:'boolean' }, inbox: { type:'boolean' }, install: { type:'boolean' },
+    'turn-status': { type:'boolean' }, 'new-chats': { type:'boolean' }, 'new-only': { type:'boolean' }, 'room-tools': { type:'boolean' }, eager: { type:'boolean' }, inbox: { type:'boolean' }, install: { type:'boolean' },
   } });
   if (values.help) { console.log(usage); return; }
   if (values['new-chats'] !== undefined && process.platform !== 'linux')
     fail('New chat registration is supported only on Linux.');
-  for (const flag of ['new-chats','inbox']) {
+  for (const flag of ['new-chats','inbox','turn-status']) {
     const options = new Set(tokens.filter(t=>t.kind==='option' && t.name===flag).map(t=>t.rawName));
     if (options.size > 1) fail('Choose only one setting for --'+flag+'.');
   }
@@ -196,7 +202,8 @@ async function main() {
       matcher:'^(call_mcp_tool|mcp_agentspaces[-_]participant_[a-zA-Z0-9_]+)$',
       hooks:[command],
     }]};
-    return {base,extra:{PreInvocation:[{...command,timeout:10}]}};
+    const signed=[{...command,command:hookCommand([process.execPath,entry,'--config',config,'--turn-status'],legacy),timeout:10}];
+    return {base,extra:{PreInvocation:[{...command,timeout:10}]},status:{PreInvocation:signed,Stop:signed}};
   };
   const group=hookGroup(hook), priorHooks=[], priorServers=knownCatalogs(participant);
   const previous=values['previous-app-dir'];
@@ -209,7 +216,7 @@ async function main() {
   const dir = join(homedir(), '.gemini', 'config');
   // Always validate both documents before editing either one. Install the hook first.
   const changes = [
-    plan(dir, 'hooks.json', group.base, group.extra, {inbox:values.inbox,newChats:values['new-chats']}, false, priorHooks, values['new-only']),
+    plan(dir, 'hooks.json', group.base, group.extra, {inbox:values.inbox,newChats:values['new-chats'],turnStatus:values['turn-status'],status:group.status}, false, priorHooks, values['new-only']),
     plan(dir, 'mcp_config.json', participant, { tools:preferredTools }, values['room-tools'] ?? values.eager, true, priorServers, values['new-only']),
   ].filter(Boolean);
   if (changes.length && values.install) install(changes, dir, state);

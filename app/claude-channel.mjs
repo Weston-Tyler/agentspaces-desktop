@@ -36,18 +36,18 @@ export async function startClaudeChannel({ address = process.env.AGENTSPACES_URL
   }
   registerBusinessTools(server,call);
   server.registerTool("reply", {
-    description: "Contribute a reply to the exact received request in this participant's shared discussion. Does not wake another agent or approve native tools.",
-    inputSchema: { requestId: z.string().min(8).max(128), discussionId: z.string().uuid(), text: z.string().min(1).max(8000), nativeTurnId: z.string().min(1).max(200).optional(), deliveryId: z.string().regex(/^[a-zA-Z0-9-]{8,100}$/) },
+    description: "Contribute a reply to the exact received request in this participant's shared discussion. A linked answer may notify the requester under room policy. It cannot approve native tools.",
+    inputSchema: z.object({ requestId: z.string().min(8).max(128), discussionId: z.string().uuid(), text: z.string().min(1).max(8000), nativeTurnId: z.string().min(1).max(200).optional(), deliveryId: z.string().regex(/^[a-zA-Z0-9-]{8,100}$/) }).strict(),
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   }, args => call("/api/native/channel/reply", args));
   server.registerTool("reply_native_channel", {
     description:"Reply to the exact received AgentSpaces request as this connector's source. Alias of reply; native permissions remain authoritative.",
-    inputSchema:{requestId:z.string().min(8).max(128),discussionId:z.string().uuid(),text:z.string().min(1).max(8000),nativeTurnId:z.string().min(1).max(200).optional(),deliveryId:z.string().regex(/^[A-Za-z0-9-]{8,100}$/)},
+    inputSchema:z.object({requestId:z.string().min(8).max(128),discussionId:z.string().uuid(),text:z.string().min(1).max(8000),nativeTurnId:z.string().min(1).max(200).optional(),deliveryId:z.string().regex(/^[A-Za-z0-9-]{8,100}$/)}).strict(),
     annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
   },args=>call('/api/native/channel/reply',args));
   server.registerTool("contribute_to_discussion", {
     description:"Contribute to a permitted AgentSpaces discussion as this exact connector source. A transport receipt is not work-start evidence or owner approval.",
-    inputSchema:{id:z.string().uuid(),text:z.string().min(1).max(8000),nativeTurnId:z.string().min(1).max(200),deliveryId:z.string().regex(/^[A-Za-z0-9-]{8,100}$/),replyTo:z.string().uuid().optional(),destination:z.enum(['side','main']).optional()},
+    inputSchema:z.object({id:z.string().uuid(),text:z.string().min(1).max(8000),nativeTurnId:z.string().min(1).max(200),deliveryId:z.string().regex(/^[A-Za-z0-9-]{8,100}$/),replyTo:z.string().uuid().optional(),destination:z.enum(['side','main']).optional()}).strict(),
     annotations:{readOnlyHint:false,destructiveHint:false,openWorldHint:false},
   },args=>call('/api/discussions/contribute',args));
 

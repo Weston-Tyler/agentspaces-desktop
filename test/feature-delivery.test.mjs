@@ -23,7 +23,7 @@ const read = '/api/discussions/context';
 
 // Use the real HTTP participant API, permission checks, room journal, inbox,
 // channel, Codex hub and Antigravity queue. Only provider boundaries are simulated.
-async function fixture(t) {
+async function fixture(t, clock=()=>now) {
   const root = mkdtempSync(join(tmpdir(), 'as-provider-matrix-'));
   const queued = [], notified = [], forbidden = [];
   const tokens = new Map();
@@ -43,7 +43,7 @@ async function fixture(t) {
   }
   const open = async () => {
     const engine = new Engine(new Store(root), { close() {}, diagnostics:() => ({status:'fixture'}) }, {
-      clock:() => now, nativeFactory:() => reject('native factory'), answerFactory:() => reject('model'),
+      clock, nativeFactory:() => reject('native factory'), answerFactory:() => reject('model'),
     });
     if (tokens.size === 0) {
       engine.workspace.index = {schema:1,fixture:false,
@@ -597,4 +597,194 @@ test('an exact fetch races safely with Antigravity polling and one-time approval
   await f.restart();
   assert.equal(f.engine.antigravityQueue.claim(),null);
   assert.equal(deliveryPolicy(f.engine).reserved,2);
+});
+
+test('a side assignment makes no wake unmistakable and shows the aliases in this room',async t=>{
+  const f=await fixture(t);
+  const from=f.sender('claude'), to=f.target('antigravity');
+  const sent=await f.post(from,opening,{...request(to,'Please run the checks now.'),destination:'side'});
+  assert.equal(sent.willStartTurn,false);
+  assert.equal(sent.posting.willStartTurn,false);
+  assert.equal(sent.posting.senderAlias,'@claude1');
+  assert.equal(sent.posting.targets[0].alias,'@antigravity1');
+  assert.equal(sent.posting.targets[0].destination,'side');
+  assert.equal(sent.posting.targets[0].wakeRequested,false);
+  assert.match(sent.attention,/NO WAKE.*main/i);
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+  const before=await f.post(from,'/api/agent/wake-budget',{sessionId:to.id});
+  const main=await f.post(from,opening,request(to,'Check a separate issue.'));
+  assert.equal(main.willStartTurn,null);
+  assert.equal(main.posting.targets[0].wakeRequested,true);
+  assert.equal(main.posting.wakeBudget.perThreadRemaining,before.perThreadRemaining);
+  const job=f.engine.antigravityQueue.claim();
+  assert.equal(f.engine.antigravityQueue.ack(job.requestId,'accepted'),true);
+  const budget=await f.post(from,'/api/agent/wake-budget',{sessionId:to.id});
+  assert.equal(budget.perThreadRemaining,before.perThreadRemaining-1);
+  const response=await f.post(to,contribute,{id:sent.discussionId,replyTo:main.messageId,
+    text:'Checked.',nativeTurnId:'unreported',deliveryId:randomUUID(),destination:'main'});
+  assert.equal(response.posting.senderAlias,'@antigravity1');
+  assert.equal(response.posting.targets[0].alias,'@claude1');
+  assert.equal(response.posting.wakeBudget.dailyRemaining,budget.dailyRemaining-1);
+});
+
+test('one linked answer returns to the requesting Antigravity main chat without creating an acknowledgement loop',async t=>{
+  const f=await fixture(t);
+  const from=f.target('antigravity'), reviewer=f.sender('claude');
+  const question=await f.post(from,opening,request(reviewer,'Which case failed?'));
+  const answer={id:question.discussionId,replyTo:question.messageId,text:'Case 2 failed.',
+    deliveryId:randomUUID(),nativeTurnId:'unreported'};
+  const result=await f.post(reviewer,contribute,answer);
+  assert.equal(result.posting.notificationStatus,'notification-pending');
+  const job=f.engine.antigravityQueue.claim();
+  assert.equal(job.messageId,result.messageId);
+  f.engine.antigravityQueue.ack(job.requestId,'accepted');
+  await f.post(reviewer,contribute,answer);
+  await f.post(reviewer,contribute,{...answer,deliveryId:randomUUID(),text:'@antigravity1 Also see case 4.'});
+  const ack=await f.post(from,contribute,{...answer,replyTo:result.messageId,deliveryId:randomUUID(),text:'Thanks.'});
+  assert.equal(ack.posting.selectedRecipients,0);
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+  const next=await f.post(from,opening,request(reviewer,'What is next?'));
+  const addressed=await f.post(reviewer,contribute,{...answer,deliveryId:randomUUID(),replyTo:next.messageId,text:'@antigravity1 Try case 3.'});
+  assert.equal(f.engine.antigravityQueue.claim().messageId,addressed.messageId);
+});
+
+test('side replies, side questions and broadcast origins cannot trigger implicit Antigravity main wakes',async t=>{
+  const f=await fixture(t);
+  const from=f.target('antigravity'), reviewer=f.sender('claude');
+  for(const [ask,reply] of [['side',undefined],['main','side']]){
+    const q=await f.post(from,opening,{...request(reviewer,'Quiet question.'),destination:ask});
+    const result=await f.post(reviewer,contribute,{id:q.discussionId,replyTo:q.messageId,text:'@antigravity1 A quiet response.',
+      deliveryId:randomUUID(),nativeTurnId:'unreported',destination:reply});
+    assert.equal(result.posting.willStartTurn,false);
+    assert.equal(f.engine.antigravityQueue.claim(),null);
+  }
+  const b=await f.post(from,'/api/agent/broadcast',{sessionIds:[reviewer.id],text:'A general update.',
+    nativeTurnId:'unreported',destination:'main',deliveryId:randomUUID()});
+  const batch=b.batches[0];
+  await f.post(reviewer,contribute,{id:batch.discussionId,replyTo:batch.messageId,text:'A response.',
+    deliveryId:randomUUID(),nativeTurnId:'unreported'});
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+});
+
+test('a deferred main request stays private until due and reaches exactly one queue across a safe update',async t=>{
+  let at=now;
+  const f=await fixture(t,()=>at), from=f.sender('claude'), to=f.target('antigravity');
+  const data={...request(to,'Check the build window.'),notBefore:new Date(at+3600000).toISOString()};
+  const status='/api/agent/scheduled', key={deliveryId:data.deliveryId};
+  await f.post(from,opening,{...data,destination:'side'},false);
+  await f.post(from,opening,{...data,notBefore:'13:00'},false);
+  const scheduled=await f.post(from,opening,data);
+  assert.equal(scheduled.state,'scheduled');
+  assert.equal(scheduled.posting.roomPosted,false);
+  assert.equal(scheduled.posting.willStartTurn,false);
+  await f.post(to,status,{...key,cancel:true},false);
+  assert.equal((await f.post(from,status,key)).state,'scheduled');
+  assert.equal((await f.post(from,opening,data)).duplicate,true);
+  assert.equal(f.engine.store.data.discussions.length,0);
+  at+=3599999;
+  await f.app.advanceScheduled();
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+  assert.equal((await f.post(to,inbox,{})).items.length,0);
+  await f.restart();
+  at++;
+  const allowed=f.engine.dispatchAllowed;
+  f.engine.dispatchAllowed=()=>false;
+  await f.app.advanceScheduled();
+  assert.equal(f.engine.store.data.discussions.length,0);
+  f.engine.dispatchAllowed=allowed;
+  await Promise.all([f.app.advanceScheduled(),f.app.advanceScheduled()]);
+  const receipt=await f.post(from,status,key);
+  assert.equal(receipt.state,'posted');
+  assert.equal(receipt.posting.notificationStatus,'notification-pending');
+  assert.equal(receipt.posting.recipientAlias,'@antigravity1');
+  assert.equal((await f.post(from,opening,data)).messageId,receipt.messageId);
+  const job=f.engine.antigravityQueue.claim();
+  assert.equal(job.messageId,receipt.messageId);
+  f.engine.antigravityQueue.ack(job.requestId,'accepted');
+  await f.restart();
+  await f.app.advanceScheduled();
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+  assert.equal((await f.post(from,status,key)).posting.notificationStatus,'native-notice-accepted');
+  assert.equal((await f.post(to,inbox,{})).items.length,1);
+  assert.equal(deliveryPolicy(f.engine).reserved,1);
+});
+
+test('crash after scheduled room append recovers an unattempted queue input, never a submitted input',async t=>{
+  let at=now;
+  const f=await fixture(t,()=>at), from=f.sender('claude'), to=f.target('antigravity');
+  const {PeerMessaging}=await import('../app/peer-messaging.mjs');
+  const data={...request(to,'Audit the next build.'),notBefore:new Date(at+1000).toISOString()};
+  await f.post(from,opening,data);
+  at+=1000;
+  const receipt=await new PeerMessaging(f.engine).releaseDue();
+  const marker=structuredClone(f.engine.store.data.pendingScheduledRoutes);
+  await f.restart();
+  await f.app.advanceScheduled();
+  const job=f.engine.antigravityQueue.claim();
+  assert.equal(job?.messageId,receipt.messageId);
+  f.engine.antigravityQueue.ack(job.requestId,'accepted');
+  // Power loss between durable queue submission and clearing the route marker.
+  f.engine.store.data.pendingScheduledRoutes=marker;
+  f.engine.store.save();
+  await f.restart();
+  await f.app.advanceScheduled();
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+  assert.equal(f.engine.store.data.discussions[0].messages.length,1);
+  assert.equal(deliveryPolicy(f.engine).reserved,1);
+  assert.deepEqual(Object.keys(f.engine.store.data.pendingScheduledRoutes),[]);
+});
+
+test('a coordinator can address a follow-up on a lane report without automatically waking on acknowledgements',async t=>{
+  const f=await fixture(t), coordinator=f.sender('claude'), lane=f.target('antigravity');
+  const task=await f.post(coordinator,opening,request(lane,'Check the first case.'));
+  const job=f.engine.antigravityQueue.claim();
+  f.engine.antigravityQueue.ack(job.requestId,'accepted');
+  const reply=(from,replyTo,text,destination)=>f.post(from,contribute,{
+    id:task.discussionId,replyTo,text,destination,deliveryId:randomUUID(),nativeTurnId:'unreported'});
+  const report=await reply(lane,task.messageId,'@claude1 Case one passed.','main');
+  const follow=await reply(coordinator,report.messageId,'@antigravity1 Please check case two.');
+  assert.equal(follow.posting.notificationStatus,'notification-pending');
+  const next=await reply(lane,follow.messageId,'Acknowledged.');
+  assert.equal(next.posting.selectedRecipients,0);
+  const extra=await reply(coordinator,report.messageId,'@antigravity1 For reference only.');
+  assert.equal(extra.posting.willStartTurn,false);
+  const quietReport=await reply(lane,task.messageId,'@claude1 FYI only.','side');
+  const quiet=await reply(coordinator,quietReport.messageId,'@antigravity1 Thank you.');
+  assert.equal(quiet.posting.willStartTurn,false);
+});
+
+test('a pending schedule honors tighter wake limits and sharing blocks at its due time',async t=>{
+  let at=now;
+  const f=await fixture(t,()=>at), from=f.sender('claude'), to=f.target('antigravity');
+  const blocked=f.target('codex');
+  const data={...request(to,'Review the next run.'),notBefore:new Date(at+1000).toISOString()};
+  const denied={...request(blocked,'Review a second run.'),notBefore:new Date(at+2000).toISOString()};
+  await f.post(from,opening,data);
+  await f.post(from,opening,denied);
+  changeDeliveryPolicy(f.engine,{perThreadLimit:0});
+  f.engine.grant(blocked.id,{share:false});
+  at+=1000;
+  await f.app.advanceScheduled();
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+  const check=deliveryId=>f.post(from,'/api/agent/scheduled',{deliveryId});
+  const saved=await check(data.deliveryId);
+  assert.equal(saved.posting.willStartTurn,false);
+  assert.equal(saved.posting.targets[0].reasonCode,'quiet_thread_limit');
+  assert.equal(saved.posting.wakeBudget.perThreadRemaining,0);
+  at+=1000;
+  await f.app.advanceScheduled();
+  assert.equal((await check(denied.deliveryId)).state,'blocked');
+  assert.equal(f.engine.store.data.discussions.length,1);
+  assert.equal(f.queued.length,0);
+  assert.equal(deliveryPolicy(f.engine).reserved,0);
+});
+
+test('a Claude channel reports acceptance time only after successful notification, independently of a lane turn',async t=>{
+  const f=await fixture(t), from=f.sender('codex'), to=f.target('claude');
+  const result=await f.post(from,opening,request(to,'Review this artifact.'));
+  const lane=(await f.post(from,'/api/lanes/list',{query:to.id})).items[0];
+  assert.equal(lane.lastWake.messageId,result.messageId);
+  assert.equal(lane.lastWake.accepted,true);
+  assert.equal(lane.lastWake.acceptedAt,new Date(now).toISOString());
+  assert.equal(lane.lastTurnStartedAt,null);
 });

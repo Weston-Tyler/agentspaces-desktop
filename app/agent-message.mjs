@@ -11,7 +11,7 @@ export const validDestination = value => value === undefined || value === 'side'
 export function conversationDestination(group,message) {
  // Existing owner decision and run-to-gate notifications intentionally
  // address the work session; they are not requests for a side answer.
- if (message.continuation || message.nativeOwnerDecision) return 'main';
+ if (message.continuation || message.nativeOwnerDecision || (message.returnToRequester && message.destination===undefined)) return 'main';
  return message.destination ?? group.policy?.destination ?? 'side';
 }
 export function deliveryIntent(message,target){
@@ -93,6 +93,6 @@ export function currentDeliveryTarget(target) {
 
 export function contributionReceipt(group,message,posting){
  const source=message.source?Object.fromEntries(['sessionId','nativeThreadId','provider','host'].map(key=>[key,message.source[key]])):null;
- const targets=(message.targets??[]).slice(0,32).map(currentDeliveryTarget).map(target=>Object.fromEntries(['sessionId','status','reasonCode','requestId','deliveryMode','undispatched','nativeNotification'].filter(key=>target[key]!==undefined).map(key=>[key,target[key]])));
- return {id:group.id,title:group.title,version:group.version,messageId:message.id,historyPartial:true,receiptOnly:true,reference:messageReference(group,message),...(posting?{posting}:{}),storage:{messageCount:group.messages.length},messages:[{id:message.id,at:message.at,text:message.text.slice(0,240),contentOmitted:message.text.length>240,source,turnId:message.turnId,deliveryId:message.deliveryId,replyTo:message.replyTo,targets,targetCount:(message.targets??[]).length}]};
+ const targets=(message.targets??[]).slice(0,32).map(currentDeliveryTarget).map(target=>Object.fromEntries(['sessionId','alias','status','reasonCode','requestId','deliveryMode','undispatched','nativeNotification'].filter(key=>target[key]!==undefined).map(key=>[key,target[key]])));
+ return {...(posting?.attention?{attention:posting.attention}:{}),...(posting?{willStartTurn:posting.willStartTurn}:{}),senderAlias:message.source?.alias?'@'+message.source.alias:null,id:group.id,title:group.title,version:group.version,messageId:message.id,historyPartial:true,receiptOnly:true,reference:messageReference(group,message),...(posting?{posting}:{}),storage:{messageCount:group.messages.length},messages:[{id:message.id,at:message.at,text:message.text.slice(0,240),contentOmitted:message.text.length>240,source,turnId:message.turnId,deliveryId:message.deliveryId,replyTo:message.replyTo,targets,targetCount:(message.targets??[]).length}]};
 }

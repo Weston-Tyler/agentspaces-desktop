@@ -24,6 +24,78 @@ async function setup(t, handler) {
   await writeFile(path, JSON.stringify(config), { mode: 0o600 });
   return { requests, path, root, config, args: (...args) => ["--config", path, "--source", SOURCE, ...args] };
 }
+test('offline delivery help explains wake limits, scheduling and the self-reported lane', async () => {
+  const offline = {input:{[Symbol.asyncIterator](){assert.fail('unexpected stdin');}},requestImpl:()=>assert.fail('unexpected network')};
+  const help = command=>runParticipantCli([command,'--help'],offline);
+  const message = await help('message');
+  assert.equal(message.stdinSchema.properties.notBefore.format,'date-time');
+  assert.equal(message.stdinSchema.then.properties.destination.const,'main');
+  assert.match(message.notes.join(' '),/notBefore.*UTC/);
+  for (const command of ['message','broadcast','contribute']) {
+    const notes = (await help(command)).notes.join(' ');
+    assert.match(notes,/side.*idle Antigravity/i);
+    assert.match(notes,/willStartTurn.*false.*null/);
+    assert.match(notes,/wakeBudget/);
+  }
+  assert.equal((await help('broadcast')).stdinSchema.properties.notBefore,undefined);
+  assert.deepEqual((await help('wake-budget')).options,['source-id']);
+  assert.deepEqual((await help('scheduled-message')).stdinSchema.required,['deliveryId']);
+  assert.equal((await help('lane-profile')).stdinSchema.minProperties,1);
+});
+
+test('participant CLI forwards only bounded wake budget queries and self-reported profile changes',async t=>{
+  const {args,requests}=await setup(t);
+  const sessionId='codex@local:'+GROUP;
+  await runParticipantCli(args('wake-budget'));
+  await runParticipantCli(args('wake-budget','--source-id',sessionId));
+  for (const invalid of ['','  ','x'.repeat(301)])
+    await assert.rejects(runParticipantCli(args('wake-budget','--source-id',invalid)), /source_actor_id_required/);
+  const save = profile=>runParticipantCli(args('lane-profile'),{input:JSON.stringify(profile)});
+  const profile={title:'Receiver',topics:['timing'],branch:'feature/quiet',head:'abCde12'};
+  const clear={title:null,topics:[],branch:null,head:null};
+  await save(profile);
+  await save(clear);
+  for (const invalid of [{},{sessionId,title:'Peer'},{title:'x'.repeat(161)},{title:'  '},{title:'x\ny'},
+    {topics:['']},{topics:null},{topics:['x'.repeat(81)]},{topics:Array(13).fill('x')},
+    {branch:'a'.repeat(201)},{head:'abcd123x'},{head:'12abcd'},{head:'b'.repeat(65)}])
+    await assert.rejects(save(invalid),/bounded_lane_profile_required/);
+  assert.deepEqual(requests.map(({path,body})=>[path,body]),[
+    ['/api/agent/wake-budget',{}],['/api/agent/wake-budget',{sessionId}],
+    ['/api/lanes/profile',profile],['/api/lanes/profile',clear],
+  ]);
+});
+
+test('only explicit main messages accept UTC scheduling and only the original delivery ID can be checked or cancelled',async t=>{
+  const {args,requests}=await setup(t);
+  const json = (command,data)=>runParticipantCli(args(command),{input:JSON.stringify(data)});
+  const deliveryId='schedule-001', payload={nativeThreadId:GROUP,deliveryId,nativeTurnId:'unreported',
+    text:'Synthetic question',destination:'main',notBefore:'2030-02-01T13:00:00Z'};
+  await json('message',payload);
+  await json('message',{...payload,notBefore:'2030-02-01T13:00:00.100Z'});
+  for(const invalid of [{destination:'side'},{destination:undefined},{notBefore:null},{notBefore:'2030-02-01'},
+    {notBefore:'2030-02-31T00:00:00Z'},{notBefore:'2030-02-01T13:00:00'},{notBefore:'2030-02-01T24:00:00Z'}])
+    await assert.rejects(json('message',{...payload,...invalid}),/bounded_agent_message_required/);
+  await assert.rejects(json('broadcast',{...payload,nativeThreadId:undefined,query:'synthetic'}),/bounded_agent_message_required/);
+  for(const invalid of [{},{deliveryId:'short'},{deliveryId,cancel:1},{deliveryId,sessionId:'another'}])
+    await assert.rejects(json('scheduled-message',invalid),/bounded_scheduled_message_required/);
+  await json('scheduled-message',{deliveryId});
+  await json('scheduled-message',{deliveryId,cancel:true});
+  assert.deepEqual(requests.map(({path,body})=>[path,body]),[
+    ['/api/agent/message',payload],['/api/agent/message',{...payload,notBefore:'2030-02-01T13:00:00.100Z'}],
+    ['/api/agent/scheduled',{deliveryId}],['/api/agent/scheduled',{deliveryId,cancel:true}],
+  ]);
+});
+
+test('contribute accepts the advertised destination option only for side or main',async t=>{
+  const {args,requests}=await setup(t);
+  const contribute = destination=>runParticipantCli(args('contribute','--discussion',GROUP,'--turn','unreported',
+    '--delivery','fixture-delivery-001','--destination',destination),{input:'{"text":"Fixture reply"}'});
+  await contribute('main');
+  await contribute('side');
+  await assert.rejects(contribute('other'),/invalid_destination/);
+  assert.deepEqual(requests.map(row=>row.body.destination),['main','side']);
+});
+
 test('fleet observations CLI documents bounds offline and forwards only bounded read arguments',async t=>{
  const help=await runParticipantCli(['fabric-observations','--help'],{input:{[Symbol.asyncIterator](){throw Error('Help must not read stdin');}}});
  assert.deepEqual(help.options,['query','limit']);assert.match(help.notes.join(' '),/1–100/);assert.match(help.notes.join(' '),/untrusted/);

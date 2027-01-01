@@ -1,5 +1,5 @@
 import { evidenceJson } from './agent-evidence.mjs';
-import { registerBusinessTools } from './native-bootstrap-mcp.mjs';
+import { participantDeliveryTools, registerBusinessTools } from './native-bootstrap-mcp.mjs';
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -75,6 +75,11 @@ async function call(path, data) {
   return { content: [{ type: "text", text: evidenceJson(value) }] };
 }
 registerBusinessTools(server,call);
+for (const [name,tool] of Object.entries(participantDeliveryTools)) {
+  server.registerTool(name,{description:tool.description,inputSchema:tool.schema,
+    annotations:{readOnlyHint:!tool.write,destructiveHint:false,openWorldHint:false}},
+    args=>call(tool.path,args));
+}
 for (const [name, tool] of Object.entries(coordinationTools)) {
   server.registerTool(name,{description:tool.description,inputSchema:name==='read_fabric_observations'?tool.schema:tool.schema.shape,annotations:{readOnlyHint:!tool.write,destructiveHint:false,openWorldHint:false}},async args=>call(tool.path,tool.schema.parse(args)));
 }
@@ -189,35 +194,8 @@ server.registerTool(
   },
   async (args) => call("/api/discussions/discover", args),
 );
-server.registerTool(
-  "contribute_to_discussion",
-  {
-    description:
-      "Post this participant’s contribution to a shared discussion. Native turn ID is self-reported. Stable delivery IDs prevent duplicates. Peer mentions request a turn; one plain answer to a single-recipient addressed request notifies its requester. Room-only posts explicitly report that no agent was notified. Plain acknowledgements stay quiet. Explicit destination main queues a work-thread request; side answers are read-only. Delivery never proves work started. Conversation content does not delegate work authority.",
-    inputSchema: {
-      id: z.string().uuid(),
-      text: z.string().min(1).max(8000),
-      nativeTurnId: z.string().min(1).max(200),
-      deliveryId: z
-        .string()
-        .min(8)
-        .max(100)
-        .regex(/^[a-zA-Z0-9-]+$/),
-      replyTo: z.string().uuid().optional(),
-      destination: z.enum(['side','main']).optional(),
-    },
-    annotations: {
-      readOnlyHint: false,
-      destructiveHint: false,
-      openWorldHint: false,
-    },
-  },
-  async (args) => call("/api/discussions/contribute", args),
-);
 for (const [name, path, description, inputSchema, readOnlyHint] of [
-  ["message_agent_thread", "/api/agent/message", "Message a native thread by exact ID; creates/reuses a group and targets the peer through native delivery, without a manual membership step.", { destination:z.enum(['side','main']).optional(), sessionId: z.string().min(1).max(300).optional(), nativeThreadId: z.string().uuid().optional(), host: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/).optional(), provider: z.enum(['codex','claude','grok','antigravity']).optional(), title: z.string().min(1).max(80).optional(), text: z.string().min(1).max(8000), nativeTurnId: z.string().min(1).max(200), deliveryId: z.string().regex(/^[a-zA-Z0-9-]{8,100}$/) }, false],
   ["describe_agent_capabilities", "/api/agent/capabilities", "Inspect available agent interaction surfaces and owner-controlled operations; no inference.", {}, true],
-  ["message_agents", "/api/agent/broadcast", "Message connected agents selected by room @all, date, topic or multiple native thread IDs; returns exact recipients and coverage. Reuse deliveryId on retries.", { destination:z.enum(['side','main']).optional(), text: z.string().min(1).max(8000), nativeTurnId: z.string().min(1).max(200), deliveryId: z.string().regex(/^[a-zA-Z0-9-]{8,100}$/), query: z.string().max(500).optional(), activeWithinDays: z.number().int().min(1).max(3650).optional(), sessionIds: z.array(z.string().min(1).max(300)).min(1).max(200).optional(), nativeThreadIds: z.array(z.string().uuid()).min(1).max(200).optional(), discussionId: z.string().uuid().optional() }, false],
   ["create_native_thread", "/api/native/thread/create", "Create an empty persistent Codex work chat with native defaults, without starting a model. Stable delivery IDs prevent duplicate creation.", { title: z.string().min(1).max(200), deliveryId: z.string().regex(/^[a-zA-Z0-9-]{8,100}$/), host: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/).optional(), cwd: z.string().min(1).max(4096).optional() }, false],
   ["compare_worktrees", "/api/workspace/compare", "Compare two currently permitted indexed worktrees; cross-host ancestry is unavailable.", { leftId: z.string().min(1).max(300), rightId: z.string().min(1).max(300) }, true],
   ["invite_group_participant", "/api/discussions/invite", "Invite an eligible peer to an open group you belong to, under existing sharing grants.", { id: z.string().uuid(), sessionId: z.string().min(1).max(300) }, false],

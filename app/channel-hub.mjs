@@ -84,6 +84,8 @@ export class ChannelHub {
   }
   update(receipt, status) {
     receipt.status = status;
+    // Transport acknowledgement only. A native turn requires separate evidence.
+    if(status==='delivered-to-native-transport') receipt.acceptedAt=new Date(this.engine.clock()).toISOString();
     const message = this.engine.discussions.group(receipt.discussionId).messages.find(item => item.id === receipt.messageId);
     const target = message?.targets?.find(item => item.sessionId === receipt.sessionId);
     if (target) target.status = status;
@@ -100,7 +102,7 @@ export class ChannelHub {
       return { ...existing, duplicate: true, replayed: false };
     }
     const receipt = { requestId, sessionId, nativeThreadId: session.nativeThreadId ?? session.id, discussionId, messageId, inputHash: hash, boundary: boundary(session),
-      status: "waiting-for-native-transport", attribution: "connector-bound; native turn not verified", retryAllowed: false, at: new Date().toISOString() };
+      status: "waiting-for-native-transport", attribution: "connector-bound; native turn not verified", retryAllowed: false, at: new Date(this.engine.clock()).toISOString() };
     const message = this.message(receipt, binding);
     // The room already owns the text. Reconnect may only recover that exact
     // persisted message, not an unrecorded or subsequently edited payload.

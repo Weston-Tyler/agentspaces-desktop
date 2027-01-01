@@ -4,7 +4,7 @@ import {createHash, timingSafeEqual} from 'node:crypto';
 import {createServer} from 'node:net';
 import {chmodSync, constants, fstatSync, lstatSync, openSync, readFileSync, realpathSync, closeSync, unlinkSync} from 'node:fs';
 import {join,dirname} from 'node:path';
-import {messageReference} from './agent-message.mjs';
+import {messageReference,conversationDestination} from './agent-message.mjs';
 import {admitPeerWake} from './delivery-policy.mjs';
 
 const uuid=/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -95,7 +95,7 @@ export function createAntigravityQueue(engine,{threads,host,enabledAt,newChats})
          message.continuation||message.audienceBroadcast||message.deliveryClass==='broadcast'||
          message.routing?.status==='target-budget-exhausted'||
          message.wire?.metadata?.agentSelection||target.implicitSubscription||target.destination!=='main'||
-         (message.destination??group.policy?.destination??'side')!=='main'||target.status!=='available-in-native-inbox'||
+         conversationDestination(group,message)!=='main'||target.status!=='available-in-native-inbox'||
          message.source?.sessionId===sid||/(?:^|\s)@(?:all\b|topic\(|recent\()/i.test(message.text)||
          target.requestId!==hash(group.id+message.id+sid))return;
       const s=recipient(sid);
