@@ -1,5 +1,5 @@
-// The original room target is the sole item. Only the owner's review endpoint
-// projects these requests. Nothing is scheduled by a list, reload or timeout.
+// Both manual approval and automatic cooldown expiry revalidate the original
+// room target. Reading the owner list never creates or releases a timer.
 import { createHash } from 'node:crypto';
 import { conversationDestination, messageReference } from './agent-message.mjs';
 import { quietReasons, wakeHoldReason, wakeReservation } from './delivery-policy.mjs';
@@ -69,6 +69,21 @@ function candidate(engine, group, message, now, contexts = new Map()) {
   return {room:group.title, from:label(message.source), to:label(member), text:message.text,
     destination, reasonCode, reason:quietReasons[reasonCode], at:message.at,
     approval:{id:group.id, messageId:message.id, requestId, key}};
+}
+
+// Timers contain only references. Never infer one from a historical digest
+// receipt. Restrict the worker to a single main target and the same audience.
+export function quietWakeKey(group,message) {
+  return digest(JSON.stringify([messageReference(group,message),message.routing,
+    message.source,group.members.map(m=>[m.sessionId,m.alias,m.account,m.scopeId,m.project])]));
+}
+
+export function canReleaseQuietWake(engine,group,message,entry) {
+  const target=message.targets?.[0];
+  if (!target || target.status!=='waiting-for-quiet-interval' || target.destination!=='main' ||
+      target.nativeQueue || target.retryAt!==entry.retryAt || entry.key!==quietWakeKey(group,message) ||
+      message.wire?.metadata?.agentSelection) return false;
+  return !!candidate(engine,group,message,engine.clock());
 }
 
 export function heldWakes(engine, {offset=0}={}) {

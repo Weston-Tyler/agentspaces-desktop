@@ -59,7 +59,7 @@ import { ensureDesktopDiscovery } from "./desktop-discovery.mjs";
 import { connectAllOwnedWork } from "./connect-all.mjs";
 import { CodexDiscussionHub } from "./codex-discussions.mjs";
 import { heldWakes } from './held-wakes.mjs';
-import { allowHeldWake, routeConversation, messageDelivery, readGrokInbox } from "./conversation-routing.mjs";
+import { advanceQuietWake, noteWaitingFetch, allowHeldWake, routeConversation, messageDelivery, readGrokInbox } from "./conversation-routing.mjs";
 import { ParticipantConnections } from "./participant-connection.mjs";
 import { SourceBindings } from './source-bindings.mjs';
 import { resolveNativeSourceMetadata } from './native-source-metadata.mjs';
@@ -791,7 +791,7 @@ export async function startServer({
           result = { sourceId: caller.id, host: caller.host, provider: caller.provider,wakeReadiness:engine.nativeWakeReadiness(caller.id),
             groups: { discover: true, create: true, join: true, invite: true, read: true, contribute: true, firstAccessJoinsOpenRoom: true },
             nativeThreads: { provider: 'codex', creationStartsTurn: false, hosts: (profile?.hosts ?? []).map(host => ({ host, available: creationGranted && engine.tools.some(t => t.host === host && t.provider === 'codex' && t.installed && nativeAdapterCompatible(t)), policy: 'inherit-native-configuration' })) },
-            conversationDelivery: {default:'side',ownerRoomOverride:true,ownerMessageOverride:true,agentMessageOverride:true,explicitMainRequests:'queue',directMainNotBefore:'UTC with seconds, up to seven days',firstAntigravityMainAnswer:'native queue when eligible',sideAnswers:'read-only',deliveryReceiptAttestsWork:false,mainFallback:false,sideProviders:{codex:'qualified App Server required',claude:'interactive /btw only; automatic capture unavailable'}},
+            conversationDelivery: {default:'side',ownerRoomOverride:true,ownerMessageOverride:true,agentMessageOverride:true,explicitMainRequests:'queue',directMainNotBefore:'UTC with seconds, up to seven days',directRoomSelection:'Use discussionId or an exact title for a direct room. For group rooms use contribute_to_discussion with id.',quietCooldown:'Eligible main notifications wait until retryAt and recheck limits. Do not resend.',firstAntigravityMainAnswer:'native queue when eligible',sideAnswers:'read-only',deliveryReceiptAttestsWork:false,mainFallback:false,sideProviders:{codex:'qualified App Server required',claude:'interactive /btw only; automatic capture unavailable'}},
             workspace: { search: workspaceGranted, inspect: workspaceGranted && !!profile.indexFiles, compare: workspaceGranted && !!profile.indexFiles },
             findings: { discover: true, retrieveShared: true },
             ownerSurfaces: ['account connections', 'source permissions', 'room policy', 'native login/consent', 'service lifecycle', 'model budgets'],
@@ -970,8 +970,8 @@ export async function startServer({
             const {reference} = result;
             res.once('finish', () => {
               if (res.statusCode !== 200) return;
-              try { noteAntigravityFetch(engine, connector, reference); noteLaneInboxFetch(engine,connector,reference); }
-              catch { console.warn('Could not record the Antigravity message fetch. Check companion storage.'); }
+              try { noteWaitingFetch(engine,connector,reference); noteAntigravityFetch(engine, connector, reference); noteLaneInboxFetch(engine,connector,reference); }
+              catch { console.warn('Could not record the exact message fetch. Check companion storage.'); }
             });
           }
           break;
@@ -1225,10 +1225,11 @@ export async function startServer({
   let postingDue=false;
   async function advanceScheduled(){
     if(postingDue||!engine.dispatchAllowed()||
-       (!store.data.scheduledPeerMessages&&!store.data.pendingScheduledRoutes))return;
+       (!store.data.scheduledPeerMessages&&!store.data.pendingScheduledRoutes&&!store.data.pendingQuietWakes))return;
     postingDue=true;
     activeMutations++;
     try{
+      await advanceQuietWake(engine,{codexAgents,channels});
       return await peerMessages.routeDue((group,message)=>
         routeConversation(engine,{codexAgents,channels},group,message));
     }finally{activeMutations--;postingDue=false;}

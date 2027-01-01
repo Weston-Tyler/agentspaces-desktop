@@ -7,10 +7,15 @@ const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const fail = (code, details) => Object.assign(new Error(code), { code, ...(details ? { details } : {}) });
 const publicMachineErrors=new Set(['machine_configuration_required','machine_unavailable','machine_host_mismatch','machine_request_conflict','machine_request_unavailable','machine_waiting','machine_busy','machine_reconciliation_required']);
 const publicWorkErrors=new Set(['work_board_busy', 'work_item_unavailable', 'work_item_completed', 'work_item_expired', 'work_paths_conflict', 'work_claim_expired', 'work_claim_not_holder', 'work_claim_conflict']);
+const directRoomHints = {
+  peer_discussion_ambiguous: 'Several direct rooms match. Use discover, then message --discussion UUID.',
+  peer_discussion_requires_contribution: 'Check the shared group audience, then use contribute --discussion UUID.',
+  peer_discussion_no_longer_eligible: 'Use discover to check the room id, exact title, peer and access.',
+};
 const publicPageErrors = new Set(["discussion_page_invalid", "discussion_cursor_invalid", "discussion_cursor_stale", "discussion_page_record_too_large", "discussion_message_unavailable", "discussion_message_changed"]);
 const COMMAND_OPTIONS = {
   "wake-budget":["source-id"], "scheduled-message":[], "lane-profile":[],
-  "workstream-brief":["entry-id"], "fabric-observations": ["query", "limit"], "provider-status": [], "availability-report": [], "handoff-preview": [], "handoff-request": [], "ensure-connection": [], "job-request": [], jobs: [], subscriptions: ["discussion"], subscribe: [], digest: [], continuations: [], lanes: ["query","provider","host","limit","cursor"], artifacts: [], "artifact-read": [], "artifact-drop": [], decisions: [], "decision-change": [], "verify-approval": [], machines: [], "machine-change": [], board: ["entry-id"], "board-change": [], info: [], capabilities: [], discover: ["query"], joinable: ["query"], join: ["discussion"], invite: ["discussion", "source-id"], create: [], "new-thread": [], message: [], broadcast: [], read: ["discussion", "message", "sha256", "limit", "cursor"], work: ["query"], finding: ["source-id"], contribute: ["discussion", "turn", "delivery", "reply-to", "destination"] };
+  "workstream-brief":["entry-id"], "fabric-observations": ["query", "limit"], "provider-status": [], "availability-report": [], "handoff-preview": [], "handoff-request": [], "ensure-connection": [], "job-request": [], jobs: [], subscriptions: ["discussion"], subscribe: [], digest: [], continuations: [], lanes: ["query","provider","host","limit","cursor"], artifacts: [], "artifact-read": [], "artifact-drop": [], decisions: [], "decision-change": [], "verify-approval": [], machines: [], "machine-change": [], board: ["entry-id"], "board-change": [], info: [], capabilities: [], discover: ["query"], joinable: ["query"], join: ["discussion"], invite: ["discussion", "source-id"], create: [], "new-thread": [], message: ["discussion"], broadcast: [], read: ["discussion", "message", "sha256", "limit", "cursor"], work: ["query"], finding: ["source-id"], contribute: ["discussion", "turn", "delivery", "reply-to", "destination"] };
 const COMMANDS = Object.keys(COMMAND_OPTIONS);
 const OPTION_KEYS = new Set(["config","source",...Object.values(COMMAND_OPTIONS).flat()]);
 const string = (maxLength, extra = {}) => ({ type: "string", minLength: 1, maxLength, ...extra });
@@ -39,7 +44,7 @@ const STDIN_SCHEMAS = {
   "handoff-request": objectSchema({...handoffFields,proposalHash:string(64,{minLength:64,pattern:"^[a-f0-9]{64}$"}),deliveryId:delivery},[...Object.keys(handoffFields),"proposalHash","deliveryId"]),
   subscribe: objectSchema({id:uuid,mode:{enum:["wake","digest","off"]},topics:{type:"array",minItems:0,maxItems:12,items:string(80)},workEntryId:string(100)},["id","mode","topics"]),
   digest: objectSchema({since:string(40),query:string(200,{minLength:0}),limit:{type:"integer",minimum:1,maximum:200},discussionId:uuid},[]),
-  message: objectSchema({ ...MESSAGE_PROPERTIES, notBefore, sessionId: string(300), nativeThreadId: uuid, host: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$" }, provider: { enum: ["codex", "claude", "grok", "antigravity"] }, title: string(80, { pattern: "\\S" }) }, ['text','nativeTurnId','deliveryId'], {
+  message: objectSchema({ ...MESSAGE_PROPERTIES, discussionId: uuid, notBefore, sessionId: string(300), nativeThreadId: uuid, host: { type: "string", pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$" }, provider: { enum: ["codex", "claude", "grok", "antigravity"] }, title: string(80, { pattern: "\\S" }) }, ['text','nativeTurnId','deliveryId'], {
     oneOf: [{required:["sessionId"]},{required:["nativeThreadId"]}],
     if: {required:["notBefore"]}, then: {required:["destination"],properties:{destination:{const:"main"}}},
   }),
@@ -59,7 +64,9 @@ function helpFor(command) {
   if (["message","broadcast","contribute"].includes(command)) notes.push(
     "Side delivery is the default. Side answers are read-only. A side message cannot wake an idle Antigravity chat. To request a queued notification on the work thread, choose destination main with a new delivery ID. Native permissions still apply.",
     "Check the receipt. willStartTurn is false when no main-thread turn is requested now and null when a turn is unconfirmed. Where present, wakeBudget shows current notification allowances. Room posting and native acceptance do not confirm an answer or work.");
-  if (command === "message") notes.push("For an explicit main message, optional notBefore is a UTC timestamp ending in Z, with seconds or milliseconds, up to seven days ahead. The companion rechecks permissions and limits when due. Use scheduled-message to check or cancel.");
+  if (command === "message") notes.push(
+    "Pin a direct room with --discussion UUID or discussionId in stdin JSON. If both are supplied they must match. An exact title selects a matching direct room or names a new one. With a room id, the title must match that room. Use contribute for shared groups.",
+    "For an explicit main message, optional notBefore is a UTC timestamp ending in Z, with seconds or milliseconds, up to seven days ahead. The companion rechecks permissions and limits when due. Use scheduled-message to check or cancel.");
   if (command === "scheduled-message") notes.push("Supply the deliveryId of your own scheduled message. Set cancel to true to cancel a pending draft. A posted message stays in its room.");
   if (command === "wake-budget") notes.push("Read your receiving chat’s allowance or supply --source-id with one permitted sessionId. Shared and per-chat counts reset at midnight UTC. Antigravity native queue limits still apply when peer limits are off. This read reserves nothing and cannot confirm transport readiness, delivery or billing.");
   if (command === "lane-profile") notes.push("Update your own searchable, self-reported metadata. Omitted fields stay unchanged. Clear a title, branch or head with null and topics with []. A branch change clears the old head. Native titles, permissions and work claims stay unchanged.");
@@ -235,6 +242,11 @@ export async function runParticipantCli(args, { input, requestImpl = request, re
   }
   else if (command === 'message' || command === 'broadcast') {
     body = validateStdin(command, await inputJson(input), "bounded_agent_message_required");
+    if (command === 'message' && options.discussion !== undefined) {
+      if (!UUID.test(options.discussion) || body.discussionId !== undefined && body.discussionId.toLowerCase() !== options.discussion.toLowerCase())
+        throw fail("bounded_agent_message_required", {missingFields:[],invalidFields:["discussionId"],help:"message --help"});
+      body.discussionId ??= options.discussion;
+    }
     path = command === 'message' ? '/api/agent/message' : '/api/agent/broadcast';
   }
   else if (command === "ensure-connection") { path="/api/native/connection/ensure"; body={}; }
@@ -297,6 +309,8 @@ export async function runParticipantCli(args, { input, requestImpl = request, re
       const raw = typeof response.body === "string" ? response.body : JSON.stringify(response.body);
       if (Buffer.byteLength(raw) <= 1048576) code = JSON.parse(raw).code;
     } catch {}
+    if (path === '/api/agent/message' && [400,409].includes(response.statusCode) && typeof code === 'string' && Object.hasOwn(directRoomHints,code))
+      throw fail(code,{help:'message --help',hint:directRoomHints[code]});
     throw fail(publicPageErrors.has(code) || [400,409].includes(response.statusCode)&&(path==='/api/work-board/change'&&publicWorkErrors.has(code)||path==='/api/machines/change'&&publicMachineErrors.has(code)) ? code : response.statusCode === 401 || response.statusCode === 403 ? "scoped_access_denied" : "scoped_request_refused");
   }
   let result;

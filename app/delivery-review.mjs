@@ -3,7 +3,7 @@ import {quietReasons} from './delivery-policy.mjs';
 const replied = new Set(['native-agent-replied','native-participant-contributed']);
 const accepted = new Set(['queued-awaiting-reply','steered-awaiting-reply','delivered-to-native-transport','queued','steered']);
 const uncertain = new Set(['uncertain-native-transport','native-reply-uncertain','side-chat-reply-unconfirmed','side-chat-submitting','dispatch-allocated','dispatching','uncertain','prepared']);
-const pending = new Set(['connecting-native-agent','awaiting-native-reply','native-reply-pending']);
+const pending = new Set(['waiting-for-quiet-interval','connecting-native-agent','awaiting-native-reply','native-reply-pending']);
 const preflight = new Set(['native-agent-unavailable','waiting-for-native-delivery-capacity','native agent unavailable or access changed','not-dispatched']);
 const turnStates=new Map([['running','turn-running'],['completed','turn-complete'],['failed','turn-failed']]);
 
@@ -31,6 +31,7 @@ export function deliveryState(target,effect={},receipt={},channel={}) {
   }
   if(records.some(row=>row.uncertainOutcome||row.nativeTurnId)||states.some(s=>uncertain.has(s)))return 'unknown';
   if(states.includes('held-for-digest'))return 'digest';
+  if(states.includes('message fetched; not dispatched'))return 'fetched';
   if(states.includes('side-chat-unavailable'))return 'side-unavailable';
   if(states.includes('waiting-for-native-transport'))return 'waiting';
   if(states.some(s=>pending.has(s)))return 'pending';
@@ -82,10 +83,13 @@ export function reviewDeliveries(engine,hub,{requestId,limit=30,offset=0,attenti
       const replyMessageId=answers.get(m.id)?.get(member.sessionId);
       const state=replyMessageId?'replied':(receipt&&!r)||(channel&&!matchingChannel)?'unknown':deliveryState(target,e,r,channel);
       if(attentionOnly&&['replied','accepted','fetched','inbox','digest','turn-running'].includes(state))continue;
+      const retryAt=target.nativeQueue?.retryAt??target.retryAt;
+      const waiting=state!=='pending'?null:target.waitingForHook?'Waiting for the native listener to reconnect':
+        Number.isSafeInteger(retryAt)?'Quiet interval. Next check at or after '+new Date(retryAt).toISOString():null;
       const entry={roomId:room.id,room:room.title,messageId:m.id,requestId:target.requestId,
         recipient:member.alias??member.provider,provider:member.provider,at:m.at,state,workExecution:'not-attested',
         ...(replyMessageId?{replyMessageId}:{}),
-        reason:state==='digest'?(quietReasons[target.reasonCode]??'Held for the room digest'):state==='not-sent'?(reasons[e?.reasonCode??target.reasonCode]??'Not submitted to the native client'):null,
+        reason:waiting??(state==='digest'?(quietReasons[target.reasonCode]??'Held for the room digest'):state==='not-sent'?(reasons[e?.reasonCode??target.reasonCode]??'Not submitted to the native client'):null),
         destination:target.destination??e?.destination??m.destination??room.policy?.destination??'side'};
       list.push(entry);
     }

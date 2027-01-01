@@ -1,4 +1,4 @@
-import { reviewedWake } from './held-wakes.mjs';
+import { reviewedWake, canReleaseQuietWake, quietWakeKey } from './held-wakes.mjs';
 import {admitPeerWake,wakeBudget} from './delivery-policy.mjs';
 import {INBOX_PROVIDERS} from './agent-selection.mjs';
 import {deliveryState} from './delivery-review.mjs';
@@ -17,13 +17,22 @@ export function messageDelivery(message,engine,group,caller) {
   const inboxOnly=inbox.length>0&&inbox.length===targets.length;
   const queued={fetched:'native-message-fetched',pending:'notification-pending',submitting:'submission-unconfirmed',accepted:'native-notice-accepted',
     uncertain:'delivery-uncertain',held:'inbox-only'}[signal];
+  const waitingForHook=targets.length===1 && targets[0].waitingForHook===true;
+  const retry = !waitingForHook && targets.length===1 && (targets[0].nativeQueue?.state==='pending'
+    ? targets[0].nativeQueue.retryAt : targets[0].status==='waiting-for-quiet-interval' && targets[0].retryAt);
+  const retryAt = Number.isSafeInteger(retry) ? new Date(retry).toISOString() : null;
   const warnings=[];
   if(sidePending)warnings.push('Saved to room; recipient not notified because automatic side chat is unavailable. Explicit destination main requests queued delivery to the work thread under its native permissions. Use a new delivery ID; existing side-only messages are not replayed.');
   else if(blockedReason)warnings.push('Posted to room. '+blockedReason);
   else if(uncertain)warnings.push('Posted to room; native acknowledgement is uncertain. Keep the same delivery ID and reconcile the saved receipt before retrying.');
   else if(held)warnings.push('Saved in the room. Quiet delivery held '+held+' of '+targets.length+' notifications for the digest. No native wake was requested for those recipients.');
   else if(!targets.length)warnings.push('Posted to room; no agent notified. Mention a recipient to request another turn.');
-  if(queued){
+  if(waitingForHook){
+    warnings.push('The quiet interval ended. Waiting for the native listener to reconnect. Do not resend.');
+  }else if(retryAt){
+    warnings.push('Saved in the room. The quiet interval ends at '+retryAt+
+      '. AgentSpaces will recheck access and wake limits then. Do not resend.');
+  }else if(queued){
     warnings.push({
       fetched:'AgentSpaces served the exact message to the recipient connector. No additional wake is needed. A reply is unconfirmed.',
       pending:'In the inbox. An Antigravity notification is pending. Do not resend.',
@@ -47,7 +56,7 @@ export function messageDelivery(message,engine,group,caller) {
     const state=deliveryState(t);
     const destination=t.destination??(group?conversationDestination(group,message):message.destination??'side');
     const inbox=t.status==='available-in-native-inbox';
-    const wakeRequested=inbox ? ['pending','submitting','accepted','uncertain'].includes(t.nativeQueue?.state)
+    const wakeRequested=(retryAt||waitingForHook) ? true : inbox ? ['pending','submitting','accepted','uncertain'].includes(t.nativeQueue?.state)
       : destination!=='main' || ['not-sent','side-unavailable','digest','withdrawn'].includes(state) ||
         t.status?.startsWith('pending native eligibility') || t.undispatched===true ? false
       : state==='unconfirmed' ? null : true;
@@ -59,26 +68,27 @@ export function messageDelivery(message,engine,group,caller) {
     const alias=t.alias??group?.members.find(m=>m.sessionId===t.sessionId)?.alias;
     return {sessionId:t.sessionId,alias:alias?'@'+alias:null,status:t.status,destination,
       wakeRequested,willStartTurn:wakeRequested===false?false:null,
+      ...(retryAt?{retryAt}:{}),
       ...(t.nativeQueue?{nativeNotification:t.nativeQueue.state}:{}),
-      deliveryMode:t.deliveryMode??null,reasonCode:t.nativeQueue?.reason??(['accepted','replied','fetched'].includes(state)?null:t.reasonCode??null),
+      deliveryMode:t.deliveryMode??null,reasonCode:waitingForHook?null:retryAt?'quiet_cooldown':t.nativeQueue?.reason??(['accepted','replied','fetched'].includes(state)?null:t.reasonCode??null),
       ...(budget?{wakeBudget:budget}:{})};
   });
   const single=targets.length===1?recipientRows[0]:null;
   const willStartTurn=targets.length>recipientRows.length||recipientRows.some(t=>t.willStartTurn===null)?null:false;
   // Do not guess intent or silently upgrade side to main. A sender needs to
   // see this even if the catalog failed to observe that a chat went idle.
-  const attention=single?.destination==='side'&&single.status==='available-in-native-inbox'
+  const attention=retryAt||waitingForHook ? warnings[0] : single?.destination==='side'&&single.status==='available-in-native-inbox'
     ? 'NO WAKE. Side delivery saved this message in the inbox. An idle chat may stay asleep. Use main for work that needs a turn. Check this message before sending anything else.'
     : single?.status==='side-chat-unavailable'
       ? 'NO WAKE. Saved to the room only. This chat cannot receive side notifications. Choose main for work that needs a turn.'
     : single?.destination==='main'&&single.status==='available-in-native-inbox'&&!single.wakeRequested&&signal!=='fetched'
       ? 'NO WAKE. Saved to the inbox. Check the native route and wake budget before retrying.'
       : null;
-  return { ...(attention?{attention}:{}),willStartTurn,senderAlias,
+  return { ...(retryAt?{retryAt}:{}),...(attention?{attention}:{}),willStartTurn,senderAlias,
     ...(single?{wakeRequested:single.wakeRequested,recipientAlias:single.alias}:{}),
     ...(single?.wakeBudget?{wakeBudget:single.wakeBudget}:{}),
     ...(blockedReason?{routingStatus:message.routing.status}:{}),messageId: message?.id, roomPosted: !!message, selectedRecipients: targets.length,
-    notificationStatus: queued??(blockedReason ? 'routing-limited' : !targets.length ? 'no-recipients' : inboxOnly ? 'inbox-only' : sidePending ? 'side-chat-unavailable' : uncertain ? 'delivery-uncertain' : deliveryPending ? 'delivery-pending' : held === targets.length ? 'held-for-digest' : held ? 'some-held-for-digest' : 'see-recipient-receipts'),
+    notificationStatus: waitingForHook?'waiting-for-native-transport':retryAt?'waiting-for-quiet-interval':queued??(blockedReason ? 'routing-limited' : !targets.length ? 'no-recipients' : inboxOnly ? 'inbox-only' : sidePending ? 'side-chat-unavailable' : uncertain ? 'delivery-uncertain' : deliveryPending ? 'delivery-pending' : held === targets.length ? 'held-for-digest' : held ? 'some-held-for-digest' : 'see-recipient-receipts'),
     targets:recipientRows,
     ...(inbox.length?{inboxRecipients:inbox.length}:{}),
     ...(warnings.length?{warning:warnings.join(' ')}:{}),
@@ -263,7 +273,16 @@ export async function routeConversation(engine, { codexAgents, channels }, group
         target.reasonCode = 'native_side_provider_unavailable';
         target.reason = 'Automatic native side chat is unavailable for this client; kept in the room';
       } else if (!source.fixture && source.provider === "codex" || channels.isConnected(target.sessionId) || channels.canQueue?.(target.sessionId)) {
-        if (!admitPeerWake(engine,message,target)) continue;
+        const pending=engine.store.data.pendingQuietWakes;
+        const deferCooldown=!source.fixture && (!pending || Object.keys(pending).length<500);
+        if (!admitPeerWake(engine,message,target,{deferCooldown})) {
+          if(target.status==='waiting-for-quiet-interval'){
+            const waiting=engine.store.data.pendingQuietWakes??={};
+            waiting[requestId]={id:group.id,messageId:message.id,
+              retryAt:target.retryAt,key:quietWakeKey(group,message)};
+          }
+          continue;
+        }
         await submitWake({codexAgents,channels},group,message,target,source);
       } else target.status = "participant transport unavailable; not dispatched";
     } catch(error) { dispatchError(target,error); }
@@ -310,4 +329,102 @@ export async function allowHeldWake(engine,services,input) {
   message.notice = messageDelivery(message).warning ?? null;
   engine.store.save();
   return {requestId:target.requestId, status:target.nativeQueue?.state ?? target.status, state:deliveryState(target)};
+}
+
+// An exact fetch by this recipient supersedes its pending notification.
+// Never infer a fetch from an owner read, room preview or another member.
+export function noteWaitingFetch(engine,binding,reference) {
+  const {store}=engine;
+  const waiting=store.data.pendingQuietWakes;
+  if (!waiting || !binding?.sessionId) return;
+  const id=createHash('sha256').update(reference.id+reference.messageId+binding.sessionId).digest('hex');
+  const entry=waiting[id];
+  if (!entry || entry.id!==reference.id || entry.messageId!==reference.messageId) return;
+  const group=engine.discussions.group(entry.id);
+  const message=group.messages.find(m=>m.id===entry.messageId);
+  const target=message?.targets?.[0];
+  if (target?.status!=='waiting-for-quiet-interval'||target.requestId!==id||
+      target.sessionId!==binding.sessionId || messageReference(group,message).sha256!==reference.sha256) return;
+  delete waiting[id];
+  finishWait(target,'message fetched; not dispatched');
+  message.notice=messageDelivery(message).warning??null;
+  store.save();
+}
+
+function finishWait(target,status){
+  delete target.retryAt;
+  delete target.waitingForHook;
+  delete target.reasonCode;
+  delete target.reason;
+  delete target.deliveryMode;
+  target.status=status;
+}
+
+// Process at most one waiting reference per tick on the existing companion
+// clock. A target is never rediscovered by scanning historical room posts.
+export async function advanceQuietWake(engine,services) {
+  const {store}=engine, waiting=store.data.pendingQuietWakes;
+  if(!waiting||store.batching||!engine.dispatchAllowed())return;
+  const now=engine.clock();
+  let id;
+  for(const [key,item] of Object.entries(waiting)){
+    const due=item.checkedAt??item.retryAt;
+    if(due<=now && (!id || due<(waiting[id].checkedAt??waiting[id].retryAt)))id=key;
+  }
+  if(!id)return;
+  const entry=waiting[id];
+  const group=store.data.discussions.find(g=>g.id===entry.id);
+  const message=group?.messages.find(m=>m.id===entry.messageId);
+  const target=message?.targets?.[0];
+  if(target?.requestId!==id||target.status!=='waiting-for-quiet-interval'){
+    delete waiting[id];store.save();return;
+  }
+  let source;
+  try{
+    if(canReleaseQuietWake(engine,group,message,entry)){
+      const s=engine.session(target.sessionId);
+      if(s.provider==='codex'||services.channels.isConnected(s.id)) source=s;
+      else if(services.channels.canQueue?.(s.id)){
+        // A Claude Stop hook is consumed on first use. Keep the original
+        // reference eligible for fetch/reply suppression until it rearms.
+        entry.checkedAt=now+5000;
+        if(!target.waitingForHook){
+          target.waitingForHook=true;
+          message.notice=messageDelivery(message).warning;
+        }
+        return;
+      }
+    }
+  }catch{ /* inactive membership or route */ }
+  delete waiting[id];
+  if(!source){
+    finishWait(target,'no longer eligible; not dispatched');
+  }else{
+    const before={...target};
+    finishWait(target,'dispatch-allocated');
+    delete target.undispatched;
+    target.quietQueueOnly=true;
+    let admitted;
+    try{
+      // Persist removal and the normal budget reservation before transport.
+      // A newer reservation can move this same reference to a later tick.
+      admitted=admitPeerWake(engine,message,target,{deferCooldown:true});
+      if(target.status==='waiting-for-quiet-interval')
+        waiting[id]={...entry,checkedAt:undefined,retryAt:target.retryAt};
+      // Limits may have been disabled while the request waited. The
+      // allocation still needs its own durable fence in that case.
+      if(admitted&&store.data.deliveryPolicy?.settings?.enabled===false)store.save();
+    }catch(error){
+      delete target.quietQueueOnly;
+      Object.assign(target,before);
+      waiting[id]=entry;
+      throw error;
+    }
+    if(admitted){
+      try{await submitWake(services,group,message,target,source);}
+      catch(error){dispatchError(target,error);}
+    }
+  }
+  message.notice=messageDelivery(message).warning??null;
+  store.save();
 }

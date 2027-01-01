@@ -574,12 +574,19 @@ test('connection errors distinguish an undispatched operation from an uncertain 
  assert.match((await second.callToolSafe(req)).content[0].text,/reconcile its exact delivery ID/);await second.server.close();
 });
 test('peer ambiguity and lane paging errors stay actionable without exposing private diagnostics',async t=>{
- const {scopedRequest}=await import('../app/native-session-hook.mjs');let code='peer_native_identity_ambiguous';
- const server=http.createServer((req,res)=>{req.resume();res.writeHead(400,{'Content-Type':'application/json'});res.end(JSON.stringify({code,error:'private provider detail'}));});
+ const {scopedRequest}=await import('../app/native-session-hook.mjs');let code='peer_native_identity_ambiguous', status=400;
+ const server=http.createServer((req,res)=>{req.resume();res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify({code,error:'private provider detail'}));});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
  const address='http://127.0.0.1:'+server.address().port,config={address,authority:new URL(address).host,token:scopedToken};
  await assert.rejects(scopedRequest(config,'/api/agent/message',{}),{code:'peer_native_identity_ambiguous'});
  await assert.rejects(scopedRequest(config,'/api/discover',{}),{code:'scoped_registration_or_tool_denied'});
+ for(code of ['peer_discussion_ambiguous','peer_discussion_requires_contribution','peer_discussion_no_longer_eligible']){
+  await assert.rejects(scopedRequest(config,'/api/agent/message',{}),{code});
+  await assert.rejects(scopedRequest(config,'/api/discover',{}),{code:'scoped_registration_or_tool_denied'});
+ }
+ status=403;
+ await assert.rejects(scopedRequest(config,'/api/agent/message',{}),{code:'scoped_registration_or_tool_denied'});
+ status=400;
  code='lane_cursor_invalid';await assert.rejects(scopedRequest(config,'/api/lanes/list',{}),{code:'lane_cursor_invalid'});
  code='private_provider_failure';await assert.rejects(scopedRequest(config,'/api/agent/message',{}),{code:'scoped_registration_or_tool_denied'});
 });

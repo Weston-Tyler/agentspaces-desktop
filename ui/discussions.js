@@ -7,7 +7,16 @@ function el(tag, text, cls) {
   if (cls) n.className = cls;
   return n;
 }
-function replyLabel(status,sessionId) {
+function replyLabel({status,sessionId,nativeQueue,retryAt,waitingForHook}) {
+  if(waitingForHook)return 'Waiting for the native listener';
+  const due=nativeQueue?.state==='pending'?nativeQueue.retryAt:status==='waiting-for-quiet-interval'?retryAt:null;
+  if(Number.isSafeInteger(due))return 'Waiting for quiet interval · next check '+new Date(due).toLocaleString();
+  if(status==='message fetched; not dispatched')return 'Message fetched · wake skipped';
+  if(status==='no longer eligible; not dispatched')return 'Wake skipped · no longer eligible';
+  if(nativeQueue?.exactFetch)return 'Message fetched by Antigravity';
+  if(nativeQueue?.state==='pending')return 'Waiting for Antigravity notification';
+  if(nativeQueue?.state==='accepted')return 'Antigravity accepted the notification';
+  if(nativeQueue?.state==='held')return 'In Antigravity inbox · notification held';
   if(status==='available-in-native-inbox' && sessionId?.startsWith('antigravity@'))return 'In Antigravity inbox · idle chat stays asleep';
   if(status==='available-in-native-inbox' && sessionId?.startsWith('grok@'))return 'In Grok inbox · notifications need a running monitor';
   if (status === 'available-in-native-inbox') return 'Available in AgentSpaces inbox · no automatic wake requested';
@@ -299,7 +308,7 @@ export async function mountDiscussions(root, state, { api, notice, demoAvailable
       if (m.notice || m.routing?.status === 'no-addressed-targets') content.append(el('p', m.notice ?? 'Posted to room; no agent notified. Mention a recipient to request another turn.', 'reply-status'));
       for (const t of m.targets ?? [])
         content.append(
-          el("div", "@" + t.alias + " · " + replyLabel(t.status,t.sessionId) + (t.deliveryMode && t.deliveryMode !== "pull"?" · "+({steer:"Steer",queue:"Queue",side:"Side chat"}[t.deliveryMode]??t.deliveryMode):"") + (t.deliveryFallback?" · native steering unavailable; queued":"") + (t.deliveryMode==="side"&&t.reason?" · "+t.reason:""), "reply-status"),
+          el("div", "@" + t.alias + " · " + replyLabel(t) + (t.deliveryMode && !["pull","deferred"].includes(t.deliveryMode)?" · "+({steer:"Steer",queue:"Queue",side:"Side chat"}[t.deliveryMode]??t.deliveryMode):"") + (t.deliveryFallback?" · native steering unavailable; queued":"") + (t.deliveryMode==="side"&&t.reason?" · "+t.reason:""), "reply-status"),
         );
       row.append(avatar, content);
       messages.append(row);

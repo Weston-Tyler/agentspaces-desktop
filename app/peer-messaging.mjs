@@ -1,9 +1,11 @@
+import { MAX_DISCUSSION_MESSAGES } from './discussions.mjs';
 import {wakeBudget} from './delivery-policy.mjs';
 import {validDestination} from './agent-message.mjs';
 import { canonicalParticipant, INBOX_PROVIDERS, PARTICIPANT_PROVIDERS } from './agent-selection.mjs';
 import { REMOTE_HOST } from "./remote-host.mjs";
 import { createHash } from "node:crypto";
 
+const DEFAULT_TITLE = "Peer conversation";
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const hash = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const fail = code => Object.assign(new Error(code), { code });
@@ -30,7 +32,7 @@ export class PeerMessaging {
   }
   validate(input) {
     if (!input || typeof input !== "object" || Array.isArray(input)
-      || Object.keys(input).some(key => !["sessionId", "nativeThreadId", "host", "provider", "text", "nativeTurnId", "deliveryId", "title", "destination", "notBefore"].includes(key))
+      || Object.keys(input).some(key => !["sessionId", "nativeThreadId", "host", "provider", "text", "nativeTurnId", "deliveryId", "title", "discussionId", "destination", "notBefore"].includes(key))
       || !validDestination(input.destination)
       || (input.sessionId !== undefined) === (input.nativeThreadId !== undefined)
       || input.sessionId !== undefined && (typeof input.sessionId !== "string" || !input.sessionId || input.sessionId.length > 300)
@@ -40,6 +42,7 @@ export class PeerMessaging {
       || typeof input.text !== "string" || !input.text.trim() || input.text.length > 8000
       || typeof input.nativeTurnId !== "string" || !input.nativeTurnId || input.nativeTurnId.length > 200
       || !/^[a-zA-Z0-9-]{8,100}$/.test(input.deliveryId ?? "")
+      || input.discussionId !== undefined && (typeof input.discussionId !== "string" || !UUID.test(input.discussionId))
       || input.title !== undefined && (typeof input.title !== "string" || !input.title.trim() || input.title.length > 80)) throw fail("bounded_peer_message_required");
     if(input.notBefore!==undefined&&input.destination!=='main')throw fail('peer_schedule_main_required');
     return { ...(input.notBefore!==undefined?{notBefore:scheduledTime(input.notBefore)}:{}),
@@ -47,7 +50,8 @@ export class PeerMessaging {
       ...(input.host !== undefined ? { host: input.host } : {}), ...(input.provider !== undefined ? { provider: input.provider } : {}),
       ...(input.destination ? {destination:input.destination} : {}),
       text: input.text, nativeTurnId: input.nativeTurnId, deliveryId: input.deliveryId,
-      title: input.title?.trim() ?? "Peer conversation" };
+      ...(input.discussionId !== undefined ? { discussionId: input.discussionId.toLowerCase() } : {}),
+      ...(input.title !== undefined ? { title: input.title.trim() } : {}) };
   }
   targetAllowed(target, caller) {
     if (!canonicalParticipant(target) || target.id === caller.id) throw fail("eligible_native_peer_required");
@@ -87,17 +91,51 @@ export class PeerMessaging {
       || input.provider !== undefined && target.provider !== input.provider) throw fail("peer_target_identity_mismatch");
     return this.targetAllowed(target, caller);
   }
-  reusable(group, caller, target) {
-    const policy = this.engine.discussions.policy(group);
-    if (!policy.agentInitiation || !policy.selfRegistration || group.members.length !== 2 || group.messages.length >= 100
-      || !group.members.some(member => member.sessionId === caller.id) || !group.members.some(member => member.sessionId === target.id)) return false;
+  visibleToPair(group, caller, target) {
+    if (!group.members.some(m => m.sessionId === caller.id) ||
+        !group.members.some(m => m.sessionId === target.id)) return false;
     try { return this.engine.discussions.context(group.id, { sessionId: caller.id }).available === true; }
     catch { return false; }
   }
+  openForDirect(group, exact) {
+    const policy = this.engine.discussions.policy(group);
+    return policy.agentInitiation && policy.selfRegistration && group.members.length === 2 &&
+      group.messages.length < (exact ? MAX_DISCUSSION_MESSAGES : 100);
+  }
+  reusable(group, caller, target, exact = false) {
+    return this.openForDirect(group, exact) && this.visibleToPair(group, caller, target);
+  }
+  // A direct message must never acquire a group audience. A title can
+  // create a dedicated pair only when it doesn't already name their room.
+  selectRoom(request, caller, target) {
+    let matched = false, shared = false, selected;
+    for (const group of this.engine.store.data.discussions) {
+      if (request.discussionId && group.id !== request.discussionId ||
+          request.title && group.title !== request.title ||
+          !this.visibleToPair(group, caller, target)) continue;
+      // A revoked room must look absent even for an exact title guess.
+      matched = true;
+      if (group.members.length > 2) {
+        shared = true;
+        continue;
+      }
+      if (!this.openForDirect(group, true)) continue;
+      if (selected) throw fail("peer_discussion_ambiguous");
+      selected = group;
+    }
+    if (selected) return selected;
+    if (shared) throw fail("peer_discussion_requires_contribution");
+    if (request.discussionId || matched) throw fail("peer_discussion_no_longer_eligible");
+    return null;
+  }
   async send(input, binding) {
     const request = this.validate(input), caller = this.engine.discussions.participant(binding);
-    const key = hash([caller.id, request.deliveryId]), fingerprint = hash({ sourceId: caller.id, request });
+    const key = hash([caller.id, request.deliveryId]);
     const existing = this.engine.store.data.peerMessageReceipts[key];
+    // Older receipts hashed an omitted title as the literal default. Their
+    // original room stays authoritative even if it mismatches today's selector.
+    if (existing && existing.exactRoom === undefined && request.title === undefined) request.title = DEFAULT_TITLE;
+    const fingerprint = hash({ sourceId: caller.id, request });
     if (existing && (existing.sourceId !== caller.id || existing.fingerprint !== fingerprint)) throw fail("peer_delivery_id_conflict");
     const pending = this.pending.get(key);
     if (pending) {
@@ -119,7 +157,7 @@ export class PeerMessaging {
     const connectorKey=Object.keys(store.data.connectors).find(k=>store.data.connectors[k]===binding);
     if(!connectorKey)throw fail('peer_schedule_binding_required');
     const identity=identityHash(caller,target);
-    drafts[key]={request,connectorKey,identity};
+    drafts[key]={request,connectorKey,identity,pinnedDiscussionId:receipt.discussionId};
     Object.assign(receipt,{state:'scheduled',notBefore:request.notBefore});
     store.data.peerMessageReceipts[key]=receipt;
     try{store.save();}
@@ -130,6 +168,7 @@ export class PeerMessaging {
     const {sourceId,deliveryId,notBefore,targetSessionId,state}=receipt;
     const budget=wakeBudget(this.engine,targetSessionId,this.engine.session(sourceId));
     return {deliveryId,targetSessionId,state,notBefore,duplicate,willStartTurn:false,
+      ...(receipt.discussionId ? {discussionId:receipt.discussionId} : {}),
       posting:{notificationStatus:state,roomPosted:false,willStartTurn:false,wakeRequested:false,
         ...(budget?{wakeBudget:budget}:{}),nativeAnswerConfirmed:false,workExecution:'not-attested'}};
   }
@@ -178,6 +217,7 @@ export class PeerMessaging {
         identity!==identityHash(caller,target)||receipt.sourceId!==caller.id||
         key!==hash([caller.id,receipt.deliveryId])||message?.deliveryId!==receipt.messageDeliveryId||
         message.source?.sessionId!==caller.id||message.destination!=='main'||group.members.length!==2||
+        !this.engine.discussions.policy(group).agentInitiation || !this.engine.discussions.policy(group).selfRegistration ||
         message.targets?.length!==1||message.targets[0].sessionId!==target.id||
         message.targets[0].routingAttempted||!this.engine.discussions.context(group.id,binding).available) return;
       await route(group,message);
@@ -199,7 +239,7 @@ export class PeerMessaging {
     const key=Object.keys(drafts).filter(k=>!this.pending.has(k)&&Date.parse(drafts[k].request.notBefore)<=now)
       .sort((a,b)=>drafts[a].request.notBefore.localeCompare(drafts[b].request.notBefore))[0];
     if(!key)return null;
-    const {request,connectorKey,identity}=drafts[key], receipt=store.data.peerMessageReceipts[key];
+    const {request,connectorKey,identity,pinnedDiscussionId}=drafts[key], receipt=store.data.peerMessageReceipts[key];
     if(!receipt||receipt.state!=='scheduled')throw fail('peer_schedule_invalid');
     if(now-Date.parse(request.notBefore)>=86400000){this.closeDraft(key,'expired');return null;}
     const binding=store.data.connectors[connectorKey];
@@ -207,6 +247,11 @@ export class PeerMessaging {
     try{
       caller=this.engine.discussions.participant(binding);
       const target=this.targetAllowed(this.engine.session(receipt.targetSessionId),caller);
+      if (pinnedDiscussionId && receipt.discussionId !== pinnedDiscussionId) throw fail('peer_schedule_invalid');
+      if (receipt.discussionId) {
+        const group = this.engine.discussions.group(receipt.discussionId);
+        if (!this.reusable(group,caller,target,true)) throw fail("peer_discussion_no_longer_eligible");
+      }
       if(identityHash(caller,target)!==identity || receipt.sourceId!==caller.id ||
           receipt.fingerprint!==hash({sourceId:caller.id,request}) ||
           key!==hash([caller.id,request.deliveryId]) || request.destination!=='main' ||
@@ -228,9 +273,17 @@ export class PeerMessaging {
     if(receipt?.notBefore && receipt.state!=='posted' && !release)return this.scheduledView(receipt);
     const target = receipt ? this.targetAllowed(this.engine.session(receipt.targetSessionId), caller) : await this.target(request, caller);
     caller = this.engine.discussions.participant(binding); this.targetAllowed(target, caller);
+    // Preserve old implicit rollover for untitled sends and old pending
+    // drafts. Explicit selection allows continuing past the rollover point.
+    const exactRoom = receipt?.exactRoom ?? (request.discussionId !== undefined ||
+      request.title !== undefined && (!receipt || request.title !== DEFAULT_TITLE));
     if (!receipt) {
       if (Object.keys(receipts).length >= 2000) throw fail("peer_message_receipt_limit_reached");
-      receipt = { sourceId: caller.id, deliveryId: request.deliveryId, fingerprint,
+      // Pin the exact pair before persisting a draft. At the deadline the
+      // same room must still be eligible, even if a namesake appeared.
+      const selected = exactRoom && this.selectRoom(request, caller, target);
+      receipt = { sourceId: caller.id, deliveryId: request.deliveryId, fingerprint, exactRoom,
+        ...(selected ? {discussionId:selected.id,createdGroup:false} : {}),
         targetSessionId: target.id, groupDeliveryId: "peer-group-" + key, messageDeliveryId: "peer-message-" + key, state: "prepared" };
       if(request.notBefore)return this.defer(request,binding,caller,target,key,receipt);
       receipts[key]=receipt;
@@ -239,16 +292,17 @@ export class PeerMessaging {
     let group = receipt.discussionId ? this.engine.discussions.group(receipt.discussionId) : null;
     if (!group) {
       const previouslyCreated = this.engine.store.data.discussions.find(item => item.creation?.sessionId === caller.id && item.creation.deliveryId === receipt.groupDeliveryId);
-      group = previouslyCreated ?? this.engine.store.data.discussions.find(item => this.reusable(item, caller, target));
+      group = previouslyCreated ?? (exactRoom ? this.selectRoom(request, caller, target)
+        : this.engine.store.data.discussions.find(item => this.reusable(item, caller, target)));
       if (!group) {
-        const created = this.engine.discussions.createFor({ title: request.title, sessionIds: [target.id], deliveryId: receipt.groupDeliveryId }, binding);
+        const created = this.engine.discussions.createFor({ title: request.title ?? DEFAULT_TITLE, sessionIds: [target.id], deliveryId: receipt.groupDeliveryId }, binding);
         group = this.engine.discussions.group(created.id); receipt.createdGroup = true;
       } else receipt.createdGroup = !!previouslyCreated;
       receipt.discussionId = group.id; this.engine.store.save();
     }
     const existing = group.messages.find(message => message.deliveryId === receipt.messageDeliveryId);
     this.engine.discussions.context(group.id, binding);
-    if (!existing && !this.reusable(group, caller, target)) throw fail("peer_discussion_no_longer_eligible");
+    if (!existing && !this.reusable(group, caller, target, exactRoom)) throw fail("peer_discussion_no_longer_eligible");
     // append() persists the new message before contribute() adds its input hash.
     // The durable receipt and exact fields make that narrow crash recoverable.
     if (existing && !existing.inputHash) {

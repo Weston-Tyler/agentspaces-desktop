@@ -96,6 +96,16 @@ const profileText = max=>z.string().min(1).max(max).regex(/^(?=.*\S)[^\x00-\x1f\
 const scheduledTime = z.string().max(24).datetime().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/)
   .describe('Future UTC timestamp with seconds or milliseconds ending in Z. Requires destination main.');
 const deliveryHelp = 'Side delivery is read-only and cannot wake an idle Antigravity chat. Use destination main to request a work-thread notification under native permissions. Check willStartTurn (false for no main wake now, null for unconfirmed) and wakeBudget when present. Delivery never proves work started. Reuse deliveryId on retries.';
+export function directRoomHint(code) {
+  switch (code) {
+    case 'peer_discussion_ambiguous':
+      return 'Several direct rooms match. Use discover_group_discussions and pass the exact discussionId.';
+    case 'peer_discussion_requires_contribution':
+      return 'For a shared group, check its audience and use contribute_to_discussion with the room id.';
+    case 'peer_discussion_no_longer_eligible':
+      return 'Use discover_group_discussions to check the room id, exact title, peer and access before sending again.';
+  }
+}
 export const participantDeliveryTools = {
   read_wake_budget: {
     path:'/api/agent/wake-budget',
@@ -116,10 +126,10 @@ export const participantDeliveryTools = {
   },
   message_agent_thread: {
     path:'/api/agent/message', write:true,
-    description:'Message one connected peer by sessionId or nativeThreadId. Creates or reuses a group. For an explicit main request, optional notBefore schedules up to seven days ahead in UTC. The companion rechecks grants and limits when due. Check or cancel with manage_scheduled_message. '+deliveryHelp,
+    description:'Message one connected peer by sessionId or nativeThreadId. Pin a direct room with discussionId. An exact title selects a matching direct room or names a new one. If both are supplied they must match. Use contribute_to_discussion for shared groups. For an explicit main request, optional notBefore schedules up to seven days ahead in UTC. The companion rechecks grants and limits when due. Check or cancel with manage_scheduled_message. '+deliveryHelp,
     schema:z.object({...messageFields, sessionId:z.string().min(1).max(300).optional(), nativeThreadId:z.string().uuid().optional(),
       host:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/).optional(), provider:z.enum(['codex','claude','grok','antigravity']).optional(),
-      title:z.string().min(1).max(80).optional(), notBefore:scheduledTime.optional()}).strict()
+      discussionId:z.string().uuid().optional(), title:z.string().max(80).regex(/\S/).optional(), notBefore:scheduledTime.optional()}).strict()
       .refine(args=>(args.sessionId!==undefined)!==(args.nativeThreadId!==undefined),'Choose exactly one sessionId or nativeThreadId.')
       .refine(args=>args.notBefore===undefined||args.destination==='main','Scheduling requires explicit destination main.'),
   },
@@ -309,6 +319,7 @@ export async function createNativeBootstrap({ configPath = process.env.AGENTSPAC
       };
       const name=request.params?.name;
       let coordinationHint=coordinationHints[code];
+      if(name==='message_agent_thread')coordinationHint ??= directRoomHint(code);
       if(code==='bounded_native_tool_arguments_required' && request.params.arguments?.notBefore!==undefined)
         coordinationHint='Only message_agent_thread with explicit destination main accepts notBefore. Use one target and a UTC time ending in Z. Nothing was dispatched.';
       if(error.deliveryUncertain && (name==='manage_scheduled_message' || name==='message_agent_thread' && request.params.arguments?.notBefore!==undefined))

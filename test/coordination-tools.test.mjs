@@ -12,6 +12,12 @@ import {createNativeBootstrap} from '../app/native-bootstrap-mcp.mjs';
 const threadId='00000000-0000-4000-8000-000000000001', peer='00000000-0000-4000-8000-000000000002';
 const sessionId='antigravity@local:'+peer, deliveryId='fixture-schedule-001';
 const message={text:'Check the timing.',nativeTurnId:'unreported',deliveryId,destination:'main'};
+const discussionId='00000000-0000-4000-8000-000000000003';
+const roomErrors = new Map([
+  ['peer_discussion_ambiguous',/discussionId/],
+  ['peer_discussion_requires_contribution',/contribute_to_discussion/],
+  ['peer_discussion_no_longer_eligible',/discover_group_discussions/],
+]);
 const notBefore='2027-02-12T23:45:00Z';
 
 async function fixture(t,native) {
@@ -31,6 +37,7 @@ async function fixture(t,native) {
       if(body.sessionId==='hidden')throw Object.assign(new Error('private diagnostic'),{code:'wake_budget_unavailable'});
       if(body.deliveryId==='too-far-ahead')throw Object.assign(new Error('private diagnostic'),{code:'peer_schedule_time_invalid'});
       if(body.deliveryId==='result-unknown')throw Object.assign(new Error('private diagnostic'),{code:'scoped_transport_timeout'});
+      if(roomErrors.has(body.title))throw Object.assign(new Error('private diagnostic'),{code:body.title});
       return reply(path,body);
     }});
     const [clientTransport,serverTransport]=InMemoryTransport.createLinkedPair();
@@ -43,7 +50,12 @@ async function fixture(t,native) {
       for await(const chunk of req)chunks.push(chunk);
       assert.equal(req.headers.authorization,'Bearer fixture-participant');
       res.setHeader('Content-Type','application/json');
-      res.end(JSON.stringify(reply(req.url,JSON.parse(Buffer.concat(chunks).toString()))));
+      const body=JSON.parse(Buffer.concat(chunks).toString());
+      if(roomErrors.has(body.title)) {
+        res.writeHead(400);
+        return res.end(JSON.stringify({code:body.title,error:'private diagnostic'}));
+      }
+      res.end(JSON.stringify(reply(req.url,body)));
     });
     await new Promise(done=>http.listen(0,'127.0.0.1',done));
     t.after(()=>new Promise(done=>http.close(done)));
@@ -110,5 +122,32 @@ for(const native of [false,true])test((native?'native':'fixed')+' MCP validates 
     const uncertain=await call('manage_scheduled_message',{deliveryId:'result-unknown',cancel:true});
     assert.match(uncertain.content[0].text,/manage_scheduled_message/);
     assert.doesNotMatch(uncertain.content[0].text,/private diagnostic/);
+  }
+});
+
+for(const native of [false,true])test((native?'native':'fixed')+' MCP preserves direct room selectors, validates them before sending and explains room conflicts',async t=>{
+  const {tool,call,calls}=await fixture(t,native);
+  const name='message_agent_thread';
+  assert.equal(tool(name).inputSchema.properties.discussionId?.format,'uuid');
+  assert.match(tool(name).description,/discussionId/);
+  assert.match(tool(name).description,/exact title/i);
+  for (const body of [
+    {...message,sessionId,discussionId},
+    {...message,nativeThreadId:peer,discussionId,title:'Original pair',notBefore},
+    {...message,sessionId,title:'Original pair'},
+  ]) {
+    assert.ok(!(await call(name,body)).isError);
+    assert.deepEqual(calls.pop(),{path:'/api/agent/message',body});
+  }
+  for (const fields of [{discussionId:null},{discussionId:'room'},{discussionId:''},{id:discussionId},{title:'   '}]) {
+    assert.equal((await call(name,{...message,sessionId,...fields})).isError,true);
+    assert.deepEqual(calls,[]);
+  }
+  for(const [title,hint] of roomErrors) {
+    const denied=await call(name,{...message,sessionId,title});
+    assert.equal(denied.isError,true);
+    assert.match(denied.content[0].text,new RegExp(title));
+    assert.match(denied.content[0].text,hint);
+    assert.doesNotMatch(denied.content[0].text,/private diagnostic/);
   }
 });

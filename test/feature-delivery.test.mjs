@@ -497,7 +497,7 @@ test('a cooldown exception preserves duplicate checks and rejects digest-only au
   const save=f.engine.store.save.bind(f.engine.store);
   f.engine.store.save=()=>{throw Error('No durable receipt')};
   try{await owner(f,allowPath,approve,false);}finally{f.engine.store.save=save;}
-  assert.equal(target.status,'held-for-digest');
+  assert.equal(target.status,'waiting-for-quiet-interval');
   assert.equal(target.wakeException,undefined);
   assert.equal(deliveryPolicy(f.engine).reserved,1);
   await owner(f,allowPath,approve);
@@ -787,4 +787,122 @@ test('a Claude channel reports acceptance time only after successful notificatio
   assert.equal(lane.lastWake.accepted,true);
   assert.equal(lane.lastWake.acceptedAt,new Date(now).toISOString());
   assert.equal(lane.lastTurnStartedAt,null);
+});
+
+test('a second lane report waits only for the remaining quiet interval, survives restart and wakes once',async t=>{
+  let at=now;
+  const f=await fixture(t,()=>at), lane=f.sender('antigravity'), coordinator=f.target('claude');
+  changeDeliveryPolicy(f.engine,{profile:'active'});
+  const room=await f.post(coordinator,opening,request(lane,'Report on the run'));
+  await f.post(f.sender('codex'),opening,request(coordinator,'Another report'));
+  at+=51000;
+  const report={id:room.discussionId,replyTo:room.messageId,text:'Ready for review.',
+    nativeTurnId:'unreported',deliveryId:randomUUID(),destination:'main'};
+  const sent=await f.post(lane,contribute,report);
+  assert.equal(sent.posting.notificationStatus,'waiting-for-quiet-interval');
+  assert.equal(sent.posting.retryAt,new Date(now+60000).toISOString());
+  assert.equal(sent.posting.targets[0].reasonCode,'quiet_cooldown');
+  assert.equal(sent.posting.willStartTurn,null);
+  assert.match(sent.posting.attention,/do not resend/i);
+  const [row]=reviewDeliveries(f.engine,f.app.codexAgents,{requestId:sent.messages[0].targets[0].requestId}).items;
+  assert.equal(row.state,'pending');
+  assert.match(row.reason,/Quiet interval/);
+  assert.equal(f.notified.length,1);
+  assert.equal(deliveryPolicy(f.engine).reserved,1);
+  await f.restart();
+  at+=8999;
+  await f.app.advanceScheduled();
+  assert.equal(f.notified.length,1);
+  at++;
+  const allowed=f.engine.dispatchAllowed;
+  f.engine.dispatchAllowed=()=>false;
+  await f.app.advanceScheduled();
+  assert.equal(f.notified.length,1);
+  f.engine.dispatchAllowed=allowed;
+  await Promise.all([f.app.advanceScheduled(),f.app.advanceScheduled()]);
+  assert.equal(f.notified.length,2);
+  const duplicate=await f.post(lane,contribute,report);
+  assert.equal(duplicate.messageId,sent.messageId);
+  assert.equal(duplicate.posting.targets[0].reasonCode,null);
+  assert.equal(duplicate.posting.retryAt,undefined);
+  assert.equal(deliveryPolicy(f.engine).reserved,2);
+  assert.equal(f.engine.discussions.group(room.discussionId).messages.length,2);
+  await f.restart();
+  at+=120000;
+  await f.app.advanceScheduled();
+  assert.equal(f.notified.length,2);
+});
+
+test('cooldown never wakes an answered report, exact fetch, revoked peer or exhausted budget',async t=>{
+  for(const reason of ['answer','fetch','revoked','daily','changed','expired']){
+    let at=now;
+    const f=await fixture(t,()=>at),from=f.sender('antigravity'),to=f.target('claude');
+    changeDeliveryPolicy(f.engine,{profile:'active'});
+    await f.post(from,opening,request(to,'First report'));
+    const s=await f.post(from,opening,request(to,'Review requested'));
+    assert.equal(s.posting.notificationStatus,'waiting-for-quiet-interval');
+    const g=f.engine.discussions.group(s.discussionId);
+    const message=g.messages.find(m=>m.id===s.messageId);
+    if(reason==='answer')await f.post(to,contribute,{id:g.id,replyTo:s.messageId,destination:'side',
+      text:'Reviewed.',nativeTurnId:'unreported',deliveryId:randomUUID()});
+    if(reason==='fetch')await f.post(to,read,{id:g.id,messageId:s.messageId});
+    if(reason==='revoked')f.engine.grant(from.id,{share:false});
+    if(reason==='daily')changeDeliveryPolicy(f.engine,{dailyLimit:1});
+    if(reason==='changed')message.text='Altered report';
+    at+=reason==='expired'?86400000:60000;
+    await f.app.advanceScheduled();
+    assert.equal(f.notified.length,1,reason);
+    assert.notEqual(message.targets[0].status,'waiting-for-quiet-interval',reason);
+    if(reason==='daily')assert.equal(message.targets[0].reasonCode,'quiet_daily_limit');
+    assert.ok(!message.targets[0].retryAt);
+  }
+});
+
+test('a consumed Claude hook waits through cooldown without reserving until rearm, fetch or expiry',async t=>{
+  for(const outcome of ['rearm','fetch','reply','expired']){
+    let at=now;
+    const f=await fixture(t,()=>at),from=f.sender('antigravity'),to=f.target('claude');
+    changeDeliveryPolicy(f.engine,{profile:'active'});
+    const arm=()=>f.app.channels.connect(f.binding(to),async event=>{f.notified.push(event);},{kind:'async-hook'});
+    arm();
+    await f.post(from,opening,request(to,'First'));
+    assert.equal(f.app.channels.isConnected(to.id),false);
+    at+=51000;
+    const next=await f.post(from,opening,request(to,'Report'));
+    const msg=f.engine.discussions.group(next.discussionId).messages.at(-1);
+    const target=msg.targets[0];
+    at+=9000;
+    await f.app.advanceScheduled();
+    assert.equal(deliveryPolicy(f.engine).reserved,1);
+    assert.equal(f.engine.store.data.channelReceipts[target.requestId],undefined);
+    if(outcome==='fetch')await f.post(to,read,{id:next.discussionId,messageId:next.messageId});
+    if(outcome==='reply')await f.post(to,contribute,{id:next.discussionId,replyTo:msg.id,destination:'side',
+      text:'Already reviewed.',nativeTurnId:'unreported',deliveryId:randomUUID()});
+    at+=outcome==='expired'?86400000:5000;
+    arm();
+    await f.app.advanceScheduled();
+    await f.app.advanceScheduled();
+    assert.equal(f.notified.length,outcome==='rearm'?2:1,outcome);
+    assert.ok(!target.retryAt);
+  }
+});
+
+test('due main messages share the cooldown in order and keep the original Codex queue identity',async t=>{
+  let at=now;
+  const f=await fixture(t,()=>at),from=f.sender('antigravity'),to=f.target('codex');
+  changeDeliveryPolicy(f.engine,{profile:'active'});
+  const send=text=>f.post(from,opening,request(to,text));
+  await send('Start');
+  const a=await send('One'), b=await send('Two');
+  const msgs=f.engine.discussions.group(a.discussionId).messages;
+  assert.equal(a.posting.retryAt,b.posting.retryAt);
+  at+=60000;
+  await f.app.advanceScheduled();
+  await f.app.advanceScheduled();
+  assert.equal(msgs[2].targets[0].retryAt,at+60000);
+  at+=60000;
+  await f.app.advanceScheduled();
+  for(const m of msgs)await f.app.codexAgents.wait(m.targets[0].requestId);
+  assert.deepEqual(f.queued.map(i=>i.requestId),msgs.map(m=>m.targets[0].requestId));
+  assert.ok(msgs.every(m=>m.targets[0].quietQueueOnly));
 });

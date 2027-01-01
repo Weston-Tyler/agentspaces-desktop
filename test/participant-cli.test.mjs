@@ -403,3 +403,39 @@ test('workstream brief uses the issued source, exact entry and a read-only route
   assert.equal(requests.at(-1).path,'/api/coordinator/workstream');assert.deepEqual(requests.at(-1).body,{entryId:'fixture-item'});
   assert.equal(requests.at(-1).auth,'Bearer '+TOKEN);
 });
+
+test('message CLI pins a direct room from --discussion or stdin and rejects conflicting or invalid selectors before sending',async t=>{
+  const help=await runParticipantCli(['message','--help']);
+  assert.ok(help.options.includes('discussion'));
+  assert.match(help.notes.join(' '),/exact title/i);
+  assert.ok(help.stdinSchema.properties.discussionId.pattern);
+  const {args,requests}=await setup(t);
+  const post=(fields,...flags)=>runParticipantCli(args('message',...flags),{input:JSON.stringify(fields)});
+  const base={sessionId:'codex@local:'+SOURCE,nativeTurnId:'turn',deliveryId:'fixture-message-024',text:'Request',title:'Earlier design'};
+  const scheduled={...base,discussionId:GROUP,notBefore:'2030-02-01T13:00:00Z',destination:'main'};
+  await post(base,'--discussion',GROUP);
+  await post(scheduled);
+  await post(scheduled,'--discussion',GROUP);
+  assert.deepEqual(requests.map(r=>r.body),[{...base,discussionId:GROUP},scheduled,scheduled]);
+  for (const [fields,...flags] of [
+    [base,'--discussion','bad'],[base,'--discussion',''],[{...base,discussionId:'bad'},'--discussion',GROUP],
+    [{...base,discussionId:null}], [scheduled,'--discussion',SOURCE], [{...base,id:GROUP}],
+  ]) await assert.rejects(post(fields,...flags),/bounded_agent_message_required/);
+  assert.equal(requests.length,3);
+});
+test('participant CLI keeps room hints scoped to direct sends and never forwards private diagnostics',async t=>{
+  let code,status=400;
+  const {args}=await setup(t,()=>({status,body:{code,error:'private diagnostic'}}));
+  const send=()=>runParticipantCli(args('message'),{input:JSON.stringify({nativeThreadId:GROUP,nativeTurnId:'turn',deliveryId:'fixture-message-025',text:'Request'})});
+  for (code of ['peer_discussion_ambiguous','peer_discussion_requires_contribution','peer_discussion_no_longer_eligible']) {
+    await assert.rejects(send(),error=>{
+      assert.equal(error.code,code);
+      assert.equal(error.details.help,'message --help');
+      assert.doesNotMatch(JSON.stringify(error),/private diagnostic/);
+      return true;
+    });
+  }
+  await assert.rejects(runParticipantCli(args('discover')),{code:'scoped_request_refused'});
+  status=403;
+  await assert.rejects(send(),{code:'scoped_access_denied'});
+});

@@ -49,7 +49,15 @@ reserves nothing in advance. Its notification is subject to the limits at dispat
 | `quiet_thread_limit` | This thread used its allowance. |
 | `quiet_cooldown` | The recipient is inside its quiet interval. |
 
-These receipts have status `held-for-digest`. Use the original discussion, the existing permission-checked coordination digest or the all-receipts view. A hold sends no native input, creates no wake backlog, and never schedules an automatic retry. The digest remains a bounded view of permitted records. It does not promise that a recipient has read the message. A hold consumes no reservation. The daily limit is shared across senders. A failed or uncertain attempt that was admitted does count.
+### Two reports arrive a few seconds apart
+
+With Active delivery, suppose a coordinator receives one wake at 10:00:00 and another lane posts a report at 10:00:51. The second report is in the room immediately. An eligible single-recipient main notification waits the remaining nine seconds. The receipt shows `waiting-for-quiet-interval`, reason `quiet_cooldown` and a UTC `retryAt`. Antigravity checks its allowance when the native helper claims the item. Check the latest receipt. Do not send another copy.
+
+At or after that time the companion checks the original message, current access, destination, previous deliveries, exact recipient fetches, linked replies and allowance again. Another wake can move the time later. A pending reference survives a restart and expires after 24 hours. Only a reserved attempt counts against the daily budget. A notification does not confirm that an agent started work. The companion keeps up to 500 pending Claude and Codex cooldown references. If the queue is full the notification stays in the digest.
+
+### Digest holds
+
+A `held-for-digest` receipt stays quiet. This includes earlier holds, duplicate notifications, exhausted daily or per-thread allowances, and broadcasts under the default policy. Use the original discussion, the existing permission-checked coordination digest or the all-receipts view. A hold sends no native input, creates no wake backlog, and never schedules an automatic retry. The digest remains a bounded view of permitted records. It does not promise that a recipient has read the message. A hold consumes no reservation. The daily limit is shared across senders. A failed or uncertain attempt that was admitted does count.
 
 ### Allow a single extra wake
 
