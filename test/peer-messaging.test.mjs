@@ -541,3 +541,155 @@ test('a closed direct room between a scheduled post and its route does not wake 
   assert.equal(pair.messages.length,1);
   assert.deepEqual(f.engine.store.data.pendingScheduledRoutes,{});
 });
+
+function confirmedRequest(f, preview, id = 'confirmed-post-01') {
+  return {id: preview.id, audienceKey: preview.audienceKey, recipientSessionId:f.sources[1].id,
+    destination:'main', nativeTurnId:'unreported', deliveryId:id, text:'Please check this topic.'};
+}
+
+test('confirmed room preview is read-only and reveals only joined visible matches and bounded safe audience metadata', async t=>{
+  const {previewRoomRoute}=await import('../app/room-route.mjs');
+  const f=fixture(t), {engine,bindings,sources}=f;
+  const available=peerRoom(f,'Project A',sources), outside=peerRoom(f,'Project A',sources.slice(1));
+  engine.discussions.post({id:available.id,text:'PRIVATE-ROOM-EXCERPT',deliveryId:'original-owner-note'});
+  const before=structuredClone(engine.store.data);
+  engine.nativeWakeReadiness=()=>({status:'native-hook-armed',transportConnected:true,private:'PRIVATE-MACHINE'});
+  const request={title:' Project A ',recipientSessionId:sources[2].id,limit:1};
+  const first=previewRoomRoute(engine,bindings[0],request);
+  assert.equal(first.status,'ready');
+  assert.equal(first.id,available.id);
+  assert.equal(first.title,'Project A');
+  assert.equal(first.audienceCount,3);
+  assert.equal(first.callerAlias,'@codex1');
+  assert.equal(first.members.length,1);
+  assert.equal(first.nextOffset,1);
+  assert.equal(first.recipient.alias,'@codex2');
+  assert.deepEqual(first.recipient.wakeReadiness,{status:'native-hook-armed',transportConnected:true});
+  assert.equal(first.canPost,true);
+  assert.match(first.audienceKey,/^[a-f0-9]{64}$/);
+  assert.doesNotMatch(JSON.stringify(first),/PRIVATE|fictional-work|synthetic-owner/);
+  const page=previewRoomRoute(engine,bindings[0],{...request,id:available.id,offset:1,limit:2});
+  assert.equal(page.audienceKey,first.audienceKey);
+  assert.equal(page.nextOffset,null);
+  assert.deepEqual(page.members.map(m=>m.alias),['@claude1','@codex2']);
+  assert.throws(()=>previewRoomRoute(engine,bindings[0],{id:outside.id}),{code:'room_route_unavailable'});
+  assert.throws(()=>previewRoomRoute(engine,bindings[0],{title:'project a'}),{code:'room_route_unavailable'});
+  assert.deepEqual(engine.store.data,before);
+  const next=peerRoom(f,available.title);
+  const ambiguous=previewRoomRoute(engine,bindings[0],request);
+  assert.equal(ambiguous.status,'ambiguous');
+  assert.equal(ambiguous.total,2);
+  assert.equal(ambiguous.candidates.length,1);
+  assert.equal(ambiguous.nextOffset,1);
+  assert.equal(ambiguous.audienceKey,undefined);
+  assert.equal(previewRoomRoute(engine,bindings[0],{...request,offset:1}).candidates[0].id,next.id);
+  assert.equal(outside.members.length,2);
+});
+
+test('confirmed room posting binds the sender, room, policy and full roster while unrelated posts preserve audience keys',async t=>{
+  const {previewRoomRoute,postToConfirmedRoom}=await import('../app/room-route.mjs');
+  const f=fixture(t), {engine,bindings,sources}=f, room=peerRoom(f,'Room A'), other=peerRoom(f,'Room B');
+  const preview=()=>previewRoomRoute(engine,bindings[0],{id:room.id});
+  const req=confirmedRequest(f,preview()),post=(arg={},binding=bindings[0])=>postToConfirmedRoom(engine,binding,{...req,...arg});
+  engine.discussions.post({id:room.id,text:'Another note',deliveryId:'ordinary-owner-note'});
+  assert.equal(preview().audienceKey,req.audienceKey);
+  assert.throws(()=>post({id:other.id}),{code:'room_route_audience_changed'});
+  assert.throws(()=>post({recipientSessionId:sources[0].id},bindings[1]),{code:'room_route_audience_changed'});
+  engine.discussions.join({id:room.id},bindings[2]);
+  assert.throws(()=>post(),{code:'room_route_audience_changed'});
+  const fresh=preview();
+  assert.notEqual(fresh.audienceKey,req.audienceKey);
+  engine.discussions.setPolicy({id:room.id,destination:'main'});
+  assert.throws(()=>post({audienceKey:fresh.audienceKey}),{code:'room_route_audience_changed'});
+  engine.discussions.setPolicy({id:room.id,agentInitiation:false});
+  assert.equal(preview().canPost,false);
+  assert.throws(()=>post({audienceKey:preview().audienceKey}),{code:'room_route_initiation_disabled'});
+  engine.grant(sources[2].id,{share:false});
+  assert.throws(preview,{code:'room_route_unavailable'});
+  assert.throws(()=>post(),{code:'room_route_unavailable'});
+  assert.equal(room.messages.length,1);
+  assert.equal(other.messages.length,0);
+});
+
+test('confirmed sends reject malformed selectors, aliases, wrong peers, unknown parents and collisions with ordinary posts',async t=>{
+  const {previewRoomRoute,postToConfirmedRoom}=await import('../app/room-route.mjs');
+  const f=fixture(t), {engine,bindings,sources}=f, {id}=peerRoom(f,'Scoped');
+  const preview=x=>previewRoomRoute(engine,bindings[0],x);
+  for(const bad of [{},null,[],{id,offset:-1},{id,limit:0},{id,limit:21},{id,limit:null},{id,recipientSessionId:''},{id,raw:true},{id:'bad'}])
+    assert.throws(()=>preview(bad),{code:'room_route_invalid'});
+  const request=confirmedRequest(f,preview({id})),post=extras=>postToConfirmedRoom(engine,bindings[0],{...request,...extras});
+  for (const recipientSessionId of [sources[0].id,sources[2].id]) {
+    assert.throws(()=>preview({id,recipientSessionId}),{code:'room_route_recipient_invalid'});
+    assert.throws(()=>post({recipientSessionId}),{code:'room_route_recipient_invalid'});
+  }
+  for(const text of ['@all','Hello @claude1','(@codex2)','@recent(3d)','@topic("A")','@thread('+uuid(1)+')'])
+    assert.throws(()=>post({text}),{code:'room_route_mentions_not_allowed'});
+  for(const bad of [{destination:undefined},{destination:'owner'},{text:' '},{text:'x'.repeat(8001)},{nativeTurnId:''},{deliveryId:'bad'},{audienceKey:'x'},{sessionIds:[]},{title:'Scoped'}])
+    assert.throws(()=>post(bad),{code:'room_route_invalid'});
+  assert.throws(()=>post({replyTo:uuid(91)}),{code:'room_route_reply_unavailable'});
+  const {text,nativeTurnId,deliveryId,destination}=request;
+  engine.discussions.contribute({id,text,nativeTurnId,deliveryId,destination},bindings[0]);
+  assert.throws(()=>post({}),{code:'room_route_delivery_conflict'});
+  assert.equal(engine.discussions.group(id).messages.length,1);
+});
+
+test('confirmed send persists exactly one peer at first save and survives a lost reply without reallocation',async t=>{
+  const {previewRoomRoute,postToConfirmedRoom}=await import('../app/room-route.mjs');
+  const f=fixture(t),{engine,bindings,sources}=f, room=peerRoom(f,'Scoped',sources);
+  engine.discussions.contribute({id:room.id,text:'Previous note',nativeTurnId:'unreported',deliveryId:'previous-note'},bindings[2]);
+  const request={...confirmedRequest(f,previewRoomRoute(engine,bindings[0],{id:room.id})),replyTo:room.messages[0].id};
+  const save=engine.store.save.bind(engine.store);
+  engine.store.save=()=>{save();throw Error('after first room save');};
+  assert.throws(()=>postToConfirmedRoom(engine,bindings[0],request),/after first room save/);
+  const restored=f.makeEngine();
+  const retry=change=>postToConfirmedRoom(restored,bindings[0],{...request,...change});
+  const {group,message,duplicate}=retry({});
+  assert.equal(duplicate,true);
+  assert.equal(group.messages.length,2);
+  assert.equal(message.replyTo,request.replyTo);
+  assert.equal(message.deliveryClass,'work-request');
+  assert.deepEqual(message.targets,[{sessionId:sources[1].id,alias:'claude1',status:'connecting-native-agent'}]);
+  assert.deepEqual(JSON.parse(message.wire.metadata.targets),[sources[1].id]);
+  assert.equal(message.routing,undefined);
+  for (const update of [{text:'Changed'},{nativeTurnId:'another-turn'},{recipientSessionId:sources[2].id},{destination:'side'},{replyTo:undefined}])
+    assert.throws(()=>retry(update),{code:'room_route_delivery_conflict'});
+  assert.throws(()=>restored.discussions.contribute(request,bindings[0]),/reused/);
+  const later=retry({deliveryId:'confirmed-post-02',replyTo:undefined}),delivered=[];
+  assert.equal(later.duplicate,false);
+  const adapters={channels:{isConnected:()=>true,deliver:async r=>{delivered.push(r.sessionId);return {status:'synthetic-delivered'};}},
+    codexAgents:{dispatch:()=>assert.fail('Unexpected additional target')}};
+  await routeConversation(restored,adapters,later.group,later.message);
+  await routeConversation(restored,adapters,later.group,later.message);
+  assert.deepEqual(delivered,[sources[1].id]);
+  assert.equal(retry({deliveryId:'confirmed-post-02',replyTo:undefined}).duplicate,true);
+});
+
+test('confirmed sends cannot retarget across rooms or bypass a changed sharing rule, even during another send',async t=>{
+  const {previewRoomRoute,postToConfirmedRoom}=await import('../app/room-route.mjs');
+  const f=fixture(t), {engine,bindings,sources}=f;
+  const a=peerRoom(f,'Project A',sources), b=peerRoom(f,'Project B',sources);
+  const preview=id=>previewRoomRoute(engine,bindings[0],{id});
+  const input=confirmedRequest(f,preview(a.id));
+  let finish;
+  const gate=new Promise(resolve=>{finish=resolve;});
+  const calls=[];
+  const adapters={channels:{isConnected:()=>true,deliver:async r=>{
+    calls.push(r.sessionId);await gate;return {status:'synthetic-delivered'};
+  }},codexAgents:{dispatch:()=>assert.fail('Unexpected additional target')}};
+  async function send() {
+    const result=postToConfirmedRoom(engine,bindings[0],input);
+    if (!result.duplicate) await routeConversation(engine,adapters,result.group,result.message);
+    return result;
+  }
+  const first=send(), second=await send();
+  assert.equal(second.duplicate,true);
+  assert.throws(()=>postToConfirmedRoom(engine,bindings[0],confirmedRequest(f,preview(b.id))),{code:'room_route_delivery_conflict'});
+  finish();
+  assert.equal((await first).message.id,second.message.id);
+  assert.deepEqual(calls,[sources[1].id]);
+  assert.equal(a.messages.length,1);
+  assert.equal(b.messages.length,0);
+  engine.grant(sources[1].id,{retrieve:false});
+  assert.throws(()=>postToConfirmedRoom(engine,bindings[0],input),{code:'room_route_unavailable'});
+  assert.throws(()=>preview(a.id),{code:'room_route_unavailable'});
+});

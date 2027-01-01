@@ -17,8 +17,9 @@ export function messageDelivery(message,engine,group,caller) {
   const inboxOnly=inbox.length>0&&inbox.length===targets.length;
   const queued={fetched:'native-message-fetched',pending:'notification-pending',submitting:'submission-unconfirmed',accepted:'native-notice-accepted',
     uncertain:'delivery-uncertain',held:'inbox-only'}[signal];
-  const waitingForHook=targets.length===1 && targets[0].waitingForHook===true;
-  const retry = !waitingForHook && targets.length===1 && (targets[0].nativeQueue?.state==='pending'
+  const cancelled=targets.length===1 && deliveryState(targets[0])==='cancelled';
+  const waitingForHook=!cancelled && targets.length===1 && targets[0].waitingForHook===true;
+  const retry = !cancelled && !waitingForHook && targets.length===1 && (targets[0].nativeQueue?.state==='pending'
     ? targets[0].nativeQueue.retryAt : targets[0].status==='waiting-for-quiet-interval' && targets[0].retryAt);
   const retryAt = Number.isSafeInteger(retry) ? new Date(retry).toISOString() : null;
   const warnings=[];
@@ -27,7 +28,9 @@ export function messageDelivery(message,engine,group,caller) {
   else if(uncertain)warnings.push('Posted to room; native acknowledgement is uncertain. Keep the same delivery ID and reconcile the saved receipt before retrying.');
   else if(held)warnings.push('Saved in the room. Quiet delivery held '+held+' of '+targets.length+' notifications for the digest. No native wake was requested for those recipients.');
   else if(!targets.length)warnings.push('Posted to room; no agent notified. Mention a recipient to request another turn.');
-  if(waitingForHook){
+  if(cancelled){
+    warnings.push('Notification cancelled. The original message is still in the room. No wake will be sent.');
+  }else if(waitingForHook){
     warnings.push('The quiet interval ended. Waiting for the native listener to reconnect. Do not resend.');
   }else if(retryAt){
     warnings.push('Saved in the room. The quiet interval ends at '+retryAt+
@@ -57,7 +60,7 @@ export function messageDelivery(message,engine,group,caller) {
     const destination=t.destination??(group?conversationDestination(group,message):message.destination??'side');
     const inbox=t.status==='available-in-native-inbox';
     const wakeRequested=(retryAt||waitingForHook) ? true : inbox ? ['pending','submitting','accepted','uncertain'].includes(t.nativeQueue?.state)
-      : destination!=='main' || ['not-sent','side-unavailable','digest','withdrawn'].includes(state) ||
+      : destination!=='main' || ['not-sent','side-unavailable','digest','withdrawn','cancelled'].includes(state) ||
         t.status?.startsWith('pending native eligibility') || t.undispatched===true ? false
       : state==='unconfirmed' ? null : true;
     const allowance=engine&&destination==='main'?wakeBudget(engine,t.sessionId,caller):undefined;
@@ -77,7 +80,7 @@ export function messageDelivery(message,engine,group,caller) {
   const willStartTurn=targets.length>recipientRows.length||recipientRows.some(t=>t.willStartTurn===null)?null:false;
   // Do not guess intent or silently upgrade side to main. A sender needs to
   // see this even if the catalog failed to observe that a chat went idle.
-  const attention=retryAt||waitingForHook ? warnings[0] : single?.destination==='side'&&single.status==='available-in-native-inbox'
+  const attention=cancelled||retryAt||waitingForHook ? warnings[0] : single?.destination==='side'&&single.status==='available-in-native-inbox'
     ? 'NO WAKE. Side delivery saved this message in the inbox. An idle chat may stay asleep. Use main for work that needs a turn. Check this message before sending anything else.'
     : single?.status==='side-chat-unavailable'
       ? 'NO WAKE. Saved to the room only. This chat cannot receive side notifications. Choose main for work that needs a turn.'
@@ -88,12 +91,12 @@ export function messageDelivery(message,engine,group,caller) {
     ...(single?{wakeRequested:single.wakeRequested,recipientAlias:single.alias}:{}),
     ...(single?.wakeBudget?{wakeBudget:single.wakeBudget}:{}),
     ...(blockedReason?{routingStatus:message.routing.status}:{}),messageId: message?.id, roomPosted: !!message, selectedRecipients: targets.length,
-    notificationStatus: waitingForHook?'waiting-for-native-transport':retryAt?'waiting-for-quiet-interval':queued??(blockedReason ? 'routing-limited' : !targets.length ? 'no-recipients' : inboxOnly ? 'inbox-only' : sidePending ? 'side-chat-unavailable' : uncertain ? 'delivery-uncertain' : deliveryPending ? 'delivery-pending' : held === targets.length ? 'held-for-digest' : held ? 'some-held-for-digest' : 'see-recipient-receipts'),
+    notificationStatus: cancelled?'notification-cancelled':waitingForHook?'waiting-for-native-transport':retryAt?'waiting-for-quiet-interval':queued??(blockedReason ? 'routing-limited' : !targets.length ? 'no-recipients' : inboxOnly ? 'inbox-only' : sidePending ? 'side-chat-unavailable' : uncertain ? 'delivery-uncertain' : deliveryPending ? 'delivery-pending' : held === targets.length ? 'held-for-digest' : held ? 'some-held-for-digest' : 'see-recipient-receipts'),
     targets:recipientRows,
     ...(inbox.length?{inboxRecipients:inbox.length}:{}),
     ...(warnings.length?{warning:warnings.join(' ')}:{}),
     workExecution:'not-attested',
-    nativeAnswerConfirmed: targets.some(target => ['native-agent-replied', 'native-participant-contributed'].includes(target.status)) };
+    nativeAnswerConfirmed: targets.some(target => ['native-agent-replied', 'native-participant-contributed', 'recipient replied; not dispatched'].includes(target.status)) };
 }
 export { readNativeInbox as readGrokInbox }; // Existing managed Grok clients keep their endpoint.
 export function readNativeInbox(engine, binding, options = {}) {

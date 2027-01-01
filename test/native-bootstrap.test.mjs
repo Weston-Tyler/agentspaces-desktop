@@ -213,7 +213,7 @@ test("MCP protocol advertises source and group tools and preserves native reques
   const client = new Client({ name: "fixture-native-bootstrap-client", version: "1" }), [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
   await bootstrap.server.connect(serverTransport); await client.connect(clientTransport);
   const advertised = (await client.listTools()).tools;
-  assert.equal(advertised.length, 50);
+  assert.equal(advertised.length, 53);
   assert.equal(advertised.find(t=>t.name==='search_historical_findings').annotations.readOnlyHint,true);
   assert.equal(advertised.find(t=>t.name==='read_historical_finding').annotations.readOnlyHint,true);
   const briefTool=advertised.find(tool=>tool.name==="read_workstream_brief");assert.equal(briefTool.annotations.readOnlyHint,true);assert.deepEqual(briefTool.inputSchema.required,["entryId"]);
@@ -621,4 +621,36 @@ test('machine setup refusals retain safe codes only on the machine endpoint',asy
  const f=await setup('codex'),bootstrap=await createNativeBootstrap({configPath:f.configPath,requestImpl:async(config,path)=>{if(path==='/api/native/register')return {participantConfig:f.participantConfig};throw Object.assign(Error('private host details'),{code:'machine_configuration_required'});}});
  const response=await bootstrap.callToolSafe({params:{name:'change_machine_request',arguments:{action:'machine_request',machineId:'example-host',title:'Check',deliveryId:'machine-hint-0001'},_meta:{threadId:UUID}}});
  assert.equal(response.isError,true);assert.match(response.content[0].text,/Registration succeeded/);assert.match(response.content[0].text,/no configured machine/);assert(!JSON.stringify(response).includes('private host details'));await bootstrap.server.close();
+});
+
+test('room and delivery tools are available on every native participant without widening native channel access',async t=>{
+  for (const provider of ['codex','claude','antigravity','grok']) {
+    const {configPath}=await setup(provider);
+    const bootstrap=await createNativeBootstrap({configPath,requestImpl:()=>assert.fail('No contact during discovery')});
+    t.after(()=>bootstrap.server.close());
+    const names=bootstrap.listTools().map(tool=>tool.name);
+    for (const name of ['preview_room_route','post_to_confirmed_room','manage_message_delivery']) assert.ok(names.includes(name),provider+' '+name);
+    assert.equal(names.includes('reply_native_channel'),provider==='claude');
+  }
+});
+
+test('room and delivery errors stay bound to their endpoints and never override access refusals',async t=>{
+  const {scopedRequest}=await import('../app/native-session-hook.mjs');
+  let code,status;
+  const server=http.createServer((req,res)=>{req.resume();res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify({code,error:'fixture private detail'}));});
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
+  const address='http://127.0.0.1:'+server.address().port, config={address,authority:new URL(address).host,token:scopedToken};
+  for(const [path,codes] of [
+    ['/api/discussions/preview-route',['room_route_invalid','room_route_unavailable','room_route_recipient_invalid']],
+    ['/api/discussions/post-confirmed',['room_route_invalid','room_route_unavailable','room_route_recipient_invalid','room_route_audience_changed','room_route_initiation_disabled','room_route_mentions_not_allowed','room_route_reply_unavailable','room_route_delivery_conflict','room_route_full']],
+    ['/api/agent/delivery',['delivery_lookup_invalid','delivery_unavailable','delivery_not_cancellable']],
+  ]) {
+    status=400;
+    for (code of codes) {
+      await assert.rejects(scopedRequest(config,path,{}),{code});
+      await assert.rejects(scopedRequest(config,'/api/discover',{}),{code:'scoped_registration_or_tool_denied'});
+    }
+    status=403;
+    await assert.rejects(scopedRequest(config,path,{}),{code:'scoped_registration_or_tool_denied'});
+  }
 });

@@ -1,10 +1,36 @@
 import {replyFallbackFor} from './reply-fallback.mjs';
-import {formatAgentMessage,contributionReceipt} from './agent-message.mjs';
+import {formatAgentMessage,contributionReceipt,conversationDestination,messageReference} from './agent-message.mjs';
+import {recipientReply} from './delivery-review.mjs';
 import { createHash } from "node:crypto";
 
 const fail = code => Object.assign(new Error(code), { code });
 const boundary = session => ({ account: session.account, project: session.project, scopeId: session.scopeId ?? null, host: session.host ?? "local" });
 const digest = value => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+export function channelReceiptMatches(receipt, session, message) {
+  if (!receipt?.boundary || !receipt.sessionId || !receipt.messageId || !receipt.discussionId) return false;
+  const {sessionId, discussionId, messageId} = receipt;
+  return session?.provider === 'claude' && (session.sessionId ?? session.id) === sessionId &&
+    (session.nativeThreadId ?? session.id) === receipt.nativeThreadId &&
+    digest(boundary(session)) === digest(receipt.boundary) && message?.id === messageId &&
+    receipt.inputHash === digest({sessionId, discussionId, messageId, text:message.text});
+}
+
+// Only an unsent peer notification may be superseded. Keep owner messages,
+// explicitly approved wakes and all allocated/uncertain effects intact.
+function pendingPeer(receipt, group, message) {
+  const target = message.targets?.[0];
+  if (receipt.status !== 'waiting-for-native-transport' || target?.status !== receipt.status ||
+      message.targets.length !== 1 || target.sessionId !== receipt.sessionId ||
+      !message.source?.sessionId || message.source.sessionId === receipt.sessionId ||
+      message.synthetic || message.nativeOwnerDecision || message.continuation || message.businessNotice ||
+      message.nativeSideReply || target.implicitSubscription || target.wakeException ||
+      target.destination !== 'main' || target.requestId !== receipt.requestId ||
+      receipt.requestId !== createHash('sha256').update(group.id+message.id+receipt.sessionId).digest('hex') ||
+      [receipt,target].some(r => r.transportKind || r.acceptedAt || r.replyAt || r.replyDeliveryId ||
+        r.replyMessageId || r.uncertainOutcome || r.queuedSubmissionId || r.nativeTurnId)) return false;
+  return true;
+}
+
 export class ChannelHub {
   constructor(engine, {deliveryTimeoutMs=3000} = {}) {
     if (!Number.isInteger(deliveryTimeoutMs)||deliveryTimeoutMs<10||deliveryTimeoutMs>10000) throw fail("invalid_channel_delivery_timeout");
@@ -82,13 +108,35 @@ export class ChannelHub {
     if (!root || root.synthetic || depth > policy.maxForwardHops || (root.source && (!policy.agentInitiation || group.messages.indexOf(message) < (group.policy?.agentInitiationFromMessage ?? 0)))) throw fail('channel_room_policy_changed');
     return message;
   }
+  checkedMessage(receipt, binding) {
+    const message = this.message(receipt, binding);
+    if (!channelReceiptMatches(receipt, this.engine.session(binding.sessionId), message))
+      throw fail('channel_message_content_mismatch');
+    return message;
+  }
+  noteWaitingFetch(binding, reference) {
+    if (!binding?.sessionId || !reference?.id || !reference.messageId || !reference.sha256) return;
+    const requestId = createHash('sha256').update(reference.id+reference.messageId+binding.sessionId).digest('hex');
+    const receipt = this.engine.store.data.channelReceipts[requestId];
+    if (receipt?.status !== 'waiting-for-native-transport' || receipt.requestId !== requestId ||
+        receipt.discussionId !== reference.id || receipt.messageId !== reference.messageId ||
+        receipt.sessionId !== binding.sessionId) return;
+    let message;
+    try { message = this.checkedMessage(receipt, binding); } catch { return; }
+    const group = this.engine.discussions.group(reference.id);
+    if (pendingPeer(receipt,group,message) && messageReference(group,message).sha256 === reference.sha256)
+      this.update(receipt, 'message fetched; not dispatched');
+  }
   update(receipt, status) {
     receipt.status = status;
     // Transport acknowledgement only. A native turn requires separate evidence.
     if(status==='delivered-to-native-transport') receipt.acceptedAt=new Date(this.engine.clock()).toISOString();
     const message = this.engine.discussions.group(receipt.discussionId).messages.find(item => item.id === receipt.messageId);
     const target = message?.targets?.find(item => item.sessionId === receipt.sessionId);
-    if (target) target.status = status;
+    if (target) {
+      target.status = status;
+      if (status.endsWith('; not dispatched')) target.undispatched = true;
+    }
     this.engine.store.save();
   }
   async deliver({ sessionId, discussionId, messageId, text, requestId }, {waitForTransport=true} = {}) {
@@ -123,10 +171,19 @@ export class ChannelHub {
     const connection = this.connections.get(receipt.sessionId); if (!connection) return;
     let message;
     try {
-      message = this.message(receipt, connection.binding);
-      const session = this.validate(connection.binding, receipt.discussionId);
-      if (digest(boundary(session)) !== digest(receipt.boundary) || (session.nativeThreadId ?? session.id) !== receipt.nativeThreadId || receipt.inputHash !== digest({ sessionId: receipt.sessionId, discussionId: receipt.discussionId, messageId: receipt.messageId, text: message.text })) throw fail('channel_message_content_mismatch');
+      message = this.checkedMessage(receipt, connection.binding);
     } catch { this.update(receipt, 'channel-access-changed; not dispatched'); return; }
+    const group = this.engine.discussions.group(receipt.discussionId);
+    if (pendingPeer(receipt,group,message)) {
+      if (conversationDestination(group,message) !== 'main') {
+        this.update(receipt, 'channel-access-changed; not dispatched'); return;
+      }
+      const member = group.members.find(m => m.sessionId === receipt.sessionId);
+      if (group.messages.some(answer => answer.replyTo === message.id && recipientReply(answer,member) &&
+          this.engine.discussions.allowed(answer.source))) {
+        this.update(receipt, 'recipient replied; not dispatched'); return;
+      }
+    }
     // A native async wake hook exits after one notification. Consume it only
     // after validation, before any asynchronous send can admit a second effect.
     if (connection.kind === 'async-hook') this.connections.delete(receipt.sessionId);
@@ -160,7 +217,7 @@ export class ChannelHub {
     this.validate(binding, discussionId);
     const receipt = this.engine.store.data.channelReceipts[requestId];
     if (!receipt || receipt.sessionId !== binding.sessionId || receipt.discussionId !== discussionId) throw fail("channel_reply_request_source_mismatch");
-    if (["dispatch-allocated", "waiting-for-native-transport", "channel-access-changed; not dispatched"].includes(receipt.status)) throw fail("channel_request_not_delivered");
+    if (["dispatch-allocated", "waiting-for-native-transport"].includes(receipt.status) || receipt.status.endsWith("; not dispatched")) throw fail("channel_request_not_delivered");
     this.engine.discussions.contribute({ id: discussionId, text, nativeTurnId: nativeTurnId ?? "unreported", deliveryId, replyTo: receipt.messageId }, binding);
     const group=this.engine.discussions.group(discussionId),message=group.messages.find(item=>item.deliveryId===deliveryId);
     const view=contributionReceipt(group,message);

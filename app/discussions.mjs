@@ -381,6 +381,7 @@ export class Discussions {
       destination,
       nativeSideReply,
       deliveryClass,
+      confirmedInputHash,
     },
   ) {
     if (g.messages.length >= MAX_DISCUSSION_MESSAGES) throw new Error("Discussion storage capacity reached (10000 messages); history retained. This is not the per-exchange wake limit.");
@@ -398,6 +399,9 @@ export class Discussions {
       ...(destination ? { destination } : {}),
       ...(nativeSideReply ? { nativeSideReply: true } : {}),
       ...(deliveryClass ? {deliveryClass} : {}),
+      // Confirmed posts must persist the replay identity and exact target in
+      // this first save, before the caller can allocate any native wake.
+      ...(confirmedInputHash ? {confirmedRoom:true,inputHash:confirmedInputHash} : {}),
       text,
       wire: {
         role: member ? "assistant" : "user",
@@ -413,7 +417,7 @@ export class Discussions {
           provider: member?.provider ?? "",
           host: member?.host ?? "local",
           sourceVersion: member?.sourceVersion ?? "",
-          targets: JSON.stringify(targets),
+          targets: JSON.stringify(confirmedInputHash ? targets.map(t=>t.sessionId) : targets),
           attribution: synthetic
             ? "synthetic"
             : nativeSideReply ? "Codex ephemeral side answer; parent thread unchanged" : member

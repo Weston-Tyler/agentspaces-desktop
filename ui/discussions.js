@@ -8,9 +8,11 @@ function el(tag, text, cls) {
   return n;
 }
 function replyLabel({status,sessionId,nativeQueue,retryAt,waitingForHook}) {
+  if(status==='notification-cancelled; not dispatched'||nativeQueue?.state==='cancelled')return 'Notification cancelled · message stays in the room';
   if(waitingForHook)return 'Waiting for the native listener';
   const due=nativeQueue?.state==='pending'?nativeQueue.retryAt:status==='waiting-for-quiet-interval'?retryAt:null;
   if(Number.isSafeInteger(due))return 'Waiting for quiet interval · next check '+new Date(due).toLocaleString();
+  if(status==='recipient replied; not dispatched')return 'Recipient replied · wake skipped';
   if(status==='message fetched; not dispatched')return 'Message fetched · wake skipped';
   if(status==='no longer eligible; not dispatched')return 'Wake skipped · no longer eligible';
   if(nativeQueue?.exactFetch)return 'Message fetched by Antigravity';
@@ -36,6 +38,7 @@ export async function mountDiscussions(root, state, { api, notice, demoAvailable
   root.dataset.discussionMount = mountId;
   let groups = [],
     search = "",
+    roomQuery = "",
     chosen = new Set();
   // A selection only prefills the form. Recheck grants after navigation.
   if(selectedThread){
@@ -71,6 +74,15 @@ export async function mountDiscussions(root, state, { api, notice, demoAvailable
         render();
       }),
     );
+    const filter=el('input',null,'channel-search'), list=el('div',null,'channel-list');
+    filter.type='search';
+    filter.placeholder='Find room or member';
+    filter.setAttribute('aria-label','Find a room by title, ID or member');
+    filter.value=roomQuery;
+    const matches=el('small',null,'channel-matches');
+    matches.setAttribute('role','status');
+    const rows=[];
+    channels.append(filter,matches,list);
     for (const g of groups) {
       const b = button(
         "# " + g.title,
@@ -83,13 +95,29 @@ export async function mountDiscussions(root, state, { api, notice, demoAvailable
       b.append(
         el(
           "small",
-          g.members.length +
-            " thread agents" +
+          g.members.length + (g.members.length===1?' agent':' agents') + ' · ' + g.id.slice(0,8) +
             (g.fixture ? " · Demo" : ""),
         ),
       );
-      channels.append(b);
+      if(activeId===g.id)b.setAttribute('aria-current','true');
+      b.title=g.title+' · '+g.id;
+      rows.push({button:b,index:[g.title,g.id,...g.members.flatMap(m=>
+        ['@'+m.alias,m.title,m.provider,m.nativeThreadId,m.sessionId])].join(' ').toLowerCase()});
+      list.append(b);
     }
+    function filterRooms(){
+      const words=roomQuery.toLowerCase().trim().split(/\s+/);
+      let count=0;
+      for(const row of rows){
+        row.button.hidden=!words.every(word=>row.index.includes(word));
+        if(!row.button.hidden)count++;
+      }
+      matches.textContent=!roomQuery.trim()?'':count?count+' of '+rows.length+' rooms':'No rooms match.';
+    }
+    // Filter in place so looking up another room never changes this draft.
+    filter.oninput=()=>{roomQuery=filter.value;filterRooms();};
+    filterRooms();
+
     layout.append(channels, main);
     root.append(layout);
     const group = groups.find((g) => g.id === activeId);
@@ -196,6 +224,25 @@ export async function mountDiscussions(root, state, { api, notice, demoAvailable
         "tag",
       ),
     );
+    const roomId=el('input',null,'room-identifier');
+    roomId.type='text';
+    roomId.value=g.id;
+    roomId.readOnly=true;
+    roomId.setAttribute('aria-label','Current room ID');
+    roomId.onfocus=()=>roomId.select();
+    const copy=button('Copy room ID',async()=>{
+      try{
+        await navigator.clipboard.writeText(g.id);
+        notice('Room ID copied.');
+      }catch{
+        roomId.focus();
+        roomId.select();
+        notice('The room ID is selected. Use Copy on your device.');
+      }
+    },'subtle');
+    const identity=el('div',null,'room-identity');
+    identity.append(roomId,copy);
+    header.append(identity);
     const chips = el("p"),
       details = el("details");
     details.append(el("summary", "Thread details & availability"));
@@ -306,10 +353,12 @@ export async function mountDiscussions(root, state, { api, notice, demoAvailable
         content.append(selection);
       }
       if (m.notice || m.routing?.status === 'no-addressed-targets') content.append(el('p', m.notice ?? 'Posted to room; no agent notified. Mention a recipient to request another turn.', 'reply-status'));
-      for (const t of m.targets ?? [])
+      for (const t of m.targets ?? []) {
+        const alias=t.alias??g.members.find(member=>member.sessionId===t.sessionId)?.alias;
         content.append(
-          el("div", "@" + t.alias + " · " + replyLabel(t) + (t.deliveryMode && !["pull","deferred"].includes(t.deliveryMode)?" · "+({steer:"Steer",queue:"Queue",side:"Side chat"}[t.deliveryMode]??t.deliveryMode):"") + (t.deliveryFallback?" · native steering unavailable; queued":"") + (t.deliveryMode==="side"&&t.reason?" · "+t.reason:""), "reply-status"),
+          el("div", (alias?"@"+alias:"Recipient") + " · " + replyLabel(t) + (t.deliveryMode && !["pull","deferred"].includes(t.deliveryMode)?" · "+({steer:"Steer",queue:"Queue",side:"Side chat"}[t.deliveryMode]??t.deliveryMode):"") + (t.deliveryFallback?" · native steering unavailable; queued":"") + (t.deliveryMode==="side"&&t.reason?" · "+t.reason:""), "reply-status"),
         );
+      }
       row.append(avatar, content);
       messages.append(row);
     }
@@ -447,6 +496,7 @@ export async function mountDiscussions(root, state, { api, notice, demoAvailable
       // Preserve in-progress drafts; refresh remote contributions once composer is empty.
       if (
         !root.querySelector("#discussion-text")?.value &&
+        !root.querySelector('.channel-search:focus, .room-identifier:focus') &&
         next &&
         (next.version !== old?.version || next.available !== old?.available || JSON.stringify(next.messages.map(m => m.targets)) !== JSON.stringify(old?.messages.map(m => m.targets)))
       ) {

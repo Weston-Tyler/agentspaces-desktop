@@ -21,6 +21,7 @@ const roomErrors = new Map([
 const notBefore='2027-02-12T23:45:00Z';
 
 async function fixture(t,native) {
+  let refusal;
   const client = new Client({name:'test-coordination',version:'1'});
   const calls=[];
   const reply=(path,body)=>{calls.push({path,body});return {ok:true};};
@@ -37,7 +38,7 @@ async function fixture(t,native) {
       if(body.sessionId==='hidden')throw Object.assign(new Error('private diagnostic'),{code:'wake_budget_unavailable'});
       if(body.deliveryId==='too-far-ahead')throw Object.assign(new Error('private diagnostic'),{code:'peer_schedule_time_invalid'});
       if(body.deliveryId==='result-unknown')throw Object.assign(new Error('private diagnostic'),{code:'scoped_transport_timeout'});
-      if(roomErrors.has(body.title))throw Object.assign(new Error('private diagnostic'),{code:body.title});
+      if(refusal||roomErrors.has(body.title))throw Object.assign(new Error('private diagnostic'),{code:refusal??body.title});
       return reply(path,body);
     }});
     const [clientTransport,serverTransport]=InMemoryTransport.createLinkedPair();
@@ -51,9 +52,9 @@ async function fixture(t,native) {
       assert.equal(req.headers.authorization,'Bearer fixture-participant');
       res.setHeader('Content-Type','application/json');
       const body=JSON.parse(Buffer.concat(chunks).toString());
-      if(roomErrors.has(body.title)) {
+      if(refusal||roomErrors.has(body.title)) {
         res.writeHead(400);
-        return res.end(JSON.stringify({code:body.title,error:'private diagnostic'}));
+        return res.end(JSON.stringify({code:refusal??body.title,error:'private diagnostic'}));
       }
       res.end(JSON.stringify(reply(req.url,body)));
     });
@@ -65,7 +66,7 @@ async function fixture(t,native) {
   t.after(()=>client.close());
   const tools=(await client.listTools()).tools;
   const call=(name,args)=>client.callTool({name,arguments:args,_meta:{threadId}});
-  return {calls,call,tool:name=>tools.find(t=>t.name===name)};
+  return {calls,call,refuse:code=>{refusal=code;},tool:name=>tools.find(t=>t.name===name)};
 }
 
 for(const native of [false,true])test((native?'native':'fixed')+' MCP validates scheduled sends, budgets and lane metadata before forwarding',async t=>{
@@ -149,5 +150,62 @@ for(const native of [false,true])test((native?'native':'fixed')+' MCP preserves 
     assert.match(denied.content[0].text,new RegExp(title));
     assert.match(denied.content[0].text,hint);
     assert.doesNotMatch(denied.content[0].text,/private diagnostic/);
+  }
+});
+
+for (const native of [false,true]) test((native?'native':'fixed')+' MCP checks room previews, confirmed recipients and exact delivery cancellation', async t=>{
+  const {tool,call,calls,refuse}=await fixture(t,native);
+  const preview='preview_room_route', post='post_to_confirmed_room', delivery='manage_message_delivery';
+  const recipientSessionId=sessionId, id=discussionId, title='Engineering notes';
+  const body={...message,id,audienceKey:'a'.repeat(64),recipientSessionId};
+  const exact={discussionId,messageId:peer};
+  for (const name of [preview,post,delivery]) {
+    assert.equal(tool(name)?.annotations.readOnlyHint,name===preview,name);
+    assert.equal(tool(name).inputSchema.additionalProperties,false);
+  }
+  assert.match(tool(post).description,/everyone|every member/i);
+  assert.match(tool(delivery).description,/cancel/);
+  for(const [name,path,args] of [
+    [preview,'/api/discussions/preview-route',{id}],
+    [preview,'/api/discussions/preview-route',{title,recipientSessionId,offset:0,limit:20}],
+    [preview,'/api/discussions/preview-route',{id,title}],
+    [post,'/api/discussions/post-confirmed',body],
+    [post,'/api/discussions/post-confirmed',{...body,text:'Ask demo@example.org',destination:'side',replyTo:peer}],
+    [delivery,'/api/agent/delivery',{}],
+    [delivery,'/api/agent/delivery',{discussionId,offset:25,limit:50}],
+    [delivery,'/api/agent/delivery',{...exact,cancel:true}],
+  ]) {
+    assert.ok(!(await call(name,args)).isError,name);
+    assert.deepEqual(calls.pop(),{path,body:args});
+  }
+  for(const [name,args] of [
+    ...[{}, {title:' '},{title:'x'.repeat(81)},{title,recipientSessionId:' bad'}, {id,offset:-1},{id,limit:21},{id,limit:1.2},{id,cancel:true}].map(v=>[preview,v]),
+    ...[{audienceKey:'A'.repeat(64)},{audienceKey:'a'.repeat(63)},{id:'x'},{recipientSessionId:' '},
+        {destination:undefined},{destination:'other'},{replyTo:'x'},{text:' '},{nativeTurnId:' '},{text:'@all respond'},
+        {text:'Ask (@codex1)'},{text:'Notify @topic(notes)'},{sessionId},{notBefore}].map(v=>[post,{...body,...v}]),
+    ...[{cancel:true},{discussionId,cancel:true},{...exact,cancel:true,offset:1},{messageId:peer},{limit:51},{offset:-1},{...exact,cancel:1},{sessionId}].map(v=>[delivery,v]),
+  ]) {
+    assert.equal((await call(name,args)).isError,true,name);
+    assert.deepEqual(calls,[],'invalid values cannot be dropped or forwarded');
+  }
+  for(const [name,args,code,hint] of [
+    [preview,{title},'room_route_unavailable',/joined/],
+    [post,body,'room_route_audience_changed',/preview_room_route/],
+    [post,body,'room_route_delivery_conflict',/deliveryId/],
+    [delivery,exact,'delivery_not_cancellable',/pending|waiting/],
+    [delivery,exact,'delivery_unavailable',/sender|sent/],
+  ]) {
+    refuse(code);
+    const result=await call(name,args);
+    assert.equal(result.isError,true);
+    assert.match(result.content[0].text,new RegExp(code));
+    assert.match(result.content[0].text,hint);
+    assert.doesNotMatch(result.content[0].text,/private diagnostic/);
+  }
+  if (!native) {
+    refuse('unknown_error');
+    const result=await call(post,body);
+    assert.equal(result.isError,true);
+    assert.doesNotMatch(result.content[0].text,/private diagnostic|unknown_error/);
   }
 });

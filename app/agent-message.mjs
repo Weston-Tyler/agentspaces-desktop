@@ -83,7 +83,7 @@ export function clearPreviousDeliveryFailure(record) {
 export function currentDeliveryTarget(target) {
   if (target.nativeQueue?.state && target.status === 'available-in-native-inbox') {
     const view = { ...target, nativeNotification: target.nativeQueue.state };
-    if (view.nativeNotification !== 'held') delete view.undispatched;
+    if (!['held','cancelled'].includes(view.nativeNotification)) delete view.undispatched;
     return view;
   }
   if (!advancedDeliveryStates.has(target.status) ||

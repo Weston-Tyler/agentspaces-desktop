@@ -79,15 +79,15 @@ test("startup never installs, recreates, downgrades or adopts manual instruction
 
 test("guide edits advance the release revision to protect against downgrades",()=>{
   const text=router.routerText();
-  assert(text.includes("Managed companion guidance, revision 8."));
-  assert.equal(hash(text),"87f3600d4115548bb15d6280be879ca008aa9b536a5bc4c012a8008e853328b1","Bump GUIDE_REVISION and update the digest in this test");
+  assert(text.includes("Managed companion guidance, revision 9."));
+  assert.equal(hash(text),"09f8edc8f9a1f057c9683f2687925f8d8f7aa30bda2148d412cf658d5e3d25c0","Bump GUIDE_REVISION and update the digest in this test");
 });
 
 test("a crash between guide replacement and manifest completion is recoverable",t=>{
   const {home,guide,manifest}=setup(t);
   const prior=JSON.parse(readFileSync(manifest));
   const next=router.routerText();
-  writeFileSync(manifest,JSON.stringify({...prior,pendingHash:hash(next),pendingRevision:8}));
+  writeFileSync(manifest,JSON.stringify({...prior,pendingHash:hash(next),pendingRevision:9}));
   writeFileSync(guide,next);
   assert.equal(router.refreshManagedRouter({home}).status,"updated");
   assert.equal(JSON.parse(readFileSync(manifest)).routerHash,hash(next));

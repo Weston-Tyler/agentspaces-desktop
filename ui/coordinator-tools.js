@@ -16,28 +16,38 @@ const stateLabel={
   'turn-running':'Native turn started · awaiting a room reply',
   'turn-complete':'Native turn finished · no room reply recorded',
   'turn-failed':'Native turn failed · check the original conversation before following up',
+  cancelled:'Notification cancelled · message stays in the room',
   withdrawn:'Queued input withdrawn · check the original conversation',
   attention:'The native client needs your attention'
 };
 export function deliveryPanel({section,el,btn,get,alive}){
   const box=section('Needs delivery'), rows=el('div');
-  let attentionOnly=true;
-  box.append(el('p','Each message below was posted to a room. A native turn or reply alone cannot confirm that assigned work started. Check the work board for progress. Only confirmed pre-send failures can be retried.'),btn('Inspect delivery issues',()=>{attentionOnly=true;load(0);}),btn('Inspect all receipts',()=>{attentionOnly=false;load(0);}),rows);
+  let filter='issues';
+  const filters=[
+    ['issues','Inspect delivery issues','No visible delivery needs attention.'],
+    ['waiting','Waiting notifications','No notifications are waiting.'],
+    ['digest','Digest holds','No notifications are held for the digest.'],
+    ['all','Inspect all receipts','No addressed deliveries are visible in this workspace.'],
+  ];
+  const controls=filters.map(([key,title])=>btn(title,()=>{filter=key;load(0);}));
+  box.append(el('p','Check the original room before following up. A waiting notification can still go out. Digest holds stay quiet. Only confirmed pre-send failures can be retried.'),...controls,rows);
   rows.setAttribute('aria-live','polite');
   let generation=0;
   async function load(offset){
     const n=++generation;
+    controls.forEach((control,i)=>control.setAttribute('aria-pressed',String(filters[i][0]===filter)));
+    const queue=['waiting','digest'].includes(filter)?{queue:filter}:{};
     rows.replaceChildren(el('p','Reading current receipts…'));
     try{
-      const page=await get('deliveries',{offset,limit:20,attentionOnly});if(!alive()||n!==generation)return;
-      rows.replaceChildren(el('p',page.total?'Showing '+(offset+1)+'–'+Math.min(offset+20,page.total)+' of '+page.total+' addressed deliveries.':(attentionOnly?'No visible delivery needs attention.':'No addressed deliveries are visible in this workspace.')));
+      const page=await get('deliveries',{offset,limit:20,attentionOnly:filter==='issues',...queue});if(!alive()||n!==generation)return;
+      rows.replaceChildren(el('p',page.total?'Showing '+(offset+1)+'–'+Math.min(offset+20,page.total)+' of '+page.total+' addressed deliveries.':filters.find(([key])=>key===filter)[2]));
       for(const item of page.items){
         const article=el('article'),a=el('a','Open original message');
         a.href='/?'+new URLSearchParams({view:'discussions',discussionId:item.roomId,messageId:item.messageId});
         const posted=new Date(item.at),route=item.destination==='main'?'Main thread':'Side chat';
         const when=Number.isFinite(posted.getTime())?' · Posted '+posted.toLocaleString():'';
         const links=el('p');links.append(a);
-        article.append(el('h3',item.room+' · @'+item.recipient),el('p',route+when,'fineprint'),el('p',stateLabel[item.state]??'Unconfirmed'),links);
+        article.append(el('h3',item.room+' · @'+item.recipient),el('p',route+' · Room '+item.roomId.slice(0,8)+when,'fineprint'),el('p',stateLabel[item.state]??'Unconfirmed'),links);
         if(item.replyMessageId){
           const reply=el('a','Open reply');
           reply.href='/?'+new URLSearchParams({view:'discussions',discussionId:item.roomId,messageId:item.replyMessageId});

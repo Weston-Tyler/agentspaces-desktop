@@ -10,6 +10,36 @@ export const nativeUuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f
 const fail = code => Object.assign(new Error(code), { code });
 export const retryableNativeRegistration = error => ['source_pending', 'scoped_transport_unavailable', 'scoped_transport_timeout'].includes(error?.code);
 const publicDiscussionErrors=new Set(['discussion_source_unavailable','discussion_participant_required','discussion_retrieval_denied','discussion_sharing_denied','discussion_self_registration_disabled','discussion_member_limit','discussion_page_invalid','discussion_cursor_invalid','discussion_cursor_stale','discussion_page_record_too_large','discussion_message_unavailable','discussion_message_changed']);
+// Only expose a bounded remediation for the operation that produced it.
+// This module travels with the native helpers and is also used by fixed MCP.
+const previewHints = {
+  room_route_invalid:'Supply a room id or an exact title. Use limit 1–20 and a nonnegative offset.',
+  room_route_unavailable:'Choose a currently joined room with discover_group_discussions.',
+  room_route_recipient_invalid:'Select one current peer in the room by recipientSessionId.',
+};
+const participantActionHints = {
+  '/api/discussions/preview-route':previewHints,
+  '/api/discussions/post-confirmed':{
+    ...previewHints,
+    room_route_invalid:'Supply the previewed id, audienceKey, recipientSessionId, message identifiers and explicit destination.',
+    room_route_audience_changed:'Use preview_room_route again and review the current audience before posting.',
+    room_route_initiation_disabled:'The room does not allow this opening post. Check its current policy.',
+    room_route_mentions_not_allowed:'Remove typed mentions and selectors. Use only recipientSessionId.',
+    room_route_reply_unavailable:'Check the replyTo message id in this specific room.',
+    room_route_delivery_conflict:'This deliveryId belongs to a different request. Check the original post before sending anything else.',
+    room_route_full:'This room is full. Choose another room and review its audience.',
+  },
+  '/api/agent/delivery':{
+    delivery_lookup_invalid:'Supply discussionId with messageId. Cancellation needs both identifiers with no offset.',
+    delivery_unavailable:'Check the exact discussionId and messageId of a message you sent.',
+    delivery_not_cancellable:'Only waiting automatic notifications can be cancelled. Check the current receipt without cancel.',
+  },
+};
+export function isParticipantAction(path) { return Object.hasOwn(participantActionHints,path); }
+export function participantActionHint(path,code) {
+  const hints=participantActionHints[path];
+  return hints && typeof code==='string' && Object.hasOwn(hints,code) ? hints[code] : undefined;
+}
 const publicInteractionErrors={
   '/api/agent/scheduled':new Set(['peer_schedule_invalid','peer_schedule_unavailable']),
   '/api/agent/wake-budget':new Set(['wake_budget_invalid','wake_budget_unavailable']),
@@ -54,6 +84,7 @@ export async function scopedRequest(config, path, body) {
         const value = Buffer.concat(chunks).toString("utf8");
         if (res.statusCode !== 200) {
           let code; try { const reply=JSON.parse(value);code=reply.code;if(path==='/api/native/register'&&res.statusCode===503&&reply.error==='companion_update_draining'&&reply.undispatched===true&&reply.retryAllowed===true)code='scoped_transport_unavailable'; } catch {}
+          if ([400,409].includes(res.statusCode) && participantActionHint(path,code)) return no(fail(code));
           return no(fail((path === "/api/native/register" && (publicRegistrationErrors.has(code)||retryableNativeRegistration({code}))) || publicDiscussionErrors.has(code) || publicInteractionErrors[path]?.has(code)&&(!['/api/work-board/change','/api/machines/change','/api/agent/message'].includes(path)||[400,409].includes(res.statusCode)) ? code : "scoped_registration_or_tool_denied"));
         }
         try { yes(JSON.parse(value)); } catch { no(fail("scoped_response_invalid")); }

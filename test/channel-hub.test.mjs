@@ -123,6 +123,25 @@ test("MCP channel declares only channel capability, authenticates app transport 
   await client.callTool({name:'contribute_to_discussion',arguments:{id:'00000000-0000-4000-8000-000000000001',text:'Scoped contribution',nativeTurnId:'unreported',deliveryId:'contribute-0001'}});
   assert.ok(calls[2].url.endsWith('/api/discussions/contribute'));
   assert.equal(calls[2].options.headers.Authorization,'Bearer synthetic-participant-capability');
+  const id='00000000-0000-4000-8000-000000000001';
+  const checks=[
+    ['preview_room_route',{id},'/api/discussions/preview-route'],
+    ['post_to_confirmed_room',{id,recipientSessionId:'codex@local:fixture',text:'Review requested',destination:'main',
+      audienceKey:'a'.repeat(64),nativeTurnId:'unreported',deliveryId:'fixture-post'},'/api/discussions/post-confirmed'],
+    ['manage_message_delivery',{discussionId:id},'/api/agent/delivery'],
+    ['read_wake_budget',{},'/api/agent/wake-budget'],
+  ];
+  for(const [name,args,path] of checks){
+    assert.ok(list.tools.some(tool=>tool.name===name),name);
+    const result=await client.callTool({name,arguments:args});
+    assert.ok(!result.isError,name);
+    assert.ok(calls.at(-1).url.endsWith(path));
+    assert.equal(calls.at(-1).options.headers.Authorization,'Bearer synthetic-participant-capability');
+    assert.deepEqual(JSON.parse(calls.at(-1).options.body),args);
+  }
+  const before=calls.length;
+  assert.equal((await client.callTool({name:'manage_message_delivery',arguments:{cancel:true}})).isError,true);
+  assert.equal(calls.length,before);
   sockets[0].emit("message", JSON.stringify({ content: "Question", meta: { request_id: "request-0001" } }));
   await new Promise(resolve => setImmediate(resolve)); assert.equal(received.length, 1);
   sockets[0].emit("message", JSON.stringify({ content: "Bad metadata", meta: { "bad-key": "ignored" } }));
@@ -264,4 +283,103 @@ test('a source-bound reply reconciles an uncertain send and a late transport cal
  f.hub.reply({requestId:f.args.requestId,discussionId:f.args.discussionId,text:'Actual source contribution',deliveryId:'late-ack-source-proof'},f.binding);
  acknowledge();await new Promise(r=>setImmediate(r));
  assert.equal(f.engine.store.data.channelReceipts[f.args.requestId].status,'native-participant-contributed');
+});
+
+async function waitingPeerChannel(t,{useRoomDefault=false}={}) {
+  const {routeConversation} = await import('../app/conversation-routing.mjs');
+  const {messageReference} = await import('../app/agent-message.mjs');
+  const f = setup(t);
+  f.connection.close();
+  const group = f.engine.discussions.group(f.args.discussionId);
+  f.engine.discussions.setPolicy({ id: group.id, agentInitiation: true, destination: 'main' });
+  const sender = f.engine.connector(f.engine.issueConnector(f.ids[0]).token);
+  f.engine.discussions.contribute({ id: group.id, text: '@claude1 Please review this result',
+    deliveryId: 'queued-peer-request', nativeTurnId: 'unreported', destination:useRoomDefault ? undefined : 'main' }, sender);
+  const message = group.messages.at(-1);
+  await routeConversation(f.engine, { codexAgents: {}, channels: f.hub }, group, message);
+  const target = message.targets[0];
+  assert.equal(target.status, 'waiting-for-native-transport');
+  const receipt = f.engine.store.data.channelReceipts[target.requestId];
+  assert.equal(receipt.status, target.status);
+  return { ...f, group, message, sender, target, receipt, reference: messageReference(group,message) };
+}
+
+test('only an exact fetch by the receiving participant suppresses an unsent Claude wake across restart', async t => {
+  const f = await waitingPeerChannel(t);
+  const before = structuredClone(f.engine.store.data.deliveryPolicy);
+  f.hub.noteWaitingFetch(f.sender, f.reference);
+  f.hub.noteWaitingFetch({...f.binding}, f.reference);
+  f.hub.noteWaitingFetch(f.binding, { ...f.reference, sha256: '0'.repeat(64) });
+  assert.equal(f.receipt.status, 'waiting-for-native-transport');
+  f.hub.noteWaitingFetch(f.binding, f.reference);
+  assert.equal(f.receipt.status, 'message fetched; not dispatched');
+  assert.equal(f.target.status, f.receipt.status);
+  const {messageDelivery} = await import('../app/conversation-routing.mjs');
+  assert.equal(messageDelivery(f.message).wakeRequested, false);
+  assert.deepEqual(f.engine.store.data.deliveryPolicy, before);
+  assert.throws(() => f.hub.reply({ requestId:f.target.requestId, discussionId:f.group.id, text:'Not delivered',
+    deliveryId:'no-transport-for-response' }, f.binding), { code:'channel_request_not_delivered' });
+  const store = new Store(f.engine.store.root);
+  const engine = new Engine(store, new FabricAdapter({ stateRoot:store.root }));
+  engine.loadSample();
+  const hub = new ChannelHub(engine);
+  hub.connect(hub.knownBinding(f.ids[1]), data => f.sent.push(data), { kind:'async-hook' });
+  await hub.flush(f.ids[1]);
+  assert.equal(hub.health().waiting, 0);
+  assert.equal(hub.transportKind(f.ids[1]), 'async-hook');
+  assert.equal(f.sent.length, 0);
+});
+
+test('a linked recipient answer supersedes a queued peer wake without consuming the next Claude hook', async t => {
+  const f = await waitingPeerChannel(t);
+  f.engine.discussions.contribute({ id:f.group.id, text:'Already handled', replyTo:f.message.id,
+    nativeTurnId:'unreported', deliveryId:'queued-peer-answer', destination:'side' }, f.binding);
+  f.hub.connect(f.binding, data => f.sent.push(data), { kind:'async-hook' });
+  await f.hub.flush(f.ids[1]);
+  assert.equal(f.sent.length, 0);
+  assert.equal(f.target.status, 'recipient replied; not dispatched');
+  assert.equal(f.receipt.status, f.target.status);
+  assert.equal(f.receipt.acceptedAt, undefined);
+  assert.equal(f.hub.transportKind(f.ids[1]), 'async-hook');
+  await f.hub.deliver(f.args);
+  assert.deepEqual(f.sent.map(m=>m.meta.request_id),[f.args.requestId]);
+});
+
+test('other answers and late fetches cannot suppress or rewrite an allocated Claude peer delivery', async t => {
+  const f = await waitingPeerChannel(t);
+  f.engine.discussions.contribute({ id:f.group.id, text:'Unrelated answer', replyTo:f.args.messageId,
+    nativeTurnId:'unreported', deliveryId:'queued-owner-answer', destination:'side' }, f.binding);
+  f.engine.discussions.contribute({ id:f.group.id, text:'Clarification', replyTo:f.message.id,
+    nativeTurnId:'unreported', deliveryId:'sender-follow-up', destination:'side' }, f.sender);
+  f.hub.connect(f.binding, data => {
+    f.sent.push(data);
+    f.hub.noteWaitingFetch(f.binding, f.reference);
+    assert.equal(f.receipt.status, 'dispatch-allocated');
+  }, {kind:'async-hook'});
+  await f.hub.flush(f.ids[1]);
+  f.hub.noteWaitingFetch(f.binding, f.reference);
+  assert.equal(f.receipt.status, 'delivered-to-native-transport');
+  assert.equal(f.sent.length, 1);
+});
+
+test('a peer wake that inherited the room destination honors a move to side before reconnect', async t => {
+  const f = await waitingPeerChannel(t, {useRoomDefault:true});
+  f.engine.discussions.setPolicy({id:f.group.id, destination:'side'});
+  f.hub.connect(f.binding, data=>f.sent.push(data), {kind:'async-hook'});
+  await f.hub.flush(f.ids[1]);
+  assert.equal(f.sent.length,0);
+  assert.equal(f.receipt.status,'channel-access-changed; not dispatched');
+  assert.equal(f.hub.transportKind(f.ids[1]),'async-hook');
+});
+
+test('explicit owner wake exceptions are unaffected by participant fetches and replies', async t => {
+  const f = await waitingPeerChannel(t);
+  f.target.wakeException = true;
+  f.hub.noteWaitingFetch(f.binding,f.reference);
+  f.engine.discussions.contribute({id:f.group.id, text:'In the room', replyTo:f.message.id,
+    nativeTurnId:'unreported', deliveryId:'owner-exception-response', destination:'side'}, f.binding);
+  f.hub.connect(f.binding, data=>f.sent.push(data), {kind:'async-hook'});
+  await f.hub.flush(f.ids[1]);
+  assert.equal(f.sent.length,1);
+  assert.equal(f.receipt.status,'delivered-to-native-transport');
 });

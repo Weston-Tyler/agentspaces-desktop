@@ -439,3 +439,50 @@ test('participant CLI keeps room hints scoped to direct sends and never forwards
   status=403;
   await assert.rejects(send(),{code:'scoped_access_denied'});
 });
+
+test('preview-room, post-room and delivery require explicit selections, check their bounds and forward exact requests',async t=>{
+  const {args,requests}=await setup(t);
+  const run=(command,data)=>runParticipantCli(args(command),{input:JSON.stringify(data)});
+  const recipientSessionId='codex@local:'+SOURCE,preview={title:'Fixture room',recipientSessionId,limit:20,offset:0};
+  const post={id:GROUP,audienceKey:'f'.repeat(64),recipientSessionId,destination:'main',text:'Ask demo@example.org',nativeTurnId:'unreported',deliveryId:'fixture-room-111'};
+  const exact={discussionId:GROUP,messageId:SOURCE};
+  for (const [name,path,body] of [
+    ['preview-room','/api/discussions/preview-route',preview],
+    ['preview-room','/api/discussions/preview-route',{id:GROUP}],
+    ['post-room','/api/discussions/post-confirmed',post],
+    ['post-room','/api/discussions/post-confirmed',{...post,replyTo:SOURCE,destination:'side'}],
+    ['delivery','/api/agent/delivery',{}],
+    ['delivery','/api/agent/delivery',{discussionId:GROUP,limit:50,offset:1}],
+    ['delivery','/api/agent/delivery',{...exact,cancel:true}],
+  ]) {
+    const help=await runParticipantCli([name,'--help']);
+    assert.equal(help.stdinSchema.additionalProperties,false);
+    await run(name,body);
+    const observed=requests.pop();
+    assert.equal(observed.path,path);
+    assert.deepEqual(observed.body,body);
+  }
+  for(const [name,invalid] of [
+    ['preview-room',[{}, {title:' '},{title:'x'.repeat(81)},{id:'bad'},{...preview,limit:21},{...preview,offset:-1},{...preview,recipientSessionId:' bad'}]],
+    ['post-room',[{destination:undefined},{audienceKey:'F'.repeat(64)},{text:'Notify @all'},{text:'@topic(abc)'},{nativeTurnId:' '},{recipientSessionId:'bad '},{sessionId:'foo'},{replyTo:null}].map(v=>({...post,...v}))],
+    ['delivery',[{cancel:true},{discussionId:GROUP,cancel:true},{...exact,cancel:true,offset:1},{messageId:SOURCE},{limit:51},{offset:-1},{...exact,cancel:'true'},{all:true}]],
+  ]) for(const body of invalid)await assert.rejects(run(name,body),e=>e.details.help===name+' --help');
+  assert.deepEqual(requests,[]);
+});
+
+test('room CLI filters server errors and points to safe next steps',async t=>{
+  let status=400,code;
+  const {args}=await setup(t,()=>({status,body:{code,error:'private diagnostic'}}));
+  const call=(name,fields)=>runParticipantCli(args(name),{input:JSON.stringify(fields)});
+  for (const [name,fields,refusal] of [
+    ['preview-room',{id:GROUP},'room_route_unavailable'],
+    ['post-room',{id:GROUP,recipientSessionId:'peer',audienceKey:'f'.repeat(64),text:'Ask',destination:'main',deliveryId:'fixture-room-222',nativeTurnId:'turn'},'room_route_audience_changed'],
+    ['delivery',{discussionId:GROUP,messageId:SOURCE,cancel:true},'delivery_not_cancellable'],
+  ]) {
+    code=refusal;
+    await assert.rejects(call(name,fields),e=>e.code===refusal&&e.details.help===name+' --help'&&!JSON.stringify(e).includes('private diagnostic'));
+    status=403;
+    await assert.rejects(call(name,fields),{code:'scoped_access_denied'});
+    status=400;
+  }
+});
