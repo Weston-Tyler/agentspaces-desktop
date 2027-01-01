@@ -55,6 +55,9 @@ export const sampleSessions = [
     updatedAt: "2026-09-30T14:00:00Z",
   },
 ].map((s) => ({ ...s, fixture: true, sourceVersion: "synthetic-fixture-v1" }));
+// Keep the bundled demo usable across calendar rollovers. Only synthetic
+// examples get a fresh lifetime, fixed for this process so cached copies age.
+const sampleExpiry = new Date(Date.now() + 90 * 86400000).toISOString();
 export const sampleFindings = {
   "sample-codex-old": {
     title: "Reconcile before retrying",
@@ -66,7 +69,7 @@ export const sampleFindings = {
     },
     sourceVersion: "synthetic-fixture-v1",
     capturedAt: "2026-09-24T14:00:00Z",
-    expiresAt: "2027-01-01T00:00:00Z",
+    expiresAt: sampleExpiry,
   },
   "sample-claude-old": {
     title: "Keep original artifact references",
@@ -78,6 +81,6 @@ export const sampleFindings = {
     },
     sourceVersion: "synthetic-fixture-v1",
     capturedAt: "2026-09-19T14:00:00Z",
-    expiresAt: "2027-01-01T00:00:00Z",
+    expiresAt: sampleExpiry,
   },
 };
