@@ -1,6 +1,7 @@
 // Owner preference for this companion. Never expose the reservation ledger to a
 // participant. Only the original discussion owns the text and delivery receipt.
 import {createHash} from 'node:crypto';
+import {canonicalParticipant} from './agent-selection.mjs';
 
 const profiles = Object.freeze({
   active:Object.freeze({enabled:true,dailyLimit:150,perThreadLimit:30,cooldownMinutes:1,digestBroadcasts:true}),
@@ -36,16 +37,83 @@ function snapshot(engine, now) {
   return {settings,date,reservations,reasons};
 }
 
+function profileFor(settings) {
+  // Keep only the effective settings on disk. Custom edits, rollbacks and
+  // older clients cannot leave behind a profile name that no longer applies.
+  return Object.keys(profiles).find(name =>
+    Object.keys(profiles[name]).every(key => profiles[name][key] === settings[key])) ?? 'custom';
+}
+
 export function deliveryPolicy(engine) {
   const now = engine.clock();
   const {settings,date,reservations,reasons} = snapshot(engine,now);
   const reserved = reservations.filter(r=>r.at >= Math.floor(now/day)*day).length;
-  // Keep only the effective settings on disk. Custom edits, rollbacks and
-  // older clients cannot leave behind a profile name that no longer applies.
-  const profile = Object.keys(profiles).find(name =>
-    Object.keys(profiles[name]).every(key => profiles[name][key] === settings[key])) ?? 'custom';
-  return {...settings,profile,profiles,date,reserved,remaining:Math.max(0,settings.dailyLimit-reserved),
+  return {...settings,profile:profileFor(settings),profiles,date,reserved,remaining:Math.max(0,settings.dailyLimit-reserved),
     suppressed:Object.values(reasons).reduce((a,b)=>a+b,0),reasons};
+}
+
+// Both admission and the read-only view use the same UTC window, cooldown
+// and priority. Broadcast and duplicate checks require an actual message.
+function allowance({settings,reservations},recipient,now) {
+  const start = Math.floor(now/day)*day;
+  const today = reservations.filter(r=>r.at >= start);
+  const received = today.filter(r=>r.recipient===recipient);
+  const interval = settings.cooldownMinutes*60000;
+  let cooldownUntil = null;
+  for (const r of reservations) {
+    if (r.recipient===recipient && now-r.at < interval)
+      cooldownUntil = Math.max(cooldownUntil ?? -Infinity,r.at+interval);
+  }
+  let reason;
+  if (today.length >= settings.dailyLimit) reason = 'quiet_daily_limit';
+  else if (received.length >= settings.perThreadLimit) reason = 'quiet_thread_limit';
+  else if (cooldownUntil !== null) reason = 'quiet_cooldown';
+  return {reason,cooldownUntil,resetsAt:start+day,dailyRemaining:Math.max(0,settings.dailyLimit-today.length),
+    perThreadRemaining:Math.max(0,settings.perThreadLimit-received.length)};
+}
+
+// A receipt already has a permitted recipient. A separate participant query
+// also needs the caller's discovery boundary. Recheck revocations in both cases.
+export function wakeBudget(engine,sessionId,caller) {
+  let source;
+  try {
+    source = engine.session(sessionId);
+    if (!source.fixture && !canonicalParticipant(source)) return;
+    if (caller) {
+      if (caller.scopeId && source.scopeId !== caller.scopeId) return;
+      engine.discussions.sharingBoundary(caller,[sessionId]);
+    } else {
+      const grant = engine.permissions(source);
+      if (!grant.enrolled || !grant.retrieve || !grant.share) return;
+    }
+  } catch { return; }
+
+  const now = engine.clock(), state = snapshot(engine,now);
+  const {enabled,dailyLimit,perThreadLimit,cooldownMinutes,digestBroadcasts} = state.settings;
+  const {reason,cooldownUntil,resetsAt,dailyRemaining,perThreadRemaining} = allowance(state,hash(sessionId),now);
+  // These describe notification reservations only. They make no assertion
+  // about an opted-in queue, a connected transport, admission or actual usage.
+  const scope = source.provider === 'antigravity' ? 'antigravity-native-queue'
+    : source.provider === 'grok' ? 'inbox-only' : 'peer-notifications';
+  const applies = scope === 'antigravity-native-queue' || (scope === 'peer-notifications' && enabled === true);
+  const status = scope === 'inbox-only' ? 'inbox-only' : !applies ? 'disabled' : reason ?? 'within-limits';
+  return {scope,enabled,profile:profileFor(state.settings),applies,status,
+    dailyLimit,dailyRemaining,perThreadLimit,perThreadRemaining:applies ? perThreadRemaining : null,
+    cooldownMinutes,cooldownUntil:applies && cooldownUntil !== null ? new Date(cooldownUntil).toISOString() : null,
+    digestBroadcasts,duplicateWindowMinutes:duplicateWindow/60000,
+    observedAt:new Date(now).toISOString(),resetsAt:new Date(resetsAt).toISOString()};
+}
+
+export function readWakeBudget(engine,binding,options={}) {
+  const caller = engine.discussions.participant(binding);
+  if (!options || typeof options !== 'object' || Array.isArray(options) ||
+      Object.keys(options).some(key=>key!=='sessionId') ||
+      options.sessionId !== undefined && (typeof options.sessionId !== 'string' ||
+        !options.sessionId.trim() || options.sessionId.length > 300))
+    throw Object.assign(Error('Invalid wake budget query'),{code:'wake_budget_invalid'});
+  const budget = wakeBudget(engine,options.sessionId ?? caller.id,caller);
+  if (!budget) throw Object.assign(Error('Wake budget unavailable for this chat'),{code:'wake_budget_unavailable'});
+  return budget;
 }
 
 function persist(store,state) {
@@ -116,14 +184,10 @@ export function admitPeerWake(engine,message,target,{requireBudget=false,ownerOn
   if (peerPolicy && settings.enabled !== true) return true;
   const {recipient,fingerprint,duplicate} = wakeReservation(message,target,reservations,now);
   const broad = isBroad(message,target);
-  const today = reservations.filter(r=>r.at >= Math.floor(now/day)*day);
   let reason;
   if (broad && settings.digestBroadcasts) reason = 'quiet_broadcast';
   else if (duplicate) reason = 'quiet_duplicate';
-  else if (today.length >= settings.dailyLimit) reason = 'quiet_daily_limit';
-  else if (today.filter(r=>r.recipient===recipient).length >= settings.perThreadLimit) reason = 'quiet_thread_limit';
-  else if (reservations.some(r=>r.recipient===recipient && now-r.at < settings.cooldownMinutes*60000))
-    reason = 'quiet_cooldown';
+  else reason = allowance(state,recipient,now).reason;
 
   if (ownerOnce) {
     // Attach the audit receipt and consume the exception before touching the

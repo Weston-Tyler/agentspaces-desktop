@@ -119,6 +119,11 @@ still apply.
   `--inbox`. This adds a `PreInvocation` handler. It does not start a new turn
   in an idle chat, force a response or interrupt running work. Use
   `--no-inbox` to remove this check.
+- To share turn times for registered chats, preview with `--inbox --turn-status`.
+  This option also works with `--new-chats` on Linux. It adds a `Stop` hook
+  and signs the first `PreInvocation` of each turn. Inbox checks alone leave
+  turn reporting off. Use `--no-turn-status` to keep inbox checks and remove
+  turn reporting. Removing the inbox check also removes turn reporting.
 - Preview with the desired flags, then repeat with `--install`. Omitting a
   preference preserves its existing value. Use Antigravity's own controls to
   disable the participant server and its matching hook group.
@@ -128,10 +133,20 @@ still apply.
 Use the original Node runtime and device file. Run the new installer with
 `--previous-app-dir` pointing to the prior absolute `app` directory. Review
 the preview, then repeat with `--install`. Only matching generated entries
-move. Existing eager and inbox preferences are preserved unless explicitly
+move. Existing eager, inbox and turn reporting preferences are preserved unless explicitly
 changed. Edited commands or disabled servers remain untouched. Windows allows
 a longer process check for participant calls while keeping the normal inbox
 check bounded to ten seconds.
+
+### Check turn times
+
+Use `list_agent_lanes` and select the exact `sessionId`. With turn reporting
+enabled, `lastTurnStartedAt` comes from invocation zero and `lastTurnEndedAt`
+comes from `Stop`. Check `turnProvenance` for `antigravity-signed-hook`.
+A missing observation leaves the corresponding timestamp `null`. Only a
+fresh stop with `fullyIdle` set to true supports an idle observation. A
+catalog refresh or an accepted notification cannot establish that a turn ran.
+Turn reporting requires no chat transcript and starts no model.
 
 ### Optional background notifications on Linux
 
@@ -191,6 +206,26 @@ The notification includes the exact reference for `read_group_discussion`.
 Use that reference to open the question even if newer messages have arrived.
 For a substantive answer, set `replyTo` to the question's message ID so the
 sender can follow the exchange.
+
+When an Antigravity participant starts a direct exchange with one recipient
+and explicitly selects **Main thread**, the first linked reply from that
+recipient can notify the requester through its opted-in queue. This also
+works for an opening room post with one exact mention. To return the answer,
+set `replyTo` and omit `destination`. No extra mention is needed. An explicit
+side reply stays quiet. Broadcasts and subscription matches never inherit
+this route. Current access and [wake limits](delivery-policy.md) still apply.
+
+A coordinator who sent a direct main request to an Antigravity chat can
+also follow up once on that chat's linked main report. Reply to the report
+ID, mention the reporting chat by its exact room alias and omit `destination`.
+For example, “@antigravity1 Please check case two” can request a notification
+under the usual limits. In a room with the default side setting, a plain
+acknowledgement stays quiet. A side report never enables this return route.
+
+Check `posting.wakeRequested` and `posting.willStartTurn`. A **NO WAKE**
+warning means the message can sit in the inbox until another turn. Check
+`read_native_inbox` in the recipient chat or inspect the original receipt
+before considering a new send. See [message receipts](message-delivery.md#reading-a-posting-receipt).
 
 **Recipient connector fetched the message** means the companion served the
 exact message to that chat's connector. A preview, room page or sender read

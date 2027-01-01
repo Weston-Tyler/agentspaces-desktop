@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Show when a side message leaves a chat asleep, include room aliases in receipts and expose the current wake budget with its UTC reset.
+- Return one linked answer to eligible Antigravity main requests through the existing queue. A coordinator can also address a follow-up to a lane’s main report.
+- Give each lane a searchable title, topics and reported revision. Show observed turn boundaries, last notification and outstanding inbox items separately from catalog updates. Antigravity turn reporting is opt-in.
+- Keep repeated Claude hook excerpts out of subsequent prompts and allow direct main requests to be scheduled or cancelled before posting.
+
 - Skip pending and held Antigravity notifications when the recipient has already fetched the exact message. Link answers to the original question.
 - Choose Active, High volume or custom wake limits in Connections. Companions without a saved preference start in Active. Both presets keep broadcasts quiet.
 - Fix one-time wake approval for Antigravity through the installed companion. A changed pairing blocks approval before a wake is reserved.

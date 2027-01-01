@@ -1,6 +1,7 @@
 // Antigravity hooks. PreToolUse grants one-use arguments. Optional PreInvocation
-// checks the enrolled session's loopback inbox without starting a model turn.
-// Neither hook reads transcripts, changes permissions or returns peer text.
+// checks the enrolled session's loopback inbox. First invocation and Stop
+// report observed boundaries without starting or continuing a turn.
+// No hook reads transcripts, changes permissions or returns peer text.
 import { execFileSync } from 'node:child_process';
 import { createHash, createHmac, createPrivateKey, randomBytes, sign } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, opendirSync, openSync,
@@ -281,12 +282,17 @@ export function consumeAntigravityCall(configPath,name,input) {
   } catch { fail(); }
 }
 
-function signCall(device,keyPath,nativeThreadId,cwd,issuedAt,startedAt) {
+function signCall(device,keyPath,nativeThreadId,cwd,issuedAt,startedAt,turn) {
   const key=createPrivateKey(privateText(keyPath));
   check(key.asymmetricKeyType==='ed25519');
   const nonce=randomBytes(32).toString('hex'), kind=startedAt===undefined?'antigravity-hook':'antigravity-hub-start';
   const signature=sign(null,Buffer.from(JSON.stringify([kind,device.host,nativeThreadId,cwd,issuedAt,nonce,...(startedAt===undefined?[]:[startedAt])])),key).toString('base64');
-  return {kind,issuedAt,nonce,signature,...(startedAt===undefined?{}:{startedAt})};
+  // Keep the existing proof valid for older companions. The optional
+  // boundary is separately signed and bound to this same one-use nonce.
+  const evidence=turn ? {turn,turnSignature:sign(null,Buffer.from(JSON.stringify([
+    'antigravity-turn-v1',device.host,nativeThreadId,cwd,issuedAt,nonce,turn
+  ])),key).toString('base64')} : {};
+  return {kind,issuedAt,nonce,signature,...(startedAt===undefined?{}:{startedAt}),...evidence};
 }
 
 function cursorPath(configPath,id) {
@@ -366,14 +372,20 @@ async function enrollHubChat(event,{configPath,ancestors,now,requestImpl},cursor
 
 // Only check an inbox as part of a native invocation that was happening anyway.
 // A short per-chat lock serializes the rate check even across separate processes.
-export async function runAntigravityInbox(event,{configPath,ancestors=nativeAncestors,now=Date.now(),requestImpl}={}) {
+export async function runAntigravityInbox(event,{configPath,ancestors=nativeAncestors,now=Date.now(),requestImpl,turnStatus=false}={}) {
   try {
-    if(!['PreInvocation','SessionStart'].includes(event?.hookEventName)) return {};
+    if(!['PreInvocation','SessionStart','Stop'].includes(event?.hookEventName)) return {};
+    // PreInvocation runs for each model call. Only index zero is evidence
+    // of an execution starting. SessionStart alone does not start a turn.
+    const stop=event.hookEventName==='Stop';
+    if(stop&&turnStatus!==true) return {};
+    const turn=turnStatus!==true ? null : stop ? (event.fullyIdle===true?'idle':'ended')
+      : event.hookEventName==='PreInvocation' && event.invocationNum===0 ? 'started' : null;
     const {conversationId:nativeThreadId,cwd}=event;
     check(validIdentity(nativeThreadId,cwd));
     const path=cursorPath(configPath,nativeThreadId), lock=path+'.lock';
     const pending=path+'.start';
-    if(event.hookEventName==='SessionStart'||lstatSync(pending,{throwIfNoEntry:false}))
+    if(event.hookEventName==='SessionStart'||(!stop&&lstatSync(pending,{throwIfNoEntry:false})))
       return await enrollHubChat(event,{configPath,ancestors,now,requestImpl},path,pending);
     if(!lstatSync(path,{throwIfNoEntry:false})?.isFile()) return {};
     // A check in flight already owns this session. Short-circuit on file
@@ -387,7 +399,7 @@ export async function runAntigravityInbox(event,{configPath,ancestors=nativeAnce
       const state=JSON.parse(privateText(path));
       check(state.schema===1 && state.key===key && Number.isSafeInteger(state.since) &&
         Array.isArray(state.seen) && state.seen.length<=128 && state.seen.every(id=>typeof id==='string' && uuid.test(id)));
-      return Number.isSafeInteger(state.lastCheck) && now-state.lastCheck>=60000 ? state : null;
+      return Number.isSafeInteger(state.lastCheck) && (turn || now-state.lastCheck>=60000) ? state : null;
     }
     if(!ready() || !qualified(device,ancestors())) return {};
     const stale=lstatSync(lock,{throwIfNoEntry:false});
@@ -399,18 +411,23 @@ export async function runAntigravityInbox(event,{configPath,ancestors=nativeAnce
     try {
       const state=ready();
       if(!state) return {};
-      state.lastCheck=now;
-      saveCursor(path,state);
+      // Keep inbox reads rate-limited independently of short turns.
+      const checkInbox=!stop && now-state.lastCheck>=60000;
+      if(checkInbox){
+        state.lastCheck=now;
+        saveCursor(path,state);
+      }
       const {readDeviceConfig,scopedRequest}=await import('./native-session-hook.mjs');
       const current=await readDeviceConfig(configPath);
       check(current.provider==='antigravity' && cursorKey(current,nativeThreadId)===key);
       const request=requestImpl??scopedRequest;
       const options={requestTimeoutMs:1500,signal:AbortSignal.timeout(1500)};
-      const sourceProof=signCall(device,keyPath,nativeThreadId,cwd,now);
+      const sourceProof=signCall(device,keyPath,nativeThreadId,cwd,now,undefined,turn);
       const {participantConfig:scoped}=await request({...current,...options},'/api/native/register',
         {nativeThreadId,workingCwd:cwd,existingOnly:true,sourceProof});
       check(scoped?.nativeThreadId===nativeThreadId && scoped.host===device.host && scoped.provider==='antigravity' &&
         typeof scoped.token==='string' && hex.test(scoped.token));
+      if(!checkInbox) return {};
       const {items}=await request({...current,...options,token:scoped.token},'/api/native/grok/inbox',{limit:25});
       const refs=[], seen=new Set(state.seen);
       for(const {id,messageId,sha256,at,addressed,replyTo,exactFetch} of items.slice(0,25)){
@@ -433,6 +450,8 @@ export async function runAntigravityInbox(event,{configPath,ancestors=nativeAnce
 
 async function main() {
   const [, ,...argv]=process.argv;
+  const turnStatus=argv.at(-1)==='--turn-status';
+  if(turnStatus) argv.pop();
   const configPath=argv.length===1 ? argv[0] : argv.length===2 && argv[0]==='--config' ? argv[1] : null;
   const chunks=[]; let size=0;
   for await(const chunk of process.stdin){
@@ -441,7 +460,7 @@ async function main() {
   }
   if(!configPath || size>limit || !['linux','win32'].includes(process.platform)) return {};
   const event=JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  if(['PreInvocation','SessionStart'].includes(event?.hookEventName)) return runAntigravityInbox(event,{configPath});
+  if(['PreInvocation','SessionStart','Stop'].includes(event?.hookEventName)) return runAntigravityInbox(event,{configPath,turnStatus});
   if(event?.hookEventName!=='PreToolUse') return {};
   // Before CLI 1.5.30 an omitted decision could block unrelated MCP calls.
   // The documented default delegates to the remaining hooks and native permissions.

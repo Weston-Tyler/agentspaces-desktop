@@ -333,3 +333,62 @@ test('an explicit main work request queues in the original thread without changi
  await assert.rejects(f.service.send({...request,destination:'side'},f.bindings[0]),/conflict/);
  await assert.rejects(f.service.send({...request,deliveryId:'invalid-route-001',destination:'owner'},f.bindings[0]),/bounded/);
 });
+
+test('scheduled main message is private until due, idempotent and restart-safe',async t=>{
+  const {engine,service,bindings,input,makeEngine}=fixture(t);
+  let now=Date.parse('2027-01-01T12:00:00Z');
+  engine.clock=()=>now;
+  const send={...input,notBefore:'2027-01-01T13:00:00Z',destination:'main'};
+  const result=await service.send(send,bindings[0]);
+  assert.equal(result.posting.notificationStatus,'scheduled');
+  assert.equal(result.posting.roomPosted,false);
+  assert.equal(result.posting.willStartTurn,false);
+  assert.equal((await service.send(send,bindings[0])).duplicate,true);
+  assert.equal(engine.store.data.discussions.length,0);
+  await assert.rejects(service.send({...send,notBefore:'2027-01-01T13:30:00Z'},bindings[0]),/conflict/);
+  assert.equal(JSON.stringify(engine.store.data.peerMessageReceipts).includes(send.text),false);
+  const second=makeEngine();second.clock=()=>now;
+  const resumed=new PeerMessaging(second);
+  assert.equal(await resumed.releaseDue(),null);
+  now+=3600000;
+  const [posted,duplicate]=await Promise.all([resumed.releaseDue(),resumed.releaseDue()]);
+  assert.ok(posted?.messageId);
+  assert.equal(duplicate,null);
+  assert.equal((await resumed.send(send,bindings[0])).messageId,posted.messageId);
+  assert.equal(second.store.data.discussions.length,1);
+  assert.equal(second.store.data.discussions[0].messages.length,1);
+  assert.equal(second.store.data.discussions[0].messages[0].text,send.text);
+  assert.equal(second.store.data.discussions[0].messages[0].at,new Date(now).toISOString());
+  assert.equal(Object.keys(second.store.data.scheduledPeerMessages).length,0);
+});
+
+test('scheduled drafts reject invalid timing, expire, respect cancellation, recovery fences and revoked connections',async t=>{
+  const {engine,service,bindings,input}=fixture(t);
+  let now=Date.parse('2027-01-01T12:00:00Z');
+  engine.clock=()=>now;
+  const send={...input,notBefore:'2027-01-01T13:00:00Z',destination:'main'};
+  for(const invalid of [{destination:'side'},{destination:undefined},{notBefore:'13:00'},{notBefore:'2027-01-01T14:00:00'},{notBefore:'2027-01-01T11:00:00Z'},{notBefore:'2027-02-31T13:00:00Z'}]){
+    await assert.rejects(service.send({...send,...invalid},bindings[0]));
+  }
+  await service.send(send,bindings[0]);
+  await service.send({...send,deliveryId:'revoked-connector'},bindings[0]);
+  assert.throws(()=>service.scheduleStatus({deliveryId:send.deliveryId,cancel:true},bindings[1]));
+  const cancel=service.scheduleStatus({deliveryId:send.deliveryId,cancel:true},bindings[0]);
+  assert.equal(cancel.state,'cancelled');
+  assert.equal((await service.send(send,bindings[0])).posting.notificationStatus,'cancelled');
+  now+=3600000;
+  engine.dispatchAllowed=()=>false;
+  assert.equal(await service.releaseDue(),null);
+  assert.equal(service.scheduleStatus({deliveryId:'revoked-connector'},bindings[0]).state,'scheduled');
+  engine.dispatchAllowed=()=>true;
+  const record=Object.entries(engine.store.data.connectors).find(([,row])=>row===bindings[0]);
+  delete engine.store.data.connectors[record[0]];
+  assert.equal(await service.releaseDue(),null);
+  assert.equal(engine.store.data.discussions.length,0);
+  const another={...send,deliveryId:'later-expired',notBefore:'2027-01-01T14:00:00Z'};
+  await service.send(another,bindings[2]);
+  now+=2*86400000;
+  assert.equal(await service.releaseDue(),null);
+  assert.equal(service.scheduleStatus({deliveryId:'later-expired'},bindings[2]).state,'expired');
+  assert.equal(engine.store.data.discussions.length,0);
+});

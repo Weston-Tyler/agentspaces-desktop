@@ -4,6 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../app/store.mjs";
+import { sampleFindings } from "../app/fixtures.mjs";
 import { Engine } from "../app/engine.mjs";
 import { FabricAdapter } from "../app/fabric.mjs";
 import { recordUsage, usageSummary } from "../app/usage.mjs";
@@ -88,9 +89,16 @@ test("denied sharing never returns content", async () => {
   );
 });
 test("stale context is refused", async () => {
-  const e = make({ clock: () => Date.parse("2028-01-01") });
+  const expiry = Date.parse(sampleFindings["sample-codex-old"].expiresAt);
+  assert.ok(expiry > Date.now());
+  let now = expiry - 1;
+  const e = make({ clock: () => now });
   e.loadSample();
   grant(e);
+  await e.finding("sample-codex-old");
+  now = expiry;
+  await assert.rejects(e.finding("sample-codex-old"), /Stale/);
+  e.cache.clear();
   await assert.rejects(e.finding("sample-codex-old"), /Stale/);
 });
 test("artifact tampering is refused", async () => {

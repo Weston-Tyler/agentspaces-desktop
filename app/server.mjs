@@ -5,7 +5,9 @@ import { isDirectApi, directApiStatus } from './api-answer.mjs';
 import { scopedEvidence } from './agent-evidence.mjs';
 import {createProviderInventory} from './provider-inventory.mjs';
 import {connectionOverview,inspectConnection} from './connection-overview.mjs';
-import {deliveryPolicy,changeDeliveryPolicy} from './delivery-policy.mjs';
+import {changeLaneProfile} from './lane-profile.mjs';
+import {noteLaneInboxFetch} from './lane-status.mjs';
+import {deliveryPolicy,changeDeliveryPolicy,readWakeBudget} from './delivery-policy.mjs';
 import {createFederation} from './company-federation.mjs';
 import {createPartnerRooms} from './partner-rooms.mjs';
 import * as antigravity from './antigravity-reviews.mjs';
@@ -230,12 +232,12 @@ export async function startServer({
     return { sessionId: registered.sessionId };
   } });
   const broadcasts = new AgentBroadcast(engine);
-  const routeBatches = async result => {
+  const routeBatches = async (result,binding) => {
     const batches = [];
     for (const batch of result.batches) {
       const group = engine.discussions.group(batch.discussionId), message = group.messages.find(m => m.id === batch.messageId);
       await routeConversation(engine, { codexAgents, channels }, group, message);
-      batches.push({...batch,posting:messageDelivery(message)});
+      batches.push({...batch,posting:messageDelivery(message,engine,group,binding)});
     }
     return {...result,batches};
   };
@@ -477,6 +479,9 @@ export async function startServer({
           "/api/work-board/list",
           "/api/work-board/continuations",
           "/api/lanes/list",
+          "/api/lanes/profile",
+          "/api/agent/wake-budget",
+          "/api/agent/scheduled",
           "/api/headless/list",
           "/api/headless/request",
           "/api/artifacts/list",
@@ -514,6 +519,8 @@ export async function startServer({
         throw new Error("Connector has no granted workspace scope");
       let result;
       if(url.pathname.startsWith('/api/ecosystem/') && (connector || registrationDevice || (!isAdmin && !ownerBrowser.valid(cookie))))throw Error('Owner access required');
+      if (data?.notBefore!==undefined && ['/api/agent/broadcast','/api/discussions/contribute','/api/native/channel/reply','/api/discussions/post'].includes(url.pathname))
+        throw Object.assign(Error('Schedule one direct main message at a time'),{code:'peer_schedule_direct_only'});
       switch (url.pathname) {
         case '/api/ecosystem/federation':
           res.setHeader('Cache-Control','no-store');
@@ -601,6 +608,18 @@ export async function startServer({
           result = headlessJobs.list(connector,data); break;
         case "/api/headless/log":
           result = headlessJobs.log(connector,data); break;
+        case '/api/lanes/profile':
+          result=changeLaneProfile(engine,connector,data);break;
+        case '/api/agent/wake-budget':
+          result=readWakeBudget(engine,connector,data);break;
+        case '/api/agent/scheduled': {
+          result=peerMessages.scheduleStatus(data,connector);
+          if(result.messageId){
+            const group=engine.discussions.group(result.discussionId);
+            result.posting=messageDelivery(group.messages.find(m=>m.id===result.messageId),engine,group,connector);
+          }
+          break;
+        }
         case "/api/lanes/list":
           result = engine.workBoard.lanes(connector, data);
           if (desktopDiscovery) result.catalogRefresh=engine.workspace.refreshRecent({preferredHost:connector?engine.session(connector.sessionId).host:engine.workspace.index?.profile?.hosts.find(executesHere)});
@@ -772,7 +791,7 @@ export async function startServer({
           result = { sourceId: caller.id, host: caller.host, provider: caller.provider,wakeReadiness:engine.nativeWakeReadiness(caller.id),
             groups: { discover: true, create: true, join: true, invite: true, read: true, contribute: true, firstAccessJoinsOpenRoom: true },
             nativeThreads: { provider: 'codex', creationStartsTurn: false, hosts: (profile?.hosts ?? []).map(host => ({ host, available: creationGranted && engine.tools.some(t => t.host === host && t.provider === 'codex' && t.installed && nativeAdapterCompatible(t)), policy: 'inherit-native-configuration' })) },
-            conversationDelivery: {default:'side',ownerRoomOverride:true,ownerMessageOverride:true,agentMessageOverride:true,explicitMainRequests:'queue',sideAnswers:'read-only',deliveryReceiptAttestsWork:false,mainFallback:false,sideProviders:{codex:'qualified App Server required',claude:'interactive /btw only; automatic capture unavailable'}},
+            conversationDelivery: {default:'side',ownerRoomOverride:true,ownerMessageOverride:true,agentMessageOverride:true,explicitMainRequests:'queue',directMainNotBefore:'UTC with seconds, up to seven days',firstAntigravityMainAnswer:'native queue when eligible',sideAnswers:'read-only',deliveryReceiptAttestsWork:false,mainFallback:false,sideProviders:{codex:'qualified App Server required',claude:'interactive /btw only; automatic capture unavailable'}},
             workspace: { search: workspaceGranted, inspect: workspaceGranted && !!profile.indexFiles, compare: workspaceGranted && !!profile.indexFiles },
             findings: { discover: true, retrieveShared: true },
             ownerSurfaces: ['account connections', 'source permissions', 'room policy', 'native login/consent', 'service lifecycle', 'model budgets'],
@@ -780,24 +799,29 @@ export async function startServer({
             headlessJobs: headlessJobs.capabilities(),
             availableTools: ['search_historical_findings','read_historical_finding','read_provider_status','report_native_availability','preview_provider_handoff','request_provider_handoff','ensure_native_connection','request_headless_job','list_headless_jobs','read_coordination_digest','list_room_subscriptions','change_room_subscription','list_work_continuations','list_agent_lanes','list_shared_artifacts','read_shared_artifact','publish_shared_artifact','read_fabric_observations','verify_owner_approval','list_decisions','change_decision','list_machine_queue','change_machine_request','list_work_items','change_work_item','register_native_source','discover_permitted_work','retrieve_permitted_finding','discover_group_discussions','discover_joinable_discussions','join_group_discussion','create_group_discussion','invite_group_participant','read_group_discussion','contribute_to_discussion','create_native_thread','search_workspace_context','read_workspace_artifact','compare_worktrees','describe_agent_capabilities','message_agent_thread','message_agents'],
             workAuthority: 'AgentSpaces work/claim/lease/result contracts', idleModelPolling: false };
-          result.availableTools.push('read_workstream_brief','business_connections','business_inbox','business_read','business_draft');
+          result.availableTools.push('read_wake_budget','change_lane_profile','manage_scheduled_message','read_workstream_brief','business_connections','business_inbox','business_read','business_draft');
           if (caller.provider === 'antigravity') result.availableTools.push('read_native_inbox');
           if (caller.provider === 'grok') result.availableTools.push('read_native_inbox','prepare_native_inbox_monitor');
           break;
         }
         case '/api/agent/message': {
           result = await peerMessages.send(data, connector);
+          if(result.posting)break;
           const group = engine.discussions.group(result.discussionId), message = group.messages.find(m => m.id === result.messageId);
-          await routeConversation(engine, { codexAgents, channels }, group, message);
-          result.posting = messageDelivery(message);
+          // A scheduled retry reads the exact post. Only the clock worker
+          // may claim its first notification, after checking the binding.
+          if(!result.notBefore)await routeConversation(engine, { codexAgents, channels }, group, message);
+          result.posting = messageDelivery(message,engine,group,connector);
+          result.willStartTurn = result.posting.willStartTurn;
+          if(result.posting.attention)result.attention=result.posting.attention;
           break;
         }
         case '/api/agent/broadcast': {
           const posted = await broadcasts.send(data, connector, { deferRouting: backgroundNative });
-          if (posted.routingPending === undefined) result = await routeBatches(posted);
+          if (posted.routingPending === undefined) result = await routeBatches(posted,connector);
           else result = { ...posted, batches: posted.batches.map(batch => {
-            const message = engine.discussions.group(batch.discussionId).messages.find(item => item.id === batch.messageId);
-            return { ...batch, posting: messageDelivery(message) };
+            const group = engine.discussions.group(batch.discussionId), message = group.messages.find(item => item.id === batch.messageId);
+            return { ...batch, posting: messageDelivery(message,engine,group,connector) };
           }) };
           break;
         }
@@ -827,7 +851,7 @@ export async function startServer({
         case "/api/native/channel/reply":
           if (!connector) throw new Error("Participant-bound native channel capability required");
           result = channels.reply(data, connector);
-          { const group = engine.discussions.group(data.discussionId), message = group.messages.find(message => message.deliveryId === data.deliveryId); await routeConversation(engine, { codexAgents, channels }, group, message); result.posting = messageDelivery(message); result.discussion=contributionReceipt(group,message,result.posting); }
+          { const group = engine.discussions.group(data.discussionId), message = group.messages.find(message => message.deliveryId === data.deliveryId); await routeConversation(engine, { codexAgents, channels }, group, message); result.posting = messageDelivery(message,engine,group,connector); result.discussion=contributionReceipt(group,message,result.posting); }
           break;
         case "/api/workspace/check-remote": {
           if (Object.keys(data).length) throw Error("The connection check uses only the configured SSH alias");
@@ -934,7 +958,8 @@ export async function startServer({
           const posted = await engine.discussions.postAddressed(data);
           await routeBatches(posted);
           store.save(); result = engine.discussions.view(engine.discussions.group(data.id));
-          result.posting = messageDelivery(engine.discussions.group(data.id).messages.find(message => message.deliveryId === data.deliveryId));
+          const group=engine.discussions.group(data.id);
+          result.posting = messageDelivery(group.messages.find(message => message.deliveryId === data.deliveryId),engine,group);
           if (posted.broadcast) result.addressing = posted.broadcast;
           break;
         }
@@ -945,7 +970,7 @@ export async function startServer({
             const {reference} = result;
             res.once('finish', () => {
               if (res.statusCode !== 200) return;
-              try { noteAntigravityFetch(engine, connector, reference); }
+              try { noteAntigravityFetch(engine, connector, reference); noteLaneInboxFetch(engine,connector,reference); }
               catch { console.warn('Could not record the Antigravity message fetch. Check companion storage.'); }
             });
           }
@@ -957,13 +982,13 @@ export async function startServer({
           engine.discussions.contextOrJoin(data.id, connector);
           if (parseAgentSelectors(data.text).directives.length) {
             if (data.replyTo) throw new Error('Recipient selectors and replyTo must be sent separately');
-            result = await routeBatches(await broadcasts.send({ discussionId: data.id, text: data.text, nativeTurnId: data.nativeTurnId, deliveryId: data.deliveryId }, connector));
+            result = await routeBatches(await broadcasts.send({ discussionId: data.id, text: data.text, nativeTurnId: data.nativeTurnId, deliveryId: data.deliveryId, destination:data.destination }, connector),connector);
             break;
           }
           result = engine.discussions.contribute(data, connector);
           {
             const group = engine.discussions.group(data.id), message = group.messages.find(message => message.deliveryId === data.deliveryId);
-            await routeConversation(engine, { codexAgents, channels }, group, message); result.posting = messageDelivery(message);
+            await routeConversation(engine, { codexAgents, channels }, group, message); result.posting = messageDelivery(message,engine,group,connector);
             if(connector&&message){
               result=contributionReceipt(group,message,result.posting);
             }
@@ -1086,7 +1111,7 @@ export async function startServer({
       // Preserve owner, registration and signed approval verification contracts.
       if (connector && [
         '/api/discover', '/api/retrieve', '/api/digest', '/api/history/search',
-        '/api/business/agent', '/api/coordinator/workstream', '/api/providers/handoff/preview', '/api/lanes/list',
+        '/api/business/agent', '/api/coordinator/workstream', '/api/providers/handoff/preview', '/api/lanes/list', '/api/lanes/profile', '/api/agent/wake-budget', '/api/agent/scheduled',
         '/api/work-board/list', '/api/work-board/change', '/api/work-board/continuations',
         '/api/decisions/list', '/api/artifacts/list', '/api/artifacts/create',
         '/api/workspace/search', '/api/workspace/inspect', '/api/workspace/compare',
@@ -1195,8 +1220,22 @@ export async function startServer({
       console.warn('Antigravity queue unavailable. Check the private queue settings.');
     }
   }
+  // One bounded clock check on the companion. Never start a second queue
+  // worker or allow the updater to close the process during admission.
+  let postingDue=false;
+  async function advanceScheduled(){
+    if(postingDue||!engine.dispatchAllowed()||
+       (!store.data.scheduledPeerMessages&&!store.data.pendingScheduledRoutes))return;
+    postingDue=true;
+    activeMutations++;
+    try{
+      return await peerMessages.routeDue((group,message)=>
+        routeConversation(engine,{codexAgents,channels},group,message));
+    }finally{activeMutations--;postingDue=false;}
+  }
   const updateResumeTimer = setInterval(() => {
     if (!engine.dispatchAllowed()) return;
+    void advanceScheduled().catch(()=>console.warn('Unable to finish a scheduled delivery. Check its original delivery ID.'));
     for (const sessionId of channels.connections.keys()) void channels.flush(sessionId).catch(() => {});
   }, 5000);
   updateResumeTimer.unref?.();
@@ -1227,5 +1266,5 @@ export async function startServer({
       if (current.instance === instance) unlinkSync(runtimePath);
     }
   }
-  return { server, engine, store, address, instance, admin, close, updateGate, terminals, channels, connections, participantConnections, sourceBindings, automaticConnections, codexAgents, continuationWaker, headlessJobs, get desktopDiscovery(){return desktopStartup;} };
+  return { server, engine, store, address, instance, admin, close, updateGate, advanceScheduled, terminals, channels, connections, participantConnections, sourceBindings, automaticConnections, codexAgents, continuationWaker, headlessJobs, get desktopDiscovery(){return desktopStartup;} };
 }

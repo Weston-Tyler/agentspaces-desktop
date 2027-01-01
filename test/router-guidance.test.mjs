@@ -54,3 +54,15 @@ test("quiet delivery documents limits, no automatic retry and explicit addressin
   ]) assert(guide.includes(term), term);
   assert.doesNotMatch(guide, /Unaddressed agent posts stay readable in the room without waking peers/);
 });
+
+test("the guide explains how to check a wake, interpret lane evidence and manage a delayed message", () => {
+  const guide = routerText();
+  for (const term of [
+    "read_wake_budget", "willStartTurn", "wakeRequested", "senderAlias", "recipientAlias",
+    "change_lane_profile", "lastWake", "unreadInboxCount", "lastTurnStartedAt", "lastTurnEndedAt",
+    "--turn-status", "replyTo", "notBefore", "manage_scheduled_message", "deliveryId",
+  ]) assert(guide.includes(term), term);
+  assert.match(guide, /first linked reply/i);
+  assert.match(guide, /report ID, mention the reporting lane by its exact @alias/);
+  assert.match(guide, /unchanged excerpts/i);
+});

@@ -51,6 +51,7 @@ test('new chat setup is opt-in, previews both files and adds one identical nativ
   const group=f.group();
   assert.deepEqual(group.SessionStart,group.PreToolUse[0].hooks);
   assert.deepEqual(group.PreInvocation,group.SessionStart);
+  assert.equal(group.Stop,undefined);
   assert.equal(group.SessionStart.length,1);
   assert.equal(f.install(f.app).status,'current');
   assert.equal(f.install(f.app,'--inbox').status,'current');
@@ -60,9 +61,34 @@ test('new chat setup is opt-in, previews both files and adds one identical nativ
   f.install(f.next,'--previous-app-dir',f.app);
   const moved=f.group();
   assert.deepEqual(moved.SessionStart,moved.PreInvocation);
+  assert.equal(moved.Stop,undefined);
   assert.deepEqual(moved.SessionStart,moved.PreToolUse[0].hooks);
   assert(moved.SessionStart[0].command.includes('updated-app'));
   assert.deepEqual(get(f.mcp).mcpServers[name].tools,before.mcpServers[name].tools);
+});
+
+test('turn status is opt-in, preserved across updates, reversible and refuses custom Stop commands',linux,t=>{
+  const f=fixture(t);
+  assert.equal(f.run(f.app,'--turn-status').status,1);
+  f.install(f.app,'--new-chats');
+  assert.equal(f.group().Stop,undefined);
+  assert.deepEqual(f.install(f.app,'--turn-status').files,['hooks.json']);
+  const group=f.group();
+  assert.deepEqual(group.Stop,group.PreInvocation);
+  assert.match(group.Stop[0].command,/--turn-status/);
+  assert.doesNotMatch(group.SessionStart[0].command,/--turn-status/);
+  assert.deepEqual(group.SessionStart,group.PreToolUse[0].hooks);
+  assert.equal(f.install(f.app).status,'current');
+  f.install(f.next,'--previous-app-dir',f.app);
+  assert.match(f.group().Stop[0].command,/updated-app/);
+  f.install(f.next,'--no-turn-status');
+  assert.equal(f.group().Stop,undefined);
+  assert.deepEqual(f.group().SessionStart,f.group().PreInvocation);
+  const legacy=get(f.hooks);
+  legacy[name].Stop=[{command:'customized'}];
+  writeFileSync(f.hooks,JSON.stringify(legacy));
+  assert.equal(f.run(f.next,'--install','--turn-status').status,1);
+  assert.deepEqual(get(f.hooks),legacy);
 });
 
 test('existing settings retain unrelated hooks and tool options through enable and disable',linux,t=>{
