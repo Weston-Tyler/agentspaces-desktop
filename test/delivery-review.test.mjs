@@ -71,3 +71,29 @@ test('channel and queue evidence win over stale preflight failures without expos
  }
  channel.requestId='other';assert.equal(f.read().items[0].state,'unknown');
 });
+
+test('owner filters apply before pagination and separate waiting notifications from digest holds and cancellations',()=>{
+ const f=setup(),room=f.data.discussions[0];
+ const add=(id,status,extra={})=>room.messages.push({id,at:'2026-01-02',text:'PRIVATE_BODY',
+   targets:[{sessionId:'session',requestId:id,destination:'main',status,...extra}]});
+ add('waiting','waiting-for-quiet-interval',{retryAt:Date.parse('2026-01-02T00:00:09Z')});
+ add('hook','waiting-for-native-transport');
+ add('held','held-for-digest',{reasonCode:'quiet_thread_limit'});
+ add('queued','available-in-native-inbox',{nativeQueue:{state:'pending'}});
+ add('limited','available-in-native-inbox',{nativeQueue:{state:'held',reason:'quiet_daily_limit'}});
+ add('cancelled','notification-cancelled; not dispatched',{undispatched:true});
+ const waiting=f.read({queue:'waiting',limit:2});
+ assert.equal(waiting.total,3);
+ assert.equal(waiting.more,true);
+ assert.deepEqual(waiting.items.map(i=>i.requestId),['hook','queued']);
+ assert.match(f.read({queue:'waiting',offset:2}).items[0].reason,/00:00:09/);
+ const held=f.read({queue:'digest'});
+ assert.equal(held.total,2);
+ assert.ok(held.items.every(i=>i.state==='digest'&&!i.canRecover&&i.reason.includes('allowance')));
+ assert.ok(!f.read({attentionOnly:true}).items.some(i=>i.state==='cancelled'));
+ assert.equal(f.read({requestId:'cancelled'}).items[0].state,'cancelled');
+ assert.throws(()=>f.read({queue:'other'}),/window/);
+ assert.throws(()=>f.read({queue:'waiting',attentionOnly:true}),/window/);
+ f.grant.retrieve=false;
+ for(const queue of ['waiting','digest'])assert.equal(f.read({queue}).total,0);
+});

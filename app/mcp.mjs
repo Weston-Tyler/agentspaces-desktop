@@ -1,5 +1,6 @@
 import { evidenceJson } from './agent-evidence.mjs';
-import { participantDeliveryTools, registerBusinessTools } from './native-bootstrap-mcp.mjs';
+import { isParticipantAction, participantActionHint } from './native-session-hook.mjs';
+import { directRoomHint, participantDeliveryTools, registerBusinessTools } from './native-bootstrap-mcp.mjs';
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -67,11 +68,15 @@ async function call(path, data) {
     signal: AbortSignal.timeout(12000),
   });
   const value = await response.json();
-  if (!response.ok)
+  if (!response.ok) {
+    const hint = [400,409].includes(response.status) && (path === '/api/agent/message'
+      ? directRoomHint(value.code) : participantActionHint(path,value.code));
+    const fallback = isParticipantAction(path) ? "Request denied" : value.error ?? "Request denied";
     return {
       isError: true,
-      content: [{ type: "text", text: value.error ?? "Request denied" }],
+      content: [{ type: "text", text: hint ? value.code + ': ' + hint : fallback }],
     };
+  }
   return { content: [{ type: "text", text: evidenceJson(value) }] };
 }
 registerBusinessTools(server,call);

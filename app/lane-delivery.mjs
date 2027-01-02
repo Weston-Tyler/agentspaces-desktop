@@ -50,7 +50,7 @@ function observeWake(data, room, message, target, member, row, now) {
     if (!at) return;
     status = queue.state;
     if (status === 'accepted') { accepted = true; acceptedAt = at; }
-    if (status === 'held' || status === 'fetched') accepted = false;
+    if (['held','fetched','cancelled'].includes(status)) accepted = false;
   } else {
     const codex = data.codexDiscussionNativeReceipts?.[id];
     const channel = data.channelReceipts?.[id];
@@ -66,7 +66,7 @@ function observeWake(data, room, message, target, member, row, now) {
       acceptedAt = iso(codex?.acceptedAt ?? channel?.acceptedAt, now);
       at = acceptedAt ?? iso(codex?.preparedAt ?? channel?.at, now) ?? postedAt;
       if (acceptedAt || status === 'accepted' || status.startsWith('turn-')) accepted = true;
-      if (['not-sent','digest'].includes(status)) accepted = false;
+      if (['not-sent','digest','cancelled'].includes(status)) accepted = false;
       // A steering target can be an unrelated, already running turn.
       if (codex?.deliveryMode === 'queue' && codex.nativeTurnId) {
         const started = iso(codex.turnStartedAt, now), ended = iso(codex.turnEndedAt, now);

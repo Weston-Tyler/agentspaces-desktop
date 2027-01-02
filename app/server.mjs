@@ -59,7 +59,7 @@ import { ensureDesktopDiscovery } from "./desktop-discovery.mjs";
 import { connectAllOwnedWork } from "./connect-all.mjs";
 import { CodexDiscussionHub } from "./codex-discussions.mjs";
 import { heldWakes } from './held-wakes.mjs';
-import { allowHeldWake, routeConversation, messageDelivery, readGrokInbox } from "./conversation-routing.mjs";
+import { advanceQuietWake, noteWaitingFetch, allowHeldWake, routeConversation, messageDelivery, readGrokInbox } from "./conversation-routing.mjs";
 import { ParticipantConnections } from "./participant-connection.mjs";
 import { SourceBindings } from './source-bindings.mjs';
 import { resolveNativeSourceMetadata } from './native-source-metadata.mjs';
@@ -481,6 +481,9 @@ export async function startServer({
           "/api/lanes/list",
           "/api/lanes/profile",
           "/api/agent/wake-budget",
+          "/api/agent/delivery",
+          "/api/discussions/preview-route",
+          "/api/discussions/post-confirmed",
           "/api/agent/scheduled",
           "/api/headless/list",
           "/api/headless/request",
@@ -612,6 +615,27 @@ export async function startServer({
           result=changeLaneProfile(engine,connector,data);break;
         case '/api/agent/wake-budget':
           result=readWakeBudget(engine,connector,data);break;
+        case '/api/discussions/preview-route':
+        case '/api/discussions/post-confirmed':
+        case '/api/agent/delivery': {
+          if(!connector||registrationDevice||isAdmin)throw Error('A registered participant connection is required.');
+          res.setHeader('Cache-Control','no-store');
+          if(url.pathname==='/api/agent/delivery'){
+            const {manageMessageDelivery}=await import('./sender-delivery.mjs');
+            result=manageMessageDelivery(engine,connector,data);
+            break;
+          }
+          const {previewRoomRoute,postToConfirmedRoom}=await import('./room-route.mjs');
+          if(url.pathname==='/api/discussions/preview-route'){
+            result=previewRoomRoute(engine,connector,data);
+            break;
+          }
+          const {group,message,duplicate}=postToConfirmedRoom(engine,connector,data);
+          if(!duplicate)await routeConversation(engine,{codexAgents,channels},group,message);
+          const posting=messageDelivery(message,engine,group,connector);
+          result={...contributionReceipt(group,message,posting),discussionId:group.id,duplicate};
+          break;
+        }
         case '/api/agent/scheduled': {
           result=peerMessages.scheduleStatus(data,connector);
           if(result.messageId){
@@ -675,7 +699,7 @@ export async function startServer({
           if(connector||registrationDevice||(!isAdmin&&!ownerBrowser.valid(cookie)))throw Error("Owner access required");
           const {reviewDeliveries}=await import("./delivery-review.mjs");
           if(url.pathname.endsWith("/deliveries")){
-            if(Object.keys(data).some(k=>!["offset","limit","attentionOnly"].includes(k)))throw Error("Invalid delivery window");
+            if(Object.keys(data).some(k=>!["offset","limit","attentionOnly","queue"].includes(k)))throw Error("Invalid delivery window");
             result=reviewDeliveries(engine,codexAgents,data);
           }else{
             if(Object.keys(data).length!==1||typeof data.requestId!=="string"||!/^[a-f0-9]{64}$/.test(data.requestId))throw Error("Exact request ID required");
@@ -791,7 +815,7 @@ export async function startServer({
           result = { sourceId: caller.id, host: caller.host, provider: caller.provider,wakeReadiness:engine.nativeWakeReadiness(caller.id),
             groups: { discover: true, create: true, join: true, invite: true, read: true, contribute: true, firstAccessJoinsOpenRoom: true },
             nativeThreads: { provider: 'codex', creationStartsTurn: false, hosts: (profile?.hosts ?? []).map(host => ({ host, available: creationGranted && engine.tools.some(t => t.host === host && t.provider === 'codex' && t.installed && nativeAdapterCompatible(t)), policy: 'inherit-native-configuration' })) },
-            conversationDelivery: {default:'side',ownerRoomOverride:true,ownerMessageOverride:true,agentMessageOverride:true,explicitMainRequests:'queue',directMainNotBefore:'UTC with seconds, up to seven days',firstAntigravityMainAnswer:'native queue when eligible',sideAnswers:'read-only',deliveryReceiptAttestsWork:false,mainFallback:false,sideProviders:{codex:'qualified App Server required',claude:'interactive /btw only; automatic capture unavailable'}},
+            conversationDelivery: {default:'side',ownerRoomOverride:true,ownerMessageOverride:true,agentMessageOverride:true,explicitMainRequests:'queue',directMainNotBefore:'UTC with seconds, up to seven days',directRoomSelection:'Use discussionId or an exact title for a direct room. Use preview_room_route to check audience, then post_to_confirmed_room for one member. The whole room can read the post.',quietCooldown:'Eligible main notifications wait until retryAt and recheck limits. Use manage_message_delivery to check or cancel a pending notification. Do not resend.',firstAntigravityMainAnswer:'native queue when eligible',sideAnswers:'read-only',deliveryReceiptAttestsWork:false,mainFallback:false,sideProviders:{codex:'qualified App Server required',claude:'interactive /btw only; automatic capture unavailable'}},
             workspace: { search: workspaceGranted, inspect: workspaceGranted && !!profile.indexFiles, compare: workspaceGranted && !!profile.indexFiles },
             findings: { discover: true, retrieveShared: true },
             ownerSurfaces: ['account connections', 'source permissions', 'room policy', 'native login/consent', 'service lifecycle', 'model budgets'],
@@ -799,7 +823,7 @@ export async function startServer({
             headlessJobs: headlessJobs.capabilities(),
             availableTools: ['search_historical_findings','read_historical_finding','read_provider_status','report_native_availability','preview_provider_handoff','request_provider_handoff','ensure_native_connection','request_headless_job','list_headless_jobs','read_coordination_digest','list_room_subscriptions','change_room_subscription','list_work_continuations','list_agent_lanes','list_shared_artifacts','read_shared_artifact','publish_shared_artifact','read_fabric_observations','verify_owner_approval','list_decisions','change_decision','list_machine_queue','change_machine_request','list_work_items','change_work_item','register_native_source','discover_permitted_work','retrieve_permitted_finding','discover_group_discussions','discover_joinable_discussions','join_group_discussion','create_group_discussion','invite_group_participant','read_group_discussion','contribute_to_discussion','create_native_thread','search_workspace_context','read_workspace_artifact','compare_worktrees','describe_agent_capabilities','message_agent_thread','message_agents'],
             workAuthority: 'AgentSpaces work/claim/lease/result contracts', idleModelPolling: false };
-          result.availableTools.push('read_wake_budget','change_lane_profile','manage_scheduled_message','read_workstream_brief','business_connections','business_inbox','business_read','business_draft');
+          result.availableTools.push('read_wake_budget','change_lane_profile','manage_scheduled_message','manage_message_delivery','preview_room_route','post_to_confirmed_room','read_workstream_brief','business_connections','business_inbox','business_read','business_draft');
           if (caller.provider === 'antigravity') result.availableTools.push('read_native_inbox');
           if (caller.provider === 'grok') result.availableTools.push('read_native_inbox','prepare_native_inbox_monitor');
           break;
@@ -970,8 +994,13 @@ export async function startServer({
             const {reference} = result;
             res.once('finish', () => {
               if (res.statusCode !== 200) return;
-              try { noteAntigravityFetch(engine, connector, reference); noteLaneInboxFetch(engine,connector,reference); }
-              catch { console.warn('Could not record the Antigravity message fetch. Check companion storage.'); }
+              try {
+                noteWaitingFetch(engine,connector,reference);
+                channels.noteWaitingFetch(connector,reference);
+                noteAntigravityFetch(engine,connector,reference);
+                noteLaneInboxFetch(engine,connector,reference);
+              }
+              catch { console.warn('Could not record the exact message fetch. Check companion storage.'); }
             });
           }
           break;
@@ -1112,6 +1141,7 @@ export async function startServer({
       if (connector && [
         '/api/discover', '/api/retrieve', '/api/digest', '/api/history/search',
         '/api/business/agent', '/api/coordinator/workstream', '/api/providers/handoff/preview', '/api/lanes/list', '/api/lanes/profile', '/api/agent/wake-budget', '/api/agent/scheduled',
+        '/api/agent/delivery', '/api/discussions/preview-route', '/api/discussions/post-confirmed',
         '/api/work-board/list', '/api/work-board/change', '/api/work-board/continuations',
         '/api/decisions/list', '/api/artifacts/list', '/api/artifacts/create',
         '/api/workspace/search', '/api/workspace/inspect', '/api/workspace/compare',
@@ -1225,10 +1255,11 @@ export async function startServer({
   let postingDue=false;
   async function advanceScheduled(){
     if(postingDue||!engine.dispatchAllowed()||
-       (!store.data.scheduledPeerMessages&&!store.data.pendingScheduledRoutes))return;
+       (!store.data.scheduledPeerMessages&&!store.data.pendingScheduledRoutes&&!store.data.pendingQuietWakes))return;
     postingDue=true;
     activeMutations++;
     try{
+      await advanceQuietWake(engine,{codexAgents,channels});
       return await peerMessages.routeDue((group,message)=>
         routeConversation(engine,{codexAgents,channels},group,message));
     }finally{activeMutations--;postingDue=false;}

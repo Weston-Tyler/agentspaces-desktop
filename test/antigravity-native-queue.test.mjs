@@ -5,7 +5,7 @@ import {chmodSync,lstatSync,mkdtempSync,realpathSync,rmSync,writeFileSync} from 
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {queueClient} from '../scripts/antigravity-queue.mjs';
-import {createAntigravityQueue,startAntigravityQueue} from '../app/antigravity-queue.mjs';
+import {createAntigravityQueue,startAntigravityQueue,noteAntigravityFetch} from '../app/antigravity-queue.mjs';
 import {contributionReceipt,messageReference} from '../app/agent-message.mjs';
 import {changeDeliveryPolicy,deliveryPolicy} from '../app/delivery-policy.mjs';
 import {Discussions} from '../app/discussions.mjs';
@@ -158,10 +158,10 @@ test('claim rechecks the exact registration, current access, membership and upda
 });
 
 test('quiet limits and duplicate suppression leave the original messages in the pull inbox',()=>{
-  for(const reason of ['quiet_duplicate','quiet_cooldown','quiet_thread_limit','quiet_daily_limit']){
+  for(const reason of ['quiet_duplicate','quiet_thread_limit','quiet_daily_limit']){
     const f=fixture();
     changeDeliveryPolicy(f.engine,{enabled:true,dailyLimit:reason==='quiet_daily_limit'?1:8,
-      perThreadLimit:reason==='quiet_thread_limit'?1:4,cooldownMinutes:reason==='quiet_cooldown'?10:0});
+      perThreadLimit:reason==='quiet_thread_limit'?1:4,cooldownMinutes:10});
     f.queue.claim();
     const first=f.post();first.offer();first.offer();
     assert.equal(deliveryPolicy(f.engine).reserved,0);
@@ -178,6 +178,123 @@ test('quiet limits and duplicate suppression leave the original messages in the 
     assert.equal(readNativeInbox(f.engine,f.connector,{}).items.length,2,reason);
   }
 });
+function duringCooldown(){
+  const f=fixture(),first=f.post();
+  first.offer();
+  const initial=f.queue.claim();
+  f.queue.ack(initial.requestId,'accepted');
+  f.advance(51000);
+  const second=f.post('A distinct report');
+  second.offer();
+  return {...f,...second,deadline:f.engine.clock()+9000};
+}
+
+test('a direct Antigravity report waits out the remaining interval, survives restart and is claimed once',()=>{
+  const f=duringCooldown(), saves=[];
+  const {engine,target,deadline}=f;
+  engine.store.save=()=>{
+    const q=engine.store.data.discussions[0].messages[1].targets[0].nativeQueue;
+    saves.push([q.state,q.retryAt,deliveryPolicy(engine).reserved]);
+  };
+  assert.equal(f.queue.claim(),null);
+  assert.equal(target.status,'available-in-native-inbox');
+  assert.deepEqual(saves,[['pending',deadline,1]]);
+  assert.equal(deliveryPolicy(engine).suppressed,0);
+  assert.equal(f.offer(),false);
+  const q=f.restart();
+  f.advance(8999);
+  assert.equal(q.claim(),null);
+  assert.equal(saves.length,1,'waiting polls do not write or reserve a wake');
+  f.advance(1);
+  assert.equal(q.claim().requestId,target.requestId);
+  assert.deepEqual(saves.at(-1),['submitting',undefined,2]);
+  assert.equal(q.claim(),null);
+  assert.equal(f.restart().claim(),null,'unconfirmed submission must never replay');
+});
+
+test('pending cooldowns honor exact fetches, changed access, replies, revised limits and expiry',()=>{
+  for(const reason of ['read','share','reply','limit','expired','policy','tamper','side','binding','implicit']){
+    const f=duringCooldown(), q=f.target.nativeQueue;
+    assert.equal(f.queue.claim(),null);
+    assert.equal(q.retryAt,f.deadline);
+    if(reason==='read')noteAntigravityFetch(f.engine,f.connector,messageReference(f.group,f.message));
+    if(reason==='share')f.grant.share=false;
+    if(reason==='reply')f.engine.discussions.append(f.group,{text:'Handled',replyTo:f.message.id,
+      deliveryId:randomUUID(),member:f.group.members[1]});
+    if(reason==='limit')changeDeliveryPolicy(f.engine,{perThreadLimit:1});
+    if(reason==='policy')f.group.policy.agentInitiation=false;
+    if(reason==='tamper')f.message.text+=' changed';
+    if(reason==='side')f.message.destination='side';
+    if(reason==='binding')delete f.data.connectors[f.binding.connectorKey];
+    if(reason==='implicit')f.target.implicitSubscription=true;
+    f.advance(reason==='expired'?86400000:9000);
+    assert.equal(f.queue.claim(),null,reason);
+    assert.equal(q.state,reason==='read'?'fetched':'held',reason);
+    assert.equal(q.retryAt,undefined,reason);
+    if(reason==='limit')assert.equal(q.reason,'quiet_thread_limit');
+    assert.equal(f.restart().claim(),null,reason);
+  }
+});
+
+test('a cooldown ending at the message expiry never schedules a later Antigravity wake',()=>{
+  const f=fixture();
+  changeDeliveryPolicy(f.engine,{cooldownMinutes:1440});
+  const first=f.post();first.offer();
+  f.queue.ack(f.queue.claim().requestId,'accepted');
+  const second=f.post('Too late');second.offer();
+  assert.equal(f.queue.claim(),null);
+  assert.equal(second.target.nativeQueue.state,'held');
+  assert.equal(second.target.nativeQueue.reason,'quiet_cooldown');
+  assert.equal(second.target.nativeQueue.retryAt,undefined);
+  f.advance(86400000);
+  assert.equal(f.restart().claim(),null);
+});
+
+test('deferral rechecks longer quiet intervals and duplicate reservations without consuming attempts',()=>{
+  const f=duringCooldown();
+  const duplicate=f.post(f.message.text);
+  duplicate.offer();
+  assert.equal(f.queue.claim(),null);
+  changeDeliveryPolicy(f.engine,{cooldownMinutes:2,enabled:false});
+  f.advance(9000);
+  assert.equal(f.queue.claim(),null);
+  assert.equal(f.target.nativeQueue.retryAt,f.deadline+60000);
+  assert.equal(deliveryPolicy(f.engine).reserved,1);
+  f.advance(60000);
+  assert.equal(f.queue.claim().requestId,f.target.requestId);
+  assert.equal(f.queue.claim(),null);
+  assert.equal(duplicate.target.nativeQueue.reason,'quiet_duplicate');
+  assert.equal(duplicate.target.nativeQueue.retryAt,undefined);
+  assert.equal(deliveryPolicy(f.engine).reserved,2);
+});
+
+test('failed saves before a delayed claim retain the original pending item and never submit early',()=>{
+  const f=duringCooldown();
+  const fail=()=>{throw Error('save failed');};
+  for(const stage of ['deferral','reservation']){
+    f.engine.store.save=fail;
+    assert.throws(()=>f.queue.claim(),/save failed/);
+    assert.equal(f.target.nativeQueue.state,'pending');
+    assert.equal(f.target.nativeQueue.retryAt,stage==='deferral'?undefined:f.deadline);
+    assert.equal(deliveryPolicy(f.engine).reserved,1);
+    f.engine.store.save=()=>{};
+    if(stage==='deferral'){
+      assert.equal(f.queue.claim(),null);
+      f.advance(9000);
+    }
+  }
+  assert.equal(f.queue.claim().requestId,f.target.requestId);
+  assert.equal(f.queue.claim(),null);
+});
+
+test('existing digest holds stay quiet across restart even after their cooldown has elapsed',()=>{
+  const f=duringCooldown();
+  Object.assign(f.target.nativeQueue,{state:'held',reason:'quiet_cooldown'});
+  f.advance(9000);
+  assert.equal(f.restart().claim(),null);
+  assert.equal(deliveryPolicy(f.engine).reserved,1);
+});
+
 test('only an explicitly pending item resumes under the same opt-in after a restart',()=>{
   for(const mode of ['pending','stale','opt-in-changed','tampered','answered']){
     const f=fixture();

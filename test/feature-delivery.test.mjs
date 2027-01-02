@@ -9,6 +9,7 @@ import { Store } from '../app/store.mjs';
 import { startServer } from '../app/server.mjs';
 import { createAntigravityQueue } from '../app/antigravity-queue.mjs';
 import { reviewDeliveries } from '../app/delivery-review.mjs';
+import { manageMessageDelivery } from '../app/sender-delivery.mjs';
 import { changeDeliveryPolicy, deliveryPolicy } from '../app/delivery-policy.mjs';
 import { routeConversation } from '../app/conversation-routing.mjs';
 import { newReplyReferences } from '../app/grok-inbox-monitor.mjs';
@@ -497,7 +498,7 @@ test('a cooldown exception preserves duplicate checks and rejects digest-only au
   const save=f.engine.store.save.bind(f.engine.store);
   f.engine.store.save=()=>{throw Error('No durable receipt')};
   try{await owner(f,allowPath,approve,false);}finally{f.engine.store.save=save;}
-  assert.equal(target.status,'held-for-digest');
+  assert.equal(target.status,'waiting-for-quiet-interval');
   assert.equal(target.wakeException,undefined);
   assert.equal(deliveryPolicy(f.engine).reserved,1);
   await owner(f,allowPath,approve);
@@ -787,4 +788,442 @@ test('a Claude channel reports acceptance time only after successful notificatio
   assert.equal(lane.lastWake.accepted,true);
   assert.equal(lane.lastWake.acceptedAt,new Date(now).toISOString());
   assert.equal(lane.lastTurnStartedAt,null);
+});
+
+test('a second lane report waits only for the remaining quiet interval, survives restart and wakes once',async t=>{
+  let at=now;
+  const f=await fixture(t,()=>at), lane=f.sender('antigravity'), coordinator=f.target('claude');
+  changeDeliveryPolicy(f.engine,{profile:'active'});
+  const room=await f.post(coordinator,opening,request(lane,'Report on the run'));
+  await f.post(f.sender('codex'),opening,request(coordinator,'Another report'));
+  at+=51000;
+  const report={id:room.discussionId,replyTo:room.messageId,text:'Ready for review.',
+    nativeTurnId:'unreported',deliveryId:randomUUID(),destination:'main'};
+  const sent=await f.post(lane,contribute,report);
+  assert.equal(sent.posting.notificationStatus,'waiting-for-quiet-interval');
+  assert.equal(sent.posting.retryAt,new Date(now+60000).toISOString());
+  assert.equal(sent.posting.targets[0].reasonCode,'quiet_cooldown');
+  assert.equal(sent.posting.willStartTurn,null);
+  assert.match(sent.posting.attention,/do not resend/i);
+  const [row]=reviewDeliveries(f.engine,f.app.codexAgents,{requestId:sent.messages[0].targets[0].requestId}).items;
+  assert.equal(row.state,'pending');
+  assert.match(row.reason,/Quiet interval/);
+  assert.equal(f.notified.length,1);
+  assert.equal(deliveryPolicy(f.engine).reserved,1);
+  await f.restart();
+  at+=8999;
+  await f.app.advanceScheduled();
+  assert.equal(f.notified.length,1);
+  at++;
+  const allowed=f.engine.dispatchAllowed;
+  f.engine.dispatchAllowed=()=>false;
+  await f.app.advanceScheduled();
+  assert.equal(f.notified.length,1);
+  f.engine.dispatchAllowed=allowed;
+  await Promise.all([f.app.advanceScheduled(),f.app.advanceScheduled()]);
+  assert.equal(f.notified.length,2);
+  const duplicate=await f.post(lane,contribute,report);
+  assert.equal(duplicate.messageId,sent.messageId);
+  assert.equal(duplicate.posting.targets[0].reasonCode,null);
+  assert.equal(duplicate.posting.retryAt,undefined);
+  assert.equal(deliveryPolicy(f.engine).reserved,2);
+  assert.equal(f.engine.discussions.group(room.discussionId).messages.length,2);
+  await f.restart();
+  at+=120000;
+  await f.app.advanceScheduled();
+  assert.equal(f.notified.length,2);
+});
+
+test('cooldown never wakes an answered report, exact fetch, revoked peer or exhausted budget',async t=>{
+  for(const reason of ['answer','fetch','revoked','daily','changed','expired']){
+    let at=now;
+    const f=await fixture(t,()=>at),from=f.sender('antigravity'),to=f.target('claude');
+    changeDeliveryPolicy(f.engine,{profile:'active'});
+    await f.post(from,opening,request(to,'First report'));
+    const s=await f.post(from,opening,request(to,'Review requested'));
+    assert.equal(s.posting.notificationStatus,'waiting-for-quiet-interval');
+    const g=f.engine.discussions.group(s.discussionId);
+    const message=g.messages.find(m=>m.id===s.messageId);
+    if(reason==='answer')await f.post(to,contribute,{id:g.id,replyTo:s.messageId,destination:'side',
+      text:'Reviewed.',nativeTurnId:'unreported',deliveryId:randomUUID()});
+    if(reason==='fetch')await f.post(to,read,{id:g.id,messageId:s.messageId});
+    if(reason==='revoked')f.engine.grant(from.id,{share:false});
+    if(reason==='daily')changeDeliveryPolicy(f.engine,{dailyLimit:1});
+    if(reason==='changed')message.text='Altered report';
+    at+=reason==='expired'?86400000:60000;
+    await f.app.advanceScheduled();
+    assert.equal(f.notified.length,1,reason);
+    assert.notEqual(message.targets[0].status,'waiting-for-quiet-interval',reason);
+    if(reason==='daily')assert.equal(message.targets[0].reasonCode,'quiet_daily_limit');
+    assert.ok(!message.targets[0].retryAt);
+  }
+});
+
+test('a consumed Claude hook waits through cooldown without reserving until rearm, fetch or expiry',async t=>{
+  for(const outcome of ['rearm','fetch','reply','expired']){
+    let at=now;
+    const f=await fixture(t,()=>at),from=f.sender('antigravity'),to=f.target('claude');
+    changeDeliveryPolicy(f.engine,{profile:'active'});
+    const arm=()=>f.app.channels.connect(f.binding(to),async event=>{f.notified.push(event);},{kind:'async-hook'});
+    arm();
+    await f.post(from,opening,request(to,'First'));
+    assert.equal(f.app.channels.isConnected(to.id),false);
+    at+=51000;
+    const next=await f.post(from,opening,request(to,'Report'));
+    const msg=f.engine.discussions.group(next.discussionId).messages.at(-1);
+    const target=msg.targets[0];
+    at+=9000;
+    await f.app.advanceScheduled();
+    assert.equal(deliveryPolicy(f.engine).reserved,1);
+    assert.equal(f.engine.store.data.channelReceipts[target.requestId],undefined);
+    if(outcome==='fetch')await f.post(to,read,{id:next.discussionId,messageId:next.messageId});
+    if(outcome==='reply')await f.post(to,contribute,{id:next.discussionId,replyTo:msg.id,destination:'side',
+      text:'Already reviewed.',nativeTurnId:'unreported',deliveryId:randomUUID()});
+    at+=outcome==='expired'?86400000:5000;
+    arm();
+    await f.app.advanceScheduled();
+    await f.app.advanceScheduled();
+    assert.equal(f.notified.length,outcome==='rearm'?2:1,outcome);
+    assert.ok(!target.retryAt);
+  }
+});
+
+test('due main messages share the cooldown in order and keep the original Codex queue identity',async t=>{
+  let at=now;
+  const f=await fixture(t,()=>at),from=f.sender('antigravity'),to=f.target('codex');
+  changeDeliveryPolicy(f.engine,{profile:'active'});
+  const send=text=>f.post(from,opening,request(to,text));
+  await send('Start');
+  const a=await send('One'), b=await send('Two');
+  const msgs=f.engine.discussions.group(a.discussionId).messages;
+  assert.equal(a.posting.retryAt,b.posting.retryAt);
+  at+=60000;
+  await f.app.advanceScheduled();
+  await f.app.advanceScheduled();
+  assert.equal(msgs[2].targets[0].retryAt,at+60000);
+  at+=60000;
+  await f.app.advanceScheduled();
+  for(const m of msgs)await f.app.codexAgents.wait(m.targets[0].requestId);
+  assert.deepEqual(f.queued.map(i=>i.requestId),msgs.map(m=>m.targets[0].requestId));
+  assert.ok(msgs.every(m=>m.targets[0].quietQueueOnly));
+});
+
+const deliveryRef = ({discussionId,messageId}) => ({discussionId,messageId});
+const track = (f,who,input) => manageMessageDelivery(f.engine,f.binding(who),input);
+
+test('only the sender can inspect pending notifications and cancel the exact cooldown without removing the post',async t=>{
+  let at=now;
+  const f=await fixture(t,()=>at),from=f.sender('antigravity'),to=f.target('claude');
+  changeDeliveryPolicy(f.engine,{profile:'active'});
+  const first=await f.post(from,opening,request(to,'First request'));
+  const ask=request(to,'Private phrase that should stay in the room');
+  const wait=await f.post(from,opening,ask),ref=deliveryRef(wait);
+  const {items:[row],total}=track(f,from);
+  assert.equal(total,1);
+  assert.equal(row.state,'pending');
+  assert.equal(row.cancellable,true);
+  assert.equal(row.reasonCode,'quiet_cooldown');
+  assert.equal(row.retryAt,new Date(now+60000).toISOString());
+  assert.equal(row.provider,'claude');
+  const lookup=await f.post(from,'/api/agent/delivery',ref);
+  assert.deepEqual(lookup.items,track(f,from,ref).items);
+  assert.equal(lookup.evidenceBoundary.authority,'none');
+  await f.post(to,'/api/agent/delivery',{...ref,cancel:true},false);
+  assert.equal(row.senderAlias,wait.posting.senderAlias);
+  assert.equal(row.recipientAlias,wait.posting.recipientAlias);
+  assert.equal(row.discussionId,wait.discussionId);
+  assert.equal(row.messageId,wait.messageId);
+  assert.doesNotMatch(JSON.stringify(row),/Private phrase|nativeThreadId|sessionId|token|cwd/);
+  assert.equal(track(f,to).total,0);
+  for(const who of [to,f.sender('codex')]){
+    assert.throws(()=>track(f,who,ref),{code:'delivery_unavailable'});
+    assert.throws(()=>track(f,who,{...ref,cancel:true}),{code:'delivery_unavailable'});
+  }
+  assert.equal(track(f,from,deliveryRef(first)).items[0].nativeAccepted,true);
+  assert.throws(()=>track(f,from,{...deliveryRef(first),cancel:true}),{code:'delivery_not_cancellable'});
+  const cancel={...ref,cancel:true}, result=await f.post(from,'/api/agent/delivery',cancel);
+  assert.equal(result.cancelled,true);
+  assert.equal(result.duplicate,false);
+  assert.equal(result.items[0].state,'cancelled');
+  assert.equal(result.items[0].cancellable,false);
+  assert.equal(result.items[0].retryAt,null);
+  assert.equal(result.items[0].reasonCode,null);
+  assert.equal(track(f,from).total,0);
+  assert.equal((await f.post(from,opening,ask)).posting.notificationStatus,'notification-cancelled');
+  await f.restart();
+  at+=61000;
+  await f.app.advanceScheduled();
+  assert.equal(track(f,from,cancel).duplicate,true);
+  assert.equal((await f.post(from,opening,ask)).messageId,wait.messageId);
+  assert.equal((await f.post(to,read,{id:wait.discussionId,messageId:wait.messageId})).messages[0].text,ask.text);
+  assert.equal(f.notified.length,1);
+  assert.equal(deliveryPolicy(f.engine).reserved,1);
+});
+
+test('sender can cancel pending Antigravity delivery, never a held, approved, uncertain, fetched or answered item',async t=>{
+  const f=await fixture(t),from=f.sender('claude'),to=f.target('antigravity');
+  const ask=async text=>deliveryRef(await f.post(from,opening,request(to,text)));
+  const cancel=ref=>track(f,from,{...ref,cancel:true});
+  const dropped=await ask('Cancel before claim');
+  assert.equal(cancel(dropped).items[0].state,'cancelled');
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+  await f.restart();
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+  assert.equal(cancel(dropped).duplicate,true);
+  assert.equal(deliveryPolicy(f.engine).reserved,0);
+  const fetched=await ask('Fetched');
+  await f.post(to,read,{id:fetched.discussionId,messageId:fetched.messageId});
+  assert.equal(track(f,from,fetched).items[0].exactFetch,true);
+  const answered=await ask('Already answered');
+  const reply=await f.post(to,contribute,{id:answered.discussionId,replyTo:answered.messageId,text:'Private response',
+    destination:'side',nativeTurnId:'unreported',deliveryId:randomUUID()});
+  assert.equal(track(f,from,answered).items[0].replyMessageId,reply.messageId);
+  assert.throws(()=>cancel(answered),{code:'delivery_not_cancellable'});
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+  changeDeliveryPolicy(f.engine,{dailyLimit:0});
+  const held=await ask('Held');
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+  assert.equal(track(f,from,held).items[0].reasonCode,'quiet_daily_limit');
+  assert.throws(()=>cancel(held),{code:'delivery_not_cancellable'});
+  const {items:[{approval}]}=await owner(f,heldPath);
+  await owner(f,allowPath,approval);
+  assert.throws(()=>cancel(held),{code:'delivery_not_cancellable'});
+  const job=f.engine.antigravityQueue.claim();
+  assert.throws(()=>cancel(held),{code:'delivery_not_cancellable'});
+  f.engine.antigravityQueue.ack(job.requestId,'uncertain');
+  assert.equal(track(f,from,held).items[0].nativeAccepted,null);
+  assert.throws(()=>cancel(held),{code:'delivery_not_cancellable'});
+  assert.throws(()=>cancel(fetched),{code:'delivery_not_cancellable'});
+});
+
+test('sender delivery pages remain scoped, bounded and validated after revocation',async t=>{
+  const f=await fixture(t),from=f.sender('claude'),to=f.target('antigravity');
+  changeDeliveryPolicy(f.engine,{dailyLimit:0});
+  const one=deliveryRef(await f.post(from,opening,request(f.target('codex'),'Digest')));
+  const two=deliveryRef(await f.post(from,opening,request(to,'Pending')));
+  const first=track(f,from,{limit:1});
+  assert.equal(first.total,2);
+  assert.equal(first.items.length,1);
+  assert.equal(first.items[0].messageId,two.messageId);
+  assert.equal(first.more,true);
+  const last=track(f,from,{offset:first.nextOffset,limit:1});
+  assert.equal(last.items[0].messageId,one.messageId);
+  assert.equal(last.more,false);
+  assert.equal(last.nextOffset,null);
+  assert.equal(track(f,from,{discussionId:one.discussionId}).total,1);
+  for(const input of [null,[],{limit:0},{limit:51},{offset:-1},{offset:2.1},{extra:true},{cancel:1},{cancel:true},
+    {messageId:two.messageId},{discussionId:'not-uuid'},{discussionId:two.discussionId,cancel:true},
+    {...two,cancel:true,offset:1}])
+    assert.throws(()=>track(f,from,input),{code:'delivery_lookup_invalid'});
+  f.engine.grant(to.id,{share:false});
+  assert.equal(track(f,from).total,1);
+  assert.throws(()=>track(f,from,two),{code:'delivery_unavailable'});
+  assert.throws(()=>track(f,from,{...two,cancel:true}),{code:'delivery_unavailable'});
+});
+
+test('drain, batch and storage failure cannot consume a sender cancellation',async t=>{
+  const f=await fixture(t),from=f.sender('codex');
+  changeDeliveryPolicy(f.engine,{profile:'active'});
+  await f.post(from,opening,request(f.target('claude'),'Initial'));
+  for(const provider of ['claude','antigravity']){
+    const ref=deliveryRef(await f.post(from,opening,request(f.target(provider),'Later')));
+    const cancel=()=>track(f,from,{...ref,cancel:true});
+    const {store,dispatchAllowed}=f.engine,save=store.save;
+    f.engine.dispatchAllowed=()=>false;
+    try{assert.throws(cancel,{code:'delivery_not_cancellable'});}finally{f.engine.dispatchAllowed=dispatchAllowed;}
+    const batching=store.batching;
+    store.batching=true;
+    try{assert.throws(cancel,{code:'delivery_not_cancellable'});}finally{store.batching=batching;}
+    store.save=()=>{throw Error('Write refused');};
+    try{assert.throws(cancel);}finally{store.save=save;}
+    assert.equal(track(f,from,ref).items[0].cancellable,true);
+    assert.equal(cancel().duplicate,false);
+  }
+});
+
+test('sender tracking distinguishes an expired interval waiting on Claude from a future Antigravity wake',async t=>{
+  let at=now;
+  const f=await fixture(t,()=>at),from=f.sender('codex'),to=f.target('claude'),other=f.target('antigravity');
+  changeDeliveryPolicy(f.engine,{profile:'active'});
+  const send=async (receiver,text)=>deliveryRef(await f.post(from,opening,request(receiver,text)));
+  const arm=()=>f.app.channels.connect(f.binding(to),async event=>{f.notified.push(event);},{kind:'async-hook'});
+  arm();
+  await send(to,'First');
+  const waiting=await send(to,'Later');
+  at+=60000;
+  await f.app.advanceScheduled();
+  const accepted=await send(other,'Delivered');
+  const job=f.engine.antigravityQueue.claim();
+  assert.equal(f.engine.antigravityQueue.ack(job.requestId,'accepted'),true);
+  assert.equal(track(f,from,accepted).items[0].acceptedAt,new Date(at).toISOString());
+  const pending=await send(other,'Cancel before the next poll');
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+  const [hook,cooldown]=track(f,from).items;
+  assert.equal(hook.status,'waiting-for-native-transport');
+  assert.equal(hook.messageId,waiting.messageId);
+  assert.equal(hook.retryAt,null);
+  assert.equal(hook.reasonCode,null);
+  assert.equal(cooldown.messageId,pending.messageId);
+  assert.equal(cooldown.retryAt,new Date(at+60000).toISOString());
+  for(const ref of [pending,waiting])assert.equal(track(f,from,{...ref,cancel:true}).items[0].retryAt,null);
+  arm();
+  at+=60000;
+  await f.app.advanceScheduled();
+  assert.equal(f.notified.length,1);
+  assert.equal(f.engine.antigravityQueue.claim(),null);
+  assert.equal(deliveryPolicy(f.engine).reserved,2);
+});
+
+test('sender lookup reports room-only posts and refuses changed audiences and broad or mixed requests',async t=>{
+  const f=await fixture(t),from=f.sender('claude'),to=f.target('antigravity');
+  const first=deliveryRef(await f.post(from,opening,request(to,'Review requested')));
+  const room=f.engine.discussions.group(first.discussionId),message=room.messages[0],target=message.targets[0];
+  const note=await f.post(from,contribute,{id:room.id,text:'Status only.',nativeTurnId:'unreported',deliveryId:randomUUID()});
+  const ref={discussionId:room.id,messageId:note.messageId};
+  const [row]=track(f,from,ref).items;
+  assert.equal(row.status,'no-addressed-targets');
+  assert.equal(row.recipientAlias,null);
+  assert.equal(row.cancellable,false);
+  assert.throws(()=>track(f,from,{...ref,cancel:true}),{code:'delivery_not_cancellable'});
+  const cancel=()=>track(f,from,{...first,cancel:true});
+  for(const [object,field,value] of [
+    [message,'deliveryClass','broadcast'],[message,'targets',[target,{...target}]],
+    [target,'alias','wrong'],[target,'implicitSubscription',true],[target,'uncertainOutcome',true],
+    [target,'queuedSubmissionId','already accepted'],[target.nativeQueue,'state','submitting'],
+    [target.nativeQueue,'digest','0'.repeat(64)]]){
+    const old=object[field];
+    object[field]=value;
+    try{assert.throws(cancel,{code:'delivery_not_cancellable'},field);}finally{object[field]=old;}
+  }
+  assert.equal(cancel().cancelled,true);
+});
+
+test('sender cancellation can win a Claude reconnect only before dispatch and never refunds a reservation',async t=>{
+  const f=await fixture(t),from=f.sender('antigravity'),to=f.target('claude');
+  const arm=()=>f.app.channels.connect(f.binding(to),async event=>{f.notified.push(event);});
+  arm().close();
+  const send=async text=>deliveryRef(await f.post(from,opening,request(to,text)));
+  const ref=await send('Waiting in channel');
+  const cancel=()=>track(f,from,{...ref,cancel:true});
+  const message=f.engine.discussions.group(ref.discussionId).messages.at(-1),[target]=message.targets;
+  const {store}=f.engine,receipt=store.data.channelReceipts[target.requestId];
+  assert.equal(receipt.status,'waiting-for-native-transport');
+  assert.equal(track(f,from,ref).items[0].cancellable,true);
+  for(const [object,field,value] of [
+    [receipt,'inputHash','0'.repeat(64)],[receipt,'boundary',{...receipt.boundary,account:'another'}],
+    [receipt,'replyDeliveryId',randomUUID()],[receipt,'transportKind','channel'],[target,'wakeException',{at:now}],
+    [receipt,'uncertainOutcome',true],[target,'status','dispatch-allocated'],[receipt,'status','dispatch-allocated'],
+    [receipt,'acceptedAt',new Date(now).toISOString()]]){
+    const old=object[field];
+    object[field]=value;
+    try{assert.throws(cancel,{code:'delivery_not_cancellable'},field);}finally{object[field]=old;}
+  }
+  const save=store.save;
+  store.save=()=>{throw Error('Write refused');};
+  try{assert.throws(cancel,/Write refused/);}finally{store.save=save;}
+  assert.equal(receipt.status,'waiting-for-native-transport');
+  assert.equal(target.status,receipt.status);
+  // connect queues a flush in the next microtask. The cancellation must be
+  // durably visible to that flush before the native callback can run.
+  const connected=arm();
+  assert.equal(cancel().cancelled,true);
+  assert.equal(receipt.status,'notification-cancelled; not dispatched');
+  assert.equal(target.status,receipt.status);
+  await f.app.channels.flush(to.id);
+  assert.equal(f.notified.length,0);
+  connected.close();
+  assert.equal(deliveryPolicy(f.engine).reserved,1);
+  await f.restart();
+  assert.equal(cancel().duplicate,true);
+  assert.equal(f.notified.length,0);
+  arm().close();
+  const fetched=await send('Read before listener reconnects');
+  await f.post(to,read,{id:fetched.discussionId,messageId:fetched.messageId});
+  const [row]=track(f,from,fetched).items;
+  assert.equal(row.exactFetch,true);
+  assert.equal(row.nativeAccepted,false);
+  assert.equal(row.cancellable,false);
+  assert.throws(()=>track(f,from,{...fetched,cancel:true}),{code:'delivery_not_cancellable'});
+  const other=await send('Delivered when listener reconnects');
+  arm();
+  await f.app.channels.flush(to.id);
+  assert.equal(f.notified.length,1);
+  assert.equal(track(f,from,other).items[0].nativeAccepted,true);
+  assert.throws(()=>track(f,from,{...other,cancel:true}),{code:'delivery_not_cancellable'});
+});
+
+test('confirmed audience through participant HTTP queues only the chosen member and never repeats on retry',async t=>{
+  const f=await fixture(t),from=f.sender('claude'),to=f.target('codex'),observer=f.target('antigravity');
+  const title='Revision review', sessionIds=[from.id,to.id,observer.id];
+  const create=()=>f.engine.discussions.create({title,agentInitiation:true,sessionIds}).id;
+  const id=create(), other=create(), route='/api/discussions/preview-route', post='/api/discussions/post-confirmed';
+  const matches=await f.post(from,route,{title});
+  assert.equal(matches.status,'ambiguous');
+  assert.equal(matches.audienceKey,undefined);
+  assert.deepEqual(matches.candidates.map(c=>c.id).sort(),[id,other].sort());
+  const preview=await f.post(from,route,{id,recipientSessionId:to.id});
+  assert.equal(preview.status,'ready');
+  assert.equal(preview.recipient.sessionId,to.id);
+  assert.equal(preview.audienceCount,3);
+  assert.equal(preview.messages,undefined);
+  const data={id,recipientSessionId:to.id,text:'Please review the corrected figure.',destination:'main',
+    audienceKey:preview.audienceKey,nativeTurnId:'unreported',deliveryId:randomUUID()};
+  for(const invalid of [{id:other},{text:'Also @antigravity1'},{audienceKey:'0'.repeat(64)}]){
+    await f.post(from,post,{...data,...invalid},false);
+  }
+  await f.post(observer,post,data,false);
+  assert.equal(f.engine.discussions.group(id).messages.length,0);
+  const first=await f.post(from,post,data);
+  assert.equal(first.discussionId,id);
+  assert.equal(first.posting.selectedRecipients,1);
+  const target=first.messages[0].targets[0];
+  assert.equal(target.sessionId,to.id);
+  await f.app.codexAgents.wait(target.requestId);
+  await f.restart();
+  const duplicate=await f.post(from,post,data);
+  assert.equal(duplicate.duplicate,true);
+  assert.equal(duplicate.messageId,first.messageId);
+  const check=await f.post(from,'/api/agent/delivery',{discussionId:id,messageId:first.messageId});
+  assert.equal(check.total,1);
+  assert.equal(check.items[0].cancellable,false);
+  assert.equal(check.items[0].nativeAccepted,true);
+  assert.equal(f.engine.discussions.group(id).messages.length,1);
+  assert.equal(f.engine.discussions.group(other).messages.length,0);
+  assert.equal(f.queued.length,1);
+  assert.equal(f.notified.length,0);
+});
+
+test('a report pinned to an older group survives two close arrivals and a restart without a second wake after a fetch',async t=>{
+  let at=now;
+  const f=await fixture(t,()=>at), lane=f.sender('antigravity'), coordinator=f.target('claude'), peer=f.target('codex');
+  changeDeliveryPolicy(f.engine,{profile:'active'});
+  const title='Project check-in';
+  const id=f.engine.discussions.create({title,agentInitiation:true,sessionIds:[lane.id,coordinator.id,peer.id]}).id;
+  const newer=f.engine.discussions.create({title:'New discussion',agentInitiation:true,sessionIds:[lane.id,coordinator.id]}).id;
+  const preview=await f.post(lane,'/api/discussions/preview-route',{title,recipientSessionId:coordinator.id});
+  assert.equal(preview.id,id);
+  const send=(text)=>f.post(lane,'/api/discussions/post-confirmed',{id,audienceKey:preview.audienceKey,
+    recipientSessionId:coordinator.id,destination:'main',text,nativeTurnId:'unreported',deliveryId:randomUUID()});
+  await send('An earlier update');
+  at+=51000;
+  const first=await send('One result for review.');
+  at+=1000;
+  const second=await send('A separate result for review.');
+  assert.equal(f.notified.length,1);
+  assert.equal(first.posting.retryAt,second.posting.retryAt);
+  assert.equal((await f.post(lane,'/api/agent/delivery',{discussionId:id})).total,2);
+  await f.restart();
+  await f.post(peer,read,{id,messageId:first.messageId});
+  await f.post(coordinator,read,{id,messageId:second.messageId});
+  at+=8000;
+  await f.app.advanceScheduled();
+  at+=61000;
+  await f.app.advanceScheduled();
+  assert.deepEqual(f.notified.map(e=>e.meta.message_id),[f.engine.discussions.group(id).messages[0].id,first.messageId]);
+  assert.equal(f.engine.discussions.group(newer).messages.length,0);
+  const check=async result=>(await f.post(lane,'/api/agent/delivery',{discussionId:id,messageId:result.messageId})).items[0];
+  assert.equal((await check(first)).nativeAccepted,true);
+  assert.equal((await check(second)).exactFetch,true);
+  assert.equal((await check(second)).nativeAccepted,false);
+  assert.equal(f.queued.length,0);
 });

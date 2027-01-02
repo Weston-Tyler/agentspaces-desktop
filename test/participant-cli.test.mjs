@@ -403,3 +403,86 @@ test('workstream brief uses the issued source, exact entry and a read-only route
   assert.equal(requests.at(-1).path,'/api/coordinator/workstream');assert.deepEqual(requests.at(-1).body,{entryId:'fixture-item'});
   assert.equal(requests.at(-1).auth,'Bearer '+TOKEN);
 });
+
+test('message CLI pins a direct room from --discussion or stdin and rejects conflicting or invalid selectors before sending',async t=>{
+  const help=await runParticipantCli(['message','--help']);
+  assert.ok(help.options.includes('discussion'));
+  assert.match(help.notes.join(' '),/exact title/i);
+  assert.ok(help.stdinSchema.properties.discussionId.pattern);
+  const {args,requests}=await setup(t);
+  const post=(fields,...flags)=>runParticipantCli(args('message',...flags),{input:JSON.stringify(fields)});
+  const base={sessionId:'codex@local:'+SOURCE,nativeTurnId:'turn',deliveryId:'fixture-message-024',text:'Request',title:'Earlier design'};
+  const scheduled={...base,discussionId:GROUP,notBefore:'2030-02-01T13:00:00Z',destination:'main'};
+  await post(base,'--discussion',GROUP);
+  await post(scheduled);
+  await post(scheduled,'--discussion',GROUP);
+  assert.deepEqual(requests.map(r=>r.body),[{...base,discussionId:GROUP},scheduled,scheduled]);
+  for (const [fields,...flags] of [
+    [base,'--discussion','bad'],[base,'--discussion',''],[{...base,discussionId:'bad'},'--discussion',GROUP],
+    [{...base,discussionId:null}], [scheduled,'--discussion',SOURCE], [{...base,id:GROUP}],
+  ]) await assert.rejects(post(fields,...flags),/bounded_agent_message_required/);
+  assert.equal(requests.length,3);
+});
+test('participant CLI keeps room hints scoped to direct sends and never forwards private diagnostics',async t=>{
+  let code,status=400;
+  const {args}=await setup(t,()=>({status,body:{code,error:'private diagnostic'}}));
+  const send=()=>runParticipantCli(args('message'),{input:JSON.stringify({nativeThreadId:GROUP,nativeTurnId:'turn',deliveryId:'fixture-message-025',text:'Request'})});
+  for (code of ['peer_discussion_ambiguous','peer_discussion_requires_contribution','peer_discussion_no_longer_eligible']) {
+    await assert.rejects(send(),error=>{
+      assert.equal(error.code,code);
+      assert.equal(error.details.help,'message --help');
+      assert.doesNotMatch(JSON.stringify(error),/private diagnostic/);
+      return true;
+    });
+  }
+  await assert.rejects(runParticipantCli(args('discover')),{code:'scoped_request_refused'});
+  status=403;
+  await assert.rejects(send(),{code:'scoped_access_denied'});
+});
+
+test('preview-room, post-room and delivery require explicit selections, check their bounds and forward exact requests',async t=>{
+  const {args,requests}=await setup(t);
+  const run=(command,data)=>runParticipantCli(args(command),{input:JSON.stringify(data)});
+  const recipientSessionId='codex@local:'+SOURCE,preview={title:'Fixture room',recipientSessionId,limit:20,offset:0};
+  const post={id:GROUP,audienceKey:'f'.repeat(64),recipientSessionId,destination:'main',text:'Ask demo@example.org',nativeTurnId:'unreported',deliveryId:'fixture-room-111'};
+  const exact={discussionId:GROUP,messageId:SOURCE};
+  for (const [name,path,body] of [
+    ['preview-room','/api/discussions/preview-route',preview],
+    ['preview-room','/api/discussions/preview-route',{id:GROUP}],
+    ['post-room','/api/discussions/post-confirmed',post],
+    ['post-room','/api/discussions/post-confirmed',{...post,replyTo:SOURCE,destination:'side'}],
+    ['delivery','/api/agent/delivery',{}],
+    ['delivery','/api/agent/delivery',{discussionId:GROUP,limit:50,offset:1}],
+    ['delivery','/api/agent/delivery',{...exact,cancel:true}],
+  ]) {
+    const help=await runParticipantCli([name,'--help']);
+    assert.equal(help.stdinSchema.additionalProperties,false);
+    await run(name,body);
+    const observed=requests.pop();
+    assert.equal(observed.path,path);
+    assert.deepEqual(observed.body,body);
+  }
+  for(const [name,invalid] of [
+    ['preview-room',[{}, {title:' '},{title:'x'.repeat(81)},{id:'bad'},{...preview,limit:21},{...preview,offset:-1},{...preview,recipientSessionId:' bad'}]],
+    ['post-room',[{destination:undefined},{audienceKey:'F'.repeat(64)},{text:'Notify @all'},{text:'@topic(abc)'},{nativeTurnId:' '},{recipientSessionId:'bad '},{sessionId:'foo'},{replyTo:null}].map(v=>({...post,...v}))],
+    ['delivery',[{cancel:true},{discussionId:GROUP,cancel:true},{...exact,cancel:true,offset:1},{messageId:SOURCE},{limit:51},{offset:-1},{...exact,cancel:'true'},{all:true}]],
+  ]) for(const body of invalid)await assert.rejects(run(name,body),e=>e.details.help===name+' --help');
+  assert.deepEqual(requests,[]);
+});
+
+test('room CLI filters server errors and points to safe next steps',async t=>{
+  let status=400,code;
+  const {args}=await setup(t,()=>({status,body:{code,error:'private diagnostic'}}));
+  const call=(name,fields)=>runParticipantCli(args(name),{input:JSON.stringify(fields)});
+  for (const [name,fields,refusal] of [
+    ['preview-room',{id:GROUP},'room_route_unavailable'],
+    ['post-room',{id:GROUP,recipientSessionId:'peer',audienceKey:'f'.repeat(64),text:'Ask',destination:'main',deliveryId:'fixture-room-222',nativeTurnId:'turn'},'room_route_audience_changed'],
+    ['delivery',{discussionId:GROUP,messageId:SOURCE,cancel:true},'delivery_not_cancellable'],
+  ]) {
+    code=refusal;
+    await assert.rejects(call(name,fields),e=>e.code===refusal&&e.details.help===name+' --help'&&!JSON.stringify(e).includes('private diagnostic'));
+    status=403;
+    await assert.rejects(call(name,fields),{code:'scoped_access_denied'});
+    status=400;
+  }
+});

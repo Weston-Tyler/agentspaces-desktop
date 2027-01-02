@@ -392,3 +392,343 @@ test('scheduled drafts reject invalid timing, expire, respect cancellation, reco
   assert.equal(service.scheduleStatus({deliveryId:'later-expired'},bindings[2]).state,'expired');
   assert.equal(engine.store.data.discussions.length,0);
 });
+
+function peerRoom(f, title, members = f.sources.slice(0,2)) {
+  const group = f.engine.discussions.create({title, sessionIds: members.map(s=>s.id), agentInitiation:true, selfRegistration:true});
+  return f.engine.discussions.group(group.id);
+}
+
+test('exact title selects the intended direct room regardless of order, including beyond automatic rollover', async t => {
+  const f = fixture(t), other = peerRoom(f,'Second topic'), selected = peerRoom(f,'Original topic');
+  for (let i=0;i<100;i++) selected.messages.push({id:uuid(i),synthetic:true});
+  const request = {...f.input,title:' Original topic '};
+  const sent = await f.service.send(request,f.bindings[0]);
+  assert.equal(sent.discussionId,selected.id);
+  assert.equal(sent.createdGroup,false);
+  assert.equal(selected.messages.length,101);
+  assert.equal(other.messages.length,0);
+  const opened = await f.service.send({...request,title:'Separate topic',deliveryId:'new-topic-0001'},f.bindings[0]);
+  assert.equal(opened.createdGroup,true);
+  assert.equal(f.engine.discussions.group(opened.discussionId).title,'Separate topic');
+  peerRoom(f,selected.title);
+  assert.equal((await f.service.send(request,f.bindings[0])).messageId,sent.messageId);
+  assert.equal(selected.messages.length,101);
+});
+
+test('no title retains implicit reuse while the literal default title selects a specific room', async t => {
+  const f = fixture(t), first = peerRoom(f,'First topic'), named = peerRoom(f,'Peer conversation');
+  assert.equal((await f.service.send(f.input,f.bindings[0])).discussionId,first.id);
+  const request = {...f.input,title:named.title,deliveryId:'literal-title-001'};
+  assert.equal((await f.service.send(request,f.bindings[0])).discussionId,named.id);
+  await assert.rejects(f.service.send({...request,title:undefined},f.bindings[0]),{code:'peer_delivery_id_conflict'});
+});
+
+test('an ambiguous title needs an exact room ID and repeated sends stay pinned across restart', async t => {
+  const f = fixture(t), first = peerRoom(f,'Same title'), second = peerRoom(f,first.title);
+  const named = {...f.input,title:first.title};
+  await assert.rejects(f.service.send(named,f.bindings[0]),{code:'peer_discussion_ambiguous'});
+  assert.deepEqual(f.engine.store.data.peerMessageReceipts,{});
+  const request = {...named,discussionId:second.id.toUpperCase()};
+  const sent = await f.service.send(request,f.bindings[0]);
+  assert.equal(sent.discussionId,second.id);
+  assert.equal(first.messages.length,0);
+  const restarted=f.makeEngine(), service=new PeerMessaging(restarted);
+  assert.equal((await service.send({...request,discussionId:second.id},f.bindings[0])).messageId,sent.messageId);
+  await assert.rejects(service.send({...request,discussionId:first.id},f.bindings[0]),{code:'peer_delivery_id_conflict'});
+  assert.equal(restarted.discussions.group(second.id).messages.length,1);
+});
+
+test('a direct selector cannot silently redirect, broaden or replace an existing shared discussion', async t => {
+  const f=fixture(t), wrong=peerRoom(f,'Unrelated',[f.sources[0],f.sources[2]]),
+    shared=peerRoom(f,'Working group',f.sources), open=peerRoom(f,'Open'), closed=peerRoom(f,'Closed');
+  f.engine.discussions.setPolicy({id:closed.id,selfRegistration:false});
+  for (const selector of [{title:shared.title},{discussionId:shared.id}])
+    await assert.rejects(f.service.send({...f.input,...selector},f.bindings[0]),{code:'peer_discussion_requires_contribution'});
+  for (const selector of [{discussionId:wrong.id},{discussionId:uuid(99)},{discussionId:closed.id},{title:closed.title},
+    {discussionId:open.id,title:'Different'}])
+    await assert.rejects(f.service.send({...f.input,...selector},f.bindings[0]),{code:'peer_discussion_no_longer_eligible'});
+  for(const discussionId of ['not-an-id',null,[open.id]])
+    await assert.rejects(f.service.send({...f.input,discussionId},f.bindings[0]),{code:'bounded_peer_message_required'});
+  assert.deepEqual(f.engine.store.data.peerMessageReceipts,{});
+  assert.equal(f.engine.store.data.discussions.length,4);
+  assert(f.engine.store.data.discussions.every(g=>g.messages.length===0));
+  assert.equal((await f.service.send({...f.input,discussionId:open.id},f.bindings[0])).discussionId,open.id);
+});
+
+test('a hidden group cannot be detected by guessing its title or id', async t=>{
+  const f=fixture(t), hidden=peerRoom(f,'Earlier review',f.sources);
+  f.engine.grant(f.sources[2].id,{share:false});
+  const [caller]=f.bindings;
+  assert.deepEqual(f.engine.discussions.discover({query:hidden.title},caller),[]);
+  for (const discussionId of [hidden.id,uuid(999)])
+    await assert.rejects(f.service.send({...f.input,discussionId},caller),{code:'peer_discussion_no_longer_eligible'});
+  assert.equal(f.engine.store.data.discussions.length,1);
+  const sent=await f.service.send({...f.input,title:hidden.title},caller);
+  assert.equal(sent.createdGroup,true);
+  const pair=f.engine.discussions.group(sent.discussionId);
+  assert.equal(pair.title,hidden.title);
+  assert.deepEqual(pair.members.map(m=>m.sessionId),f.sources.slice(0,2).map(s=>s.id));
+  assert.equal(hidden.messages.length,0);
+});
+
+test('scheduled direct messages pin the selected room through restart and recheck eligibility before posting',async t=>{
+  const f=fixture(t), first=peerRoom(f,'Original'), second=peerRoom(f,'Review');
+  let now=Date.parse('2027-01-01T12:00:00Z');
+  f.engine.clock=()=>now;
+  const request={...f.input,notBefore:'2027-01-01T13:00:00Z',destination:'main',title:second.title};
+  const scheduled=await f.service.send(request,f.bindings[0]);
+  assert.equal(scheduled.discussionId,second.id);
+  const changed={...request,deliveryId:'pin-another-room',title:undefined,discussionId:first.id,notBefore:'2027-01-01T13:00:01Z'};
+  assert.equal((await f.service.send(changed,f.bindings[0])).discussionId,first.id);
+  peerRoom(f,second.title);
+  f.engine.discussions.join({id:first.id},f.bindings[2]);
+  const engine=f.makeEngine(), service=new PeerMessaging(engine);
+  now+=3601000;
+  engine.clock=()=>now;
+  const sent=await service.releaseDue();
+  assert.equal(sent.discussionId,second.id);
+  assert.equal(await service.releaseDue(),null);
+  assert.equal(service.scheduleStatus({deliveryId:changed.deliveryId},f.bindings[0]).state,'blocked');
+  assert.equal(engine.store.data.discussions.flatMap(g=>g.messages).length,1);
+  assert.equal((await service.send(request,f.bindings[0])).messageId,sent.messageId);
+});
+
+test('pre-selector receipts keep their original posts even if a different room now matches the request', async t => {
+  const {createHash} = await import('node:crypto');
+  for (const title of [undefined,'Another project']) {
+    const f = fixture(t), original = peerRoom(f,'Previous default');
+    const input = f.input;
+    const result = await f.service.send(input,f.bindings[0]);
+    const receipt = Object.values(f.engine.store.data.peerMessageReceipts).find(r=>r.deliveryId===input.deliveryId);
+    // The old sender stored a default title even on a title-less request,
+    // then reused the first eligible room regardless of title.
+    delete receipt.exactRoom;
+    const request = {...input,title:title ?? 'Peer conversation'};
+    receipt.fingerprint = createHash('sha256').update(JSON.stringify({sourceId:f.sources[0].id,request})).digest('hex');
+    const alternative = peerRoom(f,request.title);
+    const restarted=f.makeEngine(), service=new PeerMessaging(restarted);
+    const old=await service.send({...input,title},f.bindings[0]);
+    assert.equal(old.duplicate,true);
+    assert.equal(old.discussionId,original.id);
+    assert.equal(old.messageId,result.messageId);
+    assert.equal(restarted.discussions.group(alternative.id).messages.length,0);
+  }
+});
+
+test('a scheduled room pin cannot be redirected to another eligible room with the same two parties',async t=>{
+  const f=fixture(t), first=peerRoom(f,'First'), second=peerRoom(f,'Second');
+  let now=Date.parse('2027-01-01T12:00:00Z');
+  f.engine.clock=()=>now;
+  const request={...f.input,notBefore:'2027-01-01T13:00:00Z',destination:'main',discussionId:second.id};
+  await f.service.send(request,f.bindings[0]);
+  const [receipt]=Object.values(f.engine.store.data.peerMessageReceipts);
+  receipt.discussionId=first.id;
+  now+=3600000;
+  assert.equal(await f.service.releaseDue(),null);
+  assert.equal(receipt.state,'blocked');
+  assert.equal(first.messages.length+second.messages.length,0);
+});
+
+test('a closed direct room between a scheduled post and its route does not wake its former recipient',async t=>{
+  const f=fixture(t), pair=peerRoom(f,'Review');
+  let now=Date.parse('2027-01-01T12:00:00Z');
+  f.engine.clock=()=>now;
+  await f.service.send({...f.input,notBefore:'2027-01-01T13:00:00Z',destination:'main',discussionId:pair.id},f.bindings[0]);
+  now+=3600000;
+  assert.equal((await f.service.releaseDue()).discussionId,pair.id);
+  f.engine.discussions.setPolicy({id:pair.id,agentInitiation:false});
+  await f.service.routeDue(()=>assert.fail('A closed room must not wake an agent'));
+  assert.equal(pair.messages.length,1);
+  assert.deepEqual(f.engine.store.data.pendingScheduledRoutes,{});
+});
+
+function confirmedRequest(f, preview, id = 'confirmed-post-01') {
+  return {id: preview.id, audienceKey: preview.audienceKey, recipientSessionId:f.sources[1].id,
+    destination:'main', nativeTurnId:'unreported', deliveryId:id, text:'Please check this topic.'};
+}
+
+test('confirmed room preview is read-only and reveals only joined visible matches and bounded safe audience metadata', async t=>{
+  const {previewRoomRoute}=await import('../app/room-route.mjs');
+  const f=fixture(t), {engine,bindings,sources}=f;
+  const available=peerRoom(f,'Project A',sources), outside=peerRoom(f,'Project A',sources.slice(1));
+  engine.discussions.post({id:available.id,text:'PRIVATE-ROOM-EXCERPT',deliveryId:'original-owner-note'});
+  const before=structuredClone(engine.store.data);
+  engine.nativeWakeReadiness=()=>({status:'native-hook-armed',transportConnected:true,private:'PRIVATE-MACHINE'});
+  const request={title:' Project A ',recipientSessionId:sources[2].id,limit:1};
+  const first=previewRoomRoute(engine,bindings[0],request);
+  assert.equal(first.status,'ready');
+  assert.equal(first.id,available.id);
+  assert.equal(first.title,'Project A');
+  assert.equal(first.audienceCount,3);
+  assert.equal(first.callerAlias,'@codex1');
+  assert.equal(first.members.length,1);
+  assert.equal(first.nextOffset,1);
+  assert.equal(first.recipient.alias,'@codex2');
+  assert.deepEqual(first.recipient.wakeReadiness,{status:'native-hook-armed',transportConnected:true});
+  assert.equal(first.canPost,true);
+  assert.match(first.audienceKey,/^[a-f0-9]{64}$/);
+  assert.doesNotMatch(JSON.stringify(first),/PRIVATE|fictional-work|synthetic-owner/);
+  const page=previewRoomRoute(engine,bindings[0],{...request,id:available.id,offset:1,limit:2});
+  assert.equal(page.audienceKey,first.audienceKey);
+  assert.equal(page.nextOffset,null);
+  assert.deepEqual(page.members.map(m=>m.alias),['@claude1','@codex2']);
+  assert.throws(()=>previewRoomRoute(engine,bindings[0],{id:outside.id}),{code:'room_route_unavailable'});
+  assert.throws(()=>previewRoomRoute(engine,bindings[0],{title:'project a'}),{code:'room_route_unavailable'});
+  assert.deepEqual(engine.store.data,before);
+  const next=peerRoom(f,available.title);
+  const ambiguous=previewRoomRoute(engine,bindings[0],request);
+  assert.equal(ambiguous.status,'ambiguous');
+  assert.equal(ambiguous.total,2);
+  assert.equal(ambiguous.candidates.length,1);
+  assert.equal(ambiguous.nextOffset,1);
+  assert.equal(ambiguous.audienceKey,undefined);
+  assert.equal(previewRoomRoute(engine,bindings[0],{...request,offset:1}).candidates[0].id,next.id);
+  assert.equal(outside.members.length,2);
+});
+
+test('confirmed room posting binds the sender, room, policy and full roster while unrelated posts preserve audience keys',async t=>{
+  const {previewRoomRoute,postToConfirmedRoom}=await import('../app/room-route.mjs');
+  const f=fixture(t), {engine,bindings,sources}=f, room=peerRoom(f,'Room A'), other=peerRoom(f,'Room B');
+  const preview=()=>previewRoomRoute(engine,bindings[0],{id:room.id});
+  const req=confirmedRequest(f,preview()),post=(arg={},binding=bindings[0])=>postToConfirmedRoom(engine,binding,{...req,...arg});
+  engine.discussions.post({id:room.id,text:'Another note',deliveryId:'ordinary-owner-note'});
+  assert.equal(preview().audienceKey,req.audienceKey);
+  assert.throws(()=>post({id:other.id}),{code:'room_route_audience_changed'});
+  assert.throws(()=>post({recipientSessionId:sources[0].id},bindings[1]),{code:'room_route_audience_changed'});
+  engine.discussions.join({id:room.id},bindings[2]);
+  assert.throws(()=>post(),{code:'room_route_audience_changed'});
+  const fresh=preview();
+  assert.notEqual(fresh.audienceKey,req.audienceKey);
+  engine.discussions.setPolicy({id:room.id,destination:'main'});
+  assert.throws(()=>post({audienceKey:fresh.audienceKey}),{code:'room_route_audience_changed'});
+  engine.discussions.setPolicy({id:room.id,agentInitiation:false});
+  assert.equal(preview().canPost,false);
+  assert.throws(()=>post({audienceKey:preview().audienceKey}),{code:'room_route_initiation_disabled'});
+  engine.grant(sources[2].id,{share:false});
+  assert.throws(preview,{code:'room_route_unavailable'});
+  assert.throws(()=>post(),{code:'room_route_unavailable'});
+  assert.equal(room.messages.length,1);
+  assert.equal(other.messages.length,0);
+});
+
+test('confirmed sends reject malformed selectors, aliases, wrong peers, unknown parents and collisions with ordinary posts',async t=>{
+  const {previewRoomRoute,postToConfirmedRoom}=await import('../app/room-route.mjs');
+  const f=fixture(t), {engine,bindings,sources}=f, {id}=peerRoom(f,'Scoped');
+  const preview=x=>previewRoomRoute(engine,bindings[0],x);
+  for(const bad of [{},null,[],{id,offset:-1},{id,limit:0},{id,limit:21},{id,limit:null},{id,recipientSessionId:''},{id,raw:true},{id:'bad'}])
+    assert.throws(()=>preview(bad),{code:'room_route_invalid'});
+  const request=confirmedRequest(f,preview({id})),post=extras=>postToConfirmedRoom(engine,bindings[0],{...request,...extras});
+  for (const recipientSessionId of [sources[0].id,sources[2].id]) {
+    assert.throws(()=>preview({id,recipientSessionId}),{code:'room_route_recipient_invalid'});
+    assert.throws(()=>post({recipientSessionId}),{code:'room_route_recipient_invalid'});
+  }
+  for(const text of ['@all','Hello @claude1','(@codex2)','@recent(3d)','@topic("A")','@thread('+uuid(1)+')'])
+    assert.throws(()=>post({text}),{code:'room_route_mentions_not_allowed'});
+  for(const bad of [{destination:undefined},{destination:'owner'},{text:' '},{text:'x'.repeat(8001)},{nativeTurnId:''},{deliveryId:'bad'},{audienceKey:'x'},{sessionIds:[]},{title:'Scoped'}])
+    assert.throws(()=>post(bad),{code:'room_route_invalid'});
+  assert.throws(()=>post({replyTo:uuid(91)}),{code:'room_route_reply_unavailable'});
+  const {text,nativeTurnId,deliveryId,destination}=request;
+  engine.discussions.contribute({id,text,nativeTurnId,deliveryId,destination},bindings[0]);
+  assert.throws(()=>post({}),{code:'room_route_delivery_conflict'});
+  assert.equal(engine.discussions.group(id).messages.length,1);
+});
+
+test('confirmed send persists exactly one peer at first save and survives a lost reply without reallocation',async t=>{
+  const {previewRoomRoute,postToConfirmedRoom}=await import('../app/room-route.mjs');
+  const f=fixture(t),{engine,bindings,sources}=f, room=peerRoom(f,'Scoped',sources);
+  engine.discussions.contribute({id:room.id,text:'Previous note',nativeTurnId:'unreported',deliveryId:'previous-note'},bindings[2]);
+  const request={...confirmedRequest(f,previewRoomRoute(engine,bindings[0],{id:room.id})),replyTo:room.messages[0].id};
+  const save=engine.store.save.bind(engine.store);
+  engine.store.save=()=>{save();throw Error('after first room save');};
+  assert.throws(()=>postToConfirmedRoom(engine,bindings[0],request),/after first room save/);
+  const restored=f.makeEngine();
+  const retry=change=>postToConfirmedRoom(restored,bindings[0],{...request,...change});
+  const {group,message,duplicate}=retry({});
+  assert.equal(duplicate,true);
+  assert.equal(group.messages.length,2);
+  assert.equal(message.replyTo,request.replyTo);
+  assert.equal(message.deliveryClass,'work-request');
+  assert.deepEqual(message.targets,[{sessionId:sources[1].id,alias:'claude1',status:'connecting-native-agent'}]);
+  assert.deepEqual(JSON.parse(message.wire.metadata.targets),[sources[1].id]);
+  assert.equal(message.routing,undefined);
+  for (const update of [{text:'Changed'},{nativeTurnId:'another-turn'},{recipientSessionId:sources[2].id},{destination:'side'},{replyTo:undefined}])
+    assert.throws(()=>retry(update),{code:'room_route_delivery_conflict'});
+  assert.throws(()=>restored.discussions.contribute(request,bindings[0]),/reused/);
+  const later=retry({deliveryId:'confirmed-post-02',replyTo:undefined}),delivered=[];
+  assert.equal(later.duplicate,false);
+  const adapters={channels:{isConnected:()=>true,deliver:async r=>{delivered.push(r.sessionId);return {status:'synthetic-delivered'};}},
+    codexAgents:{dispatch:()=>assert.fail('Unexpected additional target')}};
+  await routeConversation(restored,adapters,later.group,later.message);
+  await routeConversation(restored,adapters,later.group,later.message);
+  assert.deepEqual(delivered,[sources[1].id]);
+  assert.equal(retry({deliveryId:'confirmed-post-02',replyTo:undefined}).duplicate,true);
+});
+
+test('confirmed sends cannot retarget across rooms or bypass a changed sharing rule, even during another send',async t=>{
+  const {previewRoomRoute,postToConfirmedRoom}=await import('../app/room-route.mjs');
+  const f=fixture(t), {engine,bindings,sources}=f;
+  const a=peerRoom(f,'Project A',sources), b=peerRoom(f,'Project B',sources);
+  const preview=id=>previewRoomRoute(engine,bindings[0],{id});
+  const input=confirmedRequest(f,preview(a.id));
+  let finish;
+  const gate=new Promise(resolve=>{finish=resolve;});
+  const calls=[];
+  const adapters={channels:{isConnected:()=>true,deliver:async r=>{
+    calls.push(r.sessionId);await gate;return {status:'synthetic-delivered'};
+  }},codexAgents:{dispatch:()=>assert.fail('Unexpected additional target')}};
+  async function send() {
+    const result=postToConfirmedRoom(engine,bindings[0],input);
+    if (!result.duplicate) await routeConversation(engine,adapters,result.group,result.message);
+    return result;
+  }
+  const first=send(), second=await send();
+  assert.equal(second.duplicate,true);
+  assert.throws(()=>postToConfirmedRoom(engine,bindings[0],confirmedRequest(f,preview(b.id))),{code:'room_route_delivery_conflict'});
+  finish();
+  assert.equal((await first).message.id,second.message.id);
+  assert.deepEqual(calls,[sources[1].id]);
+  assert.equal(a.messages.length,1);
+  assert.equal(b.messages.length,0);
+  engine.grant(sources[1].id,{retrieve:false});
+  assert.throws(()=>postToConfirmedRoom(engine,bindings[0],input),{code:'room_route_unavailable'});
+  assert.throws(()=>preview(a.id),{code:'room_route_unavailable'});
+});
+
+test('a shared room and a direct room with the same title require an exact ID in either order',async t=>{
+  for(const groupFirst of [true,false]){
+    const f=fixture(t);
+    const title='Design review';
+    if(groupFirst)peerRoom(f,title,f.sources);
+    const pair=peerRoom(f,title);
+    if(!groupFirst)peerRoom(f,title,f.sources);
+    const request={...f.input,title};
+    await assert.rejects(f.service.send(request,f.bindings[0]),{code:'peer_discussion_ambiguous'});
+    assert.equal(Object.keys(f.engine.store.data.peerMessageReceipts).length,0);
+    assert(f.engine.store.data.discussions.every(g=>g.messages.length===0));
+    const sent=await f.service.send({...request,discussionId:pair.id},f.bindings[0]);
+    assert.equal(sent.discussionId,pair.id);
+    assert.equal(pair.messages.length,1);
+  }
+});
+
+test('switching between direct and confirmed room tools cannot duplicate a delivery, even during peer lookup',async t=>{
+  const {previewRoomRoute,postToConfirmedRoom}=await import('../app/room-route.mjs');
+  for(const order of ['direct','confirmed','concurrent']){
+    const f=fixture(t), {engine,bindings,input,service}=f;
+    const room=peerRoom(f,'Review'), binding=bindings[0];
+    const {audienceKey}=previewRoomRoute(engine,binding,{id:room.id});
+    const {sessionId,...fields}=input;
+    const direct=()=>service.send({...input,destination:'main',discussionId:room.id},binding);
+    const confirmed=()=>postToConfirmedRoom(engine,binding,{...fields,id:room.id,audienceKey,
+      recipientSessionId:sessionId,destination:'main'});
+    if(order==='direct'){
+      await direct();
+      assert.throws(confirmed,{code:'room_route_delivery_conflict'});
+    }else{
+      const pending=order==='concurrent'?direct():null;
+      confirmed();
+      await assert.rejects(pending??direct(),{code:'peer_delivery_id_conflict'});
+    }
+    assert.equal(room.messages.length,1);
+  }
+});

@@ -1,9 +1,9 @@
 import {quietReasons} from './delivery-policy.mjs';
 // Pure projection of original room targets. No copy of the message or provider diagnostics.
-const replied = new Set(['native-agent-replied','native-participant-contributed']);
+const replied = new Set(['native-agent-replied','native-participant-contributed','recipient replied; not dispatched']);
 const accepted = new Set(['queued-awaiting-reply','steered-awaiting-reply','delivered-to-native-transport','queued','steered']);
 const uncertain = new Set(['uncertain-native-transport','native-reply-uncertain','side-chat-reply-unconfirmed','side-chat-submitting','dispatch-allocated','dispatching','uncertain','prepared']);
-const pending = new Set(['connecting-native-agent','awaiting-native-reply','native-reply-pending']);
+const pending = new Set(['waiting-for-quiet-interval','connecting-native-agent','awaiting-native-reply','native-reply-pending']);
 const preflight = new Set(['native-agent-unavailable','waiting-for-native-delivery-capacity','native agent unavailable or access changed','not-dispatched']);
 const turnStates=new Map([['running','turn-running'],['completed','turn-complete'],['failed','turn-failed']]);
 
@@ -22,15 +22,18 @@ export function deliveryState(target,effect={},receipt={},channel={}) {
   // Steering may record an unrelated, already running turn even before dispatch.
   if(receipt.deliveryMode==='queue'&&receipt.nativeTurnId&&turnStates.has(receipt.status))return turnStates.get(receipt.status);
   if(states.some(s=>accepted.has(s))||records.some(row=>row.queuedSubmissionId||row.acceptedAt))return 'accepted';
+  if(states.includes('notification-cancelled; not dispatched')||target.nativeQueue?.state==='cancelled')return 'cancelled';
   if(states.includes('available-in-native-inbox')){
     if(['uncertain','submitting'].includes(target.nativeQueue?.state))return 'unknown';
     if(target.nativeQueue?.exactFetch)return 'fetched';
     if(target.nativeQueue?.state==='accepted')return 'accepted';
     if(target.nativeQueue?.state==='pending')return 'pending';
+    if(target.nativeQueue?.state==='held'&&Object.hasOwn(quietReasons,target.nativeQueue.reason))return 'digest';
     return 'inbox';
   }
   if(records.some(row=>row.uncertainOutcome||row.nativeTurnId)||states.some(s=>uncertain.has(s)))return 'unknown';
   if(states.includes('held-for-digest'))return 'digest';
+  if(states.includes('message fetched; not dispatched'))return 'fetched';
   if(states.includes('side-chat-unavailable'))return 'side-unavailable';
   if(states.includes('waiting-for-native-transport'))return 'waiting';
   if(states.some(s=>pending.has(s)))return 'pending';
@@ -46,9 +49,10 @@ const reasons={
  native_queue_required:'Quiet delivery requires the native queue',native_proxy_disconnected:'Native proxy disconnected',native_rpc_timeout:'Native request timed out',
  native_websocket_handshake_failed:'Native connection handshake failed',companion_update_deferred:'Companion update in progress'
 };
-export function reviewDeliveries(engine,hub,{requestId,limit=30,offset=0,attentionOnly=false}={}) {
+export function reviewDeliveries(engine,hub,{requestId,limit=30,offset=0,attentionOnly=false,queue}={}) {
   const profile=engine.workspace.index?.profile;
   if(!profile?.active||profile.policy!=='local-retrieval')throw Error('Active retrieval workspace required');
+  if(queue!==undefined&&(attentionOnly||!['waiting','digest'].includes(queue)))throw Error('Invalid delivery window');
   if(typeof attentionOnly!=='boolean'||!Number.isInteger(limit)||limit<1||limit>100||!Number.isSafeInteger(offset)||offset<0)throw Error('Invalid delivery window');
   const readable=m=>{
     if(!engine.discussions.allowed(m))return false;
@@ -81,11 +85,17 @@ export function reviewDeliveries(engine,hub,{requestId,limit=30,offset=0,attenti
       const matchingChannel=channel?.requestId===target.requestId&&channel.discussionId===room.id&&channel.messageId===m.id&&channel.nativeThreadId===member.nativeThreadId&&channel.sessionId===member.sessionId;
       const replyMessageId=answers.get(m.id)?.get(member.sessionId);
       const state=replyMessageId?'replied':(receipt&&!r)||(channel&&!matchingChannel)?'unknown':deliveryState(target,e,r,channel);
-      if(attentionOnly&&['replied','accepted','fetched','inbox','digest','turn-running'].includes(state))continue;
+      if(attentionOnly&&['replied','accepted','fetched','inbox','digest','turn-running','cancelled'].includes(state))continue;
+      if(queue==='digest'&&state!=='digest')continue;
+      if(queue==='waiting'&&state!=='waiting'&&!(state==='pending'&&
+        (target.status==='waiting-for-quiet-interval'||target.nativeQueue?.state==='pending')))continue;
+      const retryAt=target.nativeQueue?.retryAt??target.retryAt;
+      const waiting=state!=='pending'?null:target.waitingForHook?'Waiting for the native listener to reconnect':
+        Number.isSafeInteger(retryAt)?'Quiet interval. Next check at or after '+new Date(retryAt).toISOString():null;
       const entry={roomId:room.id,room:room.title,messageId:m.id,requestId:target.requestId,
         recipient:member.alias??member.provider,provider:member.provider,at:m.at,state,workExecution:'not-attested',
         ...(replyMessageId?{replyMessageId}:{}),
-        reason:state==='digest'?(quietReasons[target.reasonCode]??'Held for the room digest'):state==='not-sent'?(reasons[e?.reasonCode??target.reasonCode]??'Not submitted to the native client'):null,
+        reason:waiting??(state==='digest'?(quietReasons[target.nativeQueue?.reason??target.reasonCode]??'Held for the room digest'):state==='not-sent'?(reasons[e?.reasonCode??target.reasonCode]??'Not submitted to the native client'):null),
         destination:target.destination??e?.destination??m.destination??room.policy?.destination??'side'};
       list.push(entry);
     }

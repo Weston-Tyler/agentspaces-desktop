@@ -213,7 +213,7 @@ test("MCP protocol advertises source and group tools and preserves native reques
   const client = new Client({ name: "fixture-native-bootstrap-client", version: "1" }), [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
   await bootstrap.server.connect(serverTransport); await client.connect(clientTransport);
   const advertised = (await client.listTools()).tools;
-  assert.equal(advertised.length, 50);
+  assert.equal(advertised.length, 53);
   assert.equal(advertised.find(t=>t.name==='search_historical_findings').annotations.readOnlyHint,true);
   assert.equal(advertised.find(t=>t.name==='read_historical_finding').annotations.readOnlyHint,true);
   const briefTool=advertised.find(tool=>tool.name==="read_workstream_brief");assert.equal(briefTool.annotations.readOnlyHint,true);assert.deepEqual(briefTool.inputSchema.required,["entryId"]);
@@ -314,6 +314,42 @@ test("Claude hook emits only current room changes for each native session across
     const state = await readFile(join(file.parentPath, file.name), "utf8");
     assert.doesNotMatch(state, /Private synthetic/);
     assert(!state.includes(deviceToken) && !state.includes(scopedToken));
+  }
+});
+test("Windows hook file contention retries only the private replacement and preserves the previous record on failure", async t => {
+  const { root } = await setup();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { saveHookJson, privateFile } = await import("../app/native-session-hook.mjs");
+  const { rename } = await import("node:fs/promises");
+  const path = join(root, "binding.json");
+  const previous = { nativeThreadId: UUID, provisional: true };
+  const next = { ...previous, provisional: false };
+  await writeFile(path, JSON.stringify(previous), { mode: 0o600 });
+  const blocked = code => Object.assign(new Error("sharing conflict"), { code });
+  const temps = new Set();
+  let calls = 0;
+  await saveHookJson(path, next, {
+    platform: "win32",
+    renameImpl: async (temp, dest) => {
+      temps.add(temp);
+      assert.equal(dest, path);
+      assert.deepEqual(await privateFile(path), previous);
+      assert.deepEqual(await privateFile(temp), next);
+      const code = ["EPERM", "EACCES", "EBUSY"][calls++];
+      if (code) throw blocked(code);
+      await rename(temp, dest);
+    },
+  });
+  assert.equal(calls, 4);
+  assert.equal(temps.size, 1);
+  for (const [platform, code, attempts] of [["win32", "EPERM", 5], ["win32", "ENOSPC", 1], ["linux", "EACCES", 1]]) {
+    calls = 0;
+    await assert.rejects(saveHookJson(path, previous, {
+      platform, renameImpl: async () => { calls++; throw blocked(code); },
+    }), { code });
+    assert.equal(calls, attempts);
+    assert.deepEqual(await privateFile(path), next);
+    assert.deepEqual((await readdir(root)).filter(name => name.endsWith(".tmp")), []);
   }
 });
 test("Overlapping Claude hooks share a private checkpoint and cannot replay a damaged one", async t => {
@@ -574,12 +610,19 @@ test('connection errors distinguish an undispatched operation from an uncertain 
  assert.match((await second.callToolSafe(req)).content[0].text,/reconcile its exact delivery ID/);await second.server.close();
 });
 test('peer ambiguity and lane paging errors stay actionable without exposing private diagnostics',async t=>{
- const {scopedRequest}=await import('../app/native-session-hook.mjs');let code='peer_native_identity_ambiguous';
- const server=http.createServer((req,res)=>{req.resume();res.writeHead(400,{'Content-Type':'application/json'});res.end(JSON.stringify({code,error:'private provider detail'}));});
+ const {scopedRequest}=await import('../app/native-session-hook.mjs');let code='peer_native_identity_ambiguous', status=400;
+ const server=http.createServer((req,res)=>{req.resume();res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify({code,error:'private provider detail'}));});
  await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
  const address='http://127.0.0.1:'+server.address().port,config={address,authority:new URL(address).host,token:scopedToken};
  await assert.rejects(scopedRequest(config,'/api/agent/message',{}),{code:'peer_native_identity_ambiguous'});
  await assert.rejects(scopedRequest(config,'/api/discover',{}),{code:'scoped_registration_or_tool_denied'});
+ for(code of ['peer_discussion_ambiguous','peer_discussion_requires_contribution','peer_discussion_no_longer_eligible']){
+  await assert.rejects(scopedRequest(config,'/api/agent/message',{}),{code});
+  await assert.rejects(scopedRequest(config,'/api/discover',{}),{code:'scoped_registration_or_tool_denied'});
+ }
+ status=403;
+ await assert.rejects(scopedRequest(config,'/api/agent/message',{}),{code:'scoped_registration_or_tool_denied'});
+ status=400;
  code='lane_cursor_invalid';await assert.rejects(scopedRequest(config,'/api/lanes/list',{}),{code:'lane_cursor_invalid'});
  code='private_provider_failure';await assert.rejects(scopedRequest(config,'/api/agent/message',{}),{code:'scoped_registration_or_tool_denied'});
 });
@@ -614,4 +657,36 @@ test('machine setup refusals retain safe codes only on the machine endpoint',asy
  const f=await setup('codex'),bootstrap=await createNativeBootstrap({configPath:f.configPath,requestImpl:async(config,path)=>{if(path==='/api/native/register')return {participantConfig:f.participantConfig};throw Object.assign(Error('private host details'),{code:'machine_configuration_required'});}});
  const response=await bootstrap.callToolSafe({params:{name:'change_machine_request',arguments:{action:'machine_request',machineId:'example-host',title:'Check',deliveryId:'machine-hint-0001'},_meta:{threadId:UUID}}});
  assert.equal(response.isError,true);assert.match(response.content[0].text,/Registration succeeded/);assert.match(response.content[0].text,/no configured machine/);assert(!JSON.stringify(response).includes('private host details'));await bootstrap.server.close();
+});
+
+test('room and delivery tools are available on every native participant without widening native channel access',async t=>{
+  for (const provider of ['codex','claude','antigravity','grok']) {
+    const {configPath}=await setup(provider);
+    const bootstrap=await createNativeBootstrap({configPath,requestImpl:()=>assert.fail('No contact during discovery')});
+    t.after(()=>bootstrap.server.close());
+    const names=bootstrap.listTools().map(tool=>tool.name);
+    for (const name of ['preview_room_route','post_to_confirmed_room','manage_message_delivery']) assert.ok(names.includes(name),provider+' '+name);
+    assert.equal(names.includes('reply_native_channel'),provider==='claude');
+  }
+});
+
+test('room and delivery errors stay bound to their endpoints and never override access refusals',async t=>{
+  const {scopedRequest}=await import('../app/native-session-hook.mjs');
+  let code,status;
+  const server=http.createServer((req,res)=>{req.resume();res.writeHead(status,{'Content-Type':'application/json'});res.end(JSON.stringify({code,error:'fixture private detail'}));});
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>new Promise(r=>server.close(r)));
+  const address='http://127.0.0.1:'+server.address().port, config={address,authority:new URL(address).host,token:scopedToken};
+  for(const [path,codes] of [
+    ['/api/discussions/preview-route',['room_route_invalid','room_route_unavailable','room_route_recipient_invalid']],
+    ['/api/discussions/post-confirmed',['room_route_invalid','room_route_unavailable','room_route_recipient_invalid','room_route_audience_changed','room_route_initiation_disabled','room_route_mentions_not_allowed','room_route_reply_unavailable','room_route_delivery_conflict','room_route_full']],
+    ['/api/agent/delivery',['delivery_lookup_invalid','delivery_unavailable','delivery_not_cancellable']],
+  ]) {
+    status=400;
+    for (code of codes) {
+      await assert.rejects(scopedRequest(config,path,{}),{code});
+      await assert.rejects(scopedRequest(config,'/api/discover',{}),{code:'scoped_registration_or_tool_denied'});
+    }
+    status=403;
+    await assert.rejects(scopedRequest(config,path,{}),{code:'scoped_registration_or_tool_denied'});
+  }
 });

@@ -7,7 +7,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
-import { nativeEvidenceJson, inspectProcess, privateFile, readDeviceConfig, resolveClaudeSource, scopedRequest, nativeUuid, bootstrapConfigPath, retryableNativeRegistration } from "./native-session-hook.mjs";
+import { participantActionHint, nativeEvidenceJson, inspectProcess, privateFile, readDeviceConfig, resolveClaudeSource, scopedRequest, nativeUuid, bootstrapConfigPath, retryableNativeRegistration } from "./native-session-hook.mjs";
 const fail = code => Object.assign(new Error(code), { code });
 const query = z.string().max(200).default("");
 const continuationKind=z.enum(['analysis','implementation','tests','documentation','push','merge','deploy','devices','provisioning','other']);
@@ -96,7 +96,41 @@ const profileText = max=>z.string().min(1).max(max).regex(/^(?=.*\S)[^\x00-\x1f\
 const scheduledTime = z.string().max(24).datetime().regex(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/)
   .describe('Future UTC timestamp with seconds or milliseconds ending in Z. Requires destination main.');
 const deliveryHelp = 'Side delivery is read-only and cannot wake an idle Antigravity chat. Use destination main to request a work-thread notification under native permissions. Check willStartTurn (false for no main wake now, null for unconfirmed) and wakeBudget when present. Delivery never proves work started. Reuse deliveryId on retries.';
+export function directRoomHint(code) {
+  switch (code) {
+    case 'peer_discussion_ambiguous':
+      return 'Several rooms match. Use discover_group_discussions and pass the exact discussionId.';
+    case 'peer_discussion_requires_contribution':
+      return 'For a shared group, check its audience and use contribute_to_discussion with the room id.';
+    case 'peer_discussion_no_longer_eligible':
+      return 'Use discover_group_discussions to check the room id, exact title, peer and access before sending again.';
+  }
+}
+const roomRecipient=z.string().min(1).max(300).refine(s=>s.trim()===s);
+const pageOffset=z.number().int().nonnegative().optional();
 export const participantDeliveryTools = {
+  preview_room_route: {
+    path:'/api/discussions/preview-route',
+    description:'Preview a joined room by id or exact title. Review who can read it, select one recipientSessionId and check canPost. Resolve ambiguous titles by id. Nothing is posted or woken.',
+    schema:z.object({id:z.string().uuid().optional(),title:z.string().max(80).regex(/\S/).optional(),
+      recipientSessionId:roomRecipient.optional(),offset:pageOffset,limit:z.number().int().min(1).max(20).optional()})
+      .strict().refine(x=>x.id!==undefined||x.title!==undefined,'Supply id or title.'),
+  },
+  post_to_confirmed_room: {
+    path:'/api/discussions/post-confirmed',write:true,
+    description:'Everyone in the room can read this message. Request a notification for one recipientSessionId. Use the id and audienceKey from preview_room_route after reviewing the audience. Set destination explicitly. Omit typed mentions and selectors. '+deliveryHelp,
+    schema:z.object({...messageFields,id:z.string().uuid(),audienceKey:z.string().regex(/^[a-f0-9]{64}$/),
+      recipientSessionId:roomRecipient,text:z.string().max(8000).regex(/\S/).refine(s=>!/(^|[^\w])@[\w-]/.test(s),'Remove typed mentions and selectors.'),
+      nativeTurnId:z.string().max(200).regex(/\S/),destination:z.enum(['side','main']),replyTo:z.string().uuid().optional()}).strict(),
+  },
+  manage_message_delivery: {
+    path:'/api/agent/delivery',write:true,
+    description:'List your own waiting notifications, filter by discussionId or inspect a sent message by discussionId and messageId. Set cancel=true with both IDs and no offset to cancel only a pending cooldown or unclaimed Antigravity notification. The room message stays. No resend or interruption.',
+    schema:z.object({discussionId:z.string().uuid().optional(),messageId:z.string().uuid().optional(),cancel:z.boolean().optional(),
+      offset:pageOffset,limit:z.number().int().min(1).max(50).optional()}).strict()
+      .refine(x=>!x.messageId||!!x.discussionId,'Supply discussionId with messageId.')
+      .refine(x=>!x.cancel||!!x.messageId&&!x.offset,'Cancellation requires discussionId and messageId, with no offset.'),
+  },
   read_wake_budget: {
     path:'/api/agent/wake-budget',
     description:'Read the shared daily allowance and one receiving chat’s remaining notifications, UTC reset and cooldown. Defaults to this chat. Supply an exact permitted sessionId for a peer. Antigravity native queue limits still apply with peer limits off. No reservation, route check, wake or billing estimate.',
@@ -116,10 +150,10 @@ export const participantDeliveryTools = {
   },
   message_agent_thread: {
     path:'/api/agent/message', write:true,
-    description:'Message one connected peer by sessionId or nativeThreadId. Creates or reuses a group. For an explicit main request, optional notBefore schedules up to seven days ahead in UTC. The companion rechecks grants and limits when due. Check or cancel with manage_scheduled_message. '+deliveryHelp,
+    description:'Message one connected peer by sessionId or nativeThreadId. Pin a direct room with discussionId. An exact title selects a matching direct room or names a new one. Direct rooms allow other eligible agents to join. If both are supplied they must match. Use contribute_to_discussion for shared groups. For an explicit main request, optional notBefore schedules up to seven days ahead in UTC. The companion rechecks grants and limits when due. Check or cancel with manage_scheduled_message. '+deliveryHelp,
     schema:z.object({...messageFields, sessionId:z.string().min(1).max(300).optional(), nativeThreadId:z.string().uuid().optional(),
       host:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/).optional(), provider:z.enum(['codex','claude','grok','antigravity']).optional(),
-      title:z.string().min(1).max(80).optional(), notBefore:scheduledTime.optional()}).strict()
+      discussionId:z.string().uuid().optional(), title:z.string().max(80).regex(/\S/).optional(), notBefore:scheduledTime.optional()}).strict()
       .refine(args=>(args.sessionId!==undefined)!==(args.nativeThreadId!==undefined),'Choose exactly one sessionId or nativeThreadId.')
       .refine(args=>args.notBefore===undefined||args.destination==='main','Scheduling requires explicit destination main.'),
   },
@@ -260,7 +294,7 @@ export async function createNativeBootstrap({ configPath = process.env.AGENTSPAC
       return {content:[{type:'text',text:redact(inboxMonitor(binding),binding)}]};
     }
     if(tool.path===businessRoute)args={...args,action:tool.action};
-    let value;try{value=await requestImpl(scoped,tool.path,args);}catch(error){error.deliveryUncertain=tool.write===true&&['scoped_transport_unavailable','scoped_transport_timeout'].includes(error.code);throw error;}
+    let value;try{value=await requestImpl(scoped,tool.path,args);}catch(error){error.deliveryUncertain=tool.write===true&&(tool.path!=='/api/agent/delivery'||args.cancel===true)&&['scoped_transport_unavailable','scoped_transport_timeout'].includes(error.code);throw error;}
     if(request.params.name==='ensure_native_connection'&&channel){
       const optionalChannel=await channel.ensure();
       value.inbound=value.readiness?.hookWakeConfigured?{status:value.readiness.status,transportConnected:value.readiness.transportConnected,transportKind:'async-hook',nativeAcceptance:'not-attested',activeSessionReloaded:false,optionalChannel}:optionalChannel;
@@ -308,9 +342,14 @@ export async function createNativeBootstrap({ configPath = process.env.AGENTSPAC
         peer_delivery_id_conflict:'That deliveryId belongs to a different request. Reconcile the original receipt before sending anything new.',
       };
       const name=request.params?.name;
-      let coordinationHint=coordinationHints[code];
+      let coordinationHint=participantActionHint(activeTools[name]?.path,code) ?? coordinationHints[code];
+      if(name==='message_agent_thread')coordinationHint ??= directRoomHint(code);
       if(code==='bounded_native_tool_arguments_required' && request.params.arguments?.notBefore!==undefined)
         coordinationHint='Only message_agent_thread with explicit destination main accepts notBefore. Use one target and a UTC time ending in Z. Nothing was dispatched.';
+      if (code==='bounded_native_tool_arguments_required' && name==='post_to_confirmed_room')
+        coordinationHint='Use the previewed id, audienceKey and one recipientSessionId. Supply an explicit destination, text without mentions, nativeTurnId and deliveryId.';
+      if (error.deliveryUncertain && name==='manage_message_delivery' && request.params.arguments?.cancel===true)
+        coordinationHint='Check manage_message_delivery with the same two IDs and omit cancel to reconcile the result.';
       if(error.deliveryUncertain && (name==='manage_scheduled_message' || name==='message_agent_thread' && request.params.arguments?.notBefore!==undefined))
         coordinationHint='The result was not observed. Use manage_scheduled_message with the original deliveryId and omit cancel to reconcile before retrying.';
       if(coordinationHint)return {isError:true,content:[{type:'text',text:code+': '+coordinationHint}]};

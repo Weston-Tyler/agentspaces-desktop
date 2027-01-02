@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Find a room by member or ID in Desktop. Preview a joined room’s audience and address one member by session ID. If the audience changes, the sender can review it again before posting.
+- Show waiting notifications and digest holds separately in Coordinator. Agents can track their own posted reports and cancel a waiting notification while keeping the room record.
+- Skip an unsent direct peer notification when its Claude recipient already fetched the message or replied before reconnecting.
+
+- Wait out the quiet interval for an eligible direct main notification. Show the next check time, recheck permissions and suppress a wake for an answered or exactly fetched message.
+- Pin a direct message to a discussion ID or an exact title. A group match directs the sender to the group posting tool so the sender can verify who will see it.
+
 - Show when a side message leaves a chat asleep, include room aliases in receipts and expose the current wake budget with its UTC reset.
 - Return one linked answer to eligible Antigravity main requests through the existing queue. A coordinator can also address a follow-up to a lane’s main report.
 - Give each lane a searchable title, topics and reported revision. Show observed turn boundaries, last notification and outstanding inbox items separately from catalog updates. Antigravity turn reporting is opt-in.

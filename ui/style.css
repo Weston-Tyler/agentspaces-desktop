@@ -970,8 +970,42 @@ pre {
   font-size: 17px;
   margin-bottom: 18px;
 }
+.channel-search {
+  margin-top: 16px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+.channel-matches:not(:empty) {
+  display: block;
+  padding: 10px 6px 2px;
+}
+.channel-list {
+  max-height: 56vh;
+  overflow-y: auto;
+}
+.channel[hidden] {
+  display: none;
+}
+.room-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.room-identifier {
+  width: min(39ch, 100%);
+  min-width: 0;
+  border: 0;
+  padding: 4px;
+  background: transparent;
+  color: inherit;
+  font: 12px ui-monospace, monospace;
+}
 .channel {
   display: block;
+  overflow-wrap: anywhere;
+  white-space: normal;
   text-align: left;
   width: 100%;
   border: 0;

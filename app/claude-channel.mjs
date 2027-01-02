@@ -4,7 +4,8 @@ import WebSocket from "ws";
 import { z } from "zod";
 import { pathToFileURL } from "node:url";
 import { request } from "node:http";
-import { registerBusinessTools } from "./native-bootstrap-mcp.mjs";
+import { participantActionHint } from "./native-session-hook.mjs";
+import { participantDeliveryTools, registerBusinessTools } from "./native-bootstrap-mcp.mjs";
 import { evidenceJson } from "./agent-evidence.mjs";
 
 // Fetch can discard a supplied Host header. SSH port aliases need the exact
@@ -32,9 +33,18 @@ export async function startClaudeChannel({ address = process.env.AGENTSPACES_URL
   async function call(path, data) {
     const response = await fetchImpl(address + path, { method: "POST", headers: { Host: authority, Authorization: "Bearer " + token, "Content-Type": "application/json" }, body: JSON.stringify(data), signal: AbortSignal.timeout(12000) });
     const value = await response.json();
-    return { ...(response.ok ? {} : { isError: true }), content: [{ type: "text", text: response.ok ? evidenceJson(value) : "Scoped channel request denied" }] };
+    const hint = [400,409].includes(response.status) && participantActionHint(path,value.code);
+    return { ...(response.ok ? {} : { isError: true }), content: [{ type: "text", text: response.ok ? evidenceJson(value) : hint ? value.code + ": " + hint : "Scoped channel request denied" }] };
   }
   registerBusinessTools(server,call);
+  // Keep the dedicated channel on the same participant schemas as the
+  // managed connector. Room posts remain bound to its own source token.
+  for (const name of ['preview_room_route','post_to_confirmed_room','manage_message_delivery','read_wake_budget']) {
+    const tool=participantDeliveryTools[name];
+    server.registerTool(name,{description:tool.description,inputSchema:tool.schema,
+      annotations:{readOnlyHint:!tool.write,destructiveHint:false,openWorldHint:false}},
+      args=>call(tool.path,tool.schema.parse(args)));
+  }
   server.registerTool("reply", {
     description: "Contribute a reply to the exact received request in this participant's shared discussion. A linked answer may notify the requester under room policy. It cannot approve native tools.",
     inputSchema: z.object({ requestId: z.string().min(8).max(128), discussionId: z.string().uuid(), text: z.string().min(1).max(8000), nativeTurnId: z.string().min(1).max(200).optional(), deliveryId: z.string().regex(/^[a-zA-Z0-9-]{8,100}$/) }).strict(),

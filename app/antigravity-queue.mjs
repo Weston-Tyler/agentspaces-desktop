@@ -38,6 +38,7 @@ export function noteAntigravityFetch(engine, binding, reference) {
   if(q.state==='pending'||q.state==='held'){
     q.state='fetched';
     delete q.reason;
+    delete q.retryAt;
   }
   // Keep the in-memory guard on a save failure. Never fail a completed read
   // or let a storage error in the HTTP finish handler take down the service.
@@ -161,18 +162,23 @@ export function createAntigravityQueue(engine,{threads,host,enabledAt,newChats})
     for(const [requestId,entry] of pending){
       if(late())return null;
       const {group,message,target}=entry;
-      pending.delete(requestId);
       const q=target.nativeQueue;
-      if(q?.state!=='pending'||q.enabledAt!==enabledAt)continue;
+      if(q?.state!=='pending'||q.enabledAt!==enabledAt){pending.delete(requestId);continue;}
+      // Keep the original inbox item and queue position across polls. A
+      // cooldown never blocks another recipient or creates a reservation.
+      if(q.retryAt>now() && q.retryAt<Date.parse(message.at)+ttl)continue;
       const source=eligible(group,message,target);
       if(!source||q.digest!==messageReference(group,message).sha256||requestId!==target.requestId){
+        pending.delete(requestId);
+        delete q.retryAt;
         q.state='held';q.reason='scope-or-message-changed';store.save();continue;
       }
       const check={...target};
       // Persist the reservation and the in-flight state in a single save.
       // No reference has left this process if that save fails.
-      if(late()){pending.set(requestId,entry);return null;}
-      const previous=q.at;
+      if(late())return null;
+      const previous={...q};
+      delete q.retryAt;
       q.state='submitting';q.at=now();
       let admitted;
       try{
@@ -182,12 +188,22 @@ export function createAntigravityQueue(engine,{threads,host,enabledAt,newChats})
           const at=target.wakeException.at;
           if(now()<at||now()-at>=60000||!store.data.deliveryPolicy?.reservations?.some(
             r=>r.requestId===requestId&&r.at===at)){
-            q.state='held';q.reason='one-time-wake-expired';store.save();continue;
+            q.state='held';q.reason='one-time-wake-expired';store.save();pending.delete(requestId);continue;
           }
           store.save();admitted=true;
-        }else admitted=admitPeerWake(engine,message,check,{requireBudget:true});
+        }else admitted=admitPeerWake(engine,message,check,{requireBudget:true,deferCooldown:!!message.source?.sessionId});
+        if(!admitted && check.status==='waiting-for-quiet-interval' && check.retryAt<Date.parse(message.at)+ttl){
+          q.state='pending';q.retryAt=check.retryAt;
+          store.save();
+          continue;
+        }
+      }catch(error){
+        // Nothing was handed to the helper. Restore the pending receipt
+        // exactly, including any earlier deadline, for the next poll.
+        target.nativeQueue=previous;
+        throw error;
       }
-      catch(error){q.state='pending';q.at=previous;pending.set(requestId,entry);throw error;}
+      pending.delete(requestId);
       if(!admitted){
         q.state='held';q.reason=check.reasonCode;store.save();continue;
       }

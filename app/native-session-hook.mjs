@@ -1,4 +1,4 @@
-import { readFile, lstat, readlink, mkdir, writeFile, rename, readdir, realpath, unlink } from "node:fs/promises";
+import { open, readFile, lstat, readlink, mkdir, writeFile, rename, readdir, realpath, unlink } from "node:fs/promises";
 import { resolve, dirname, join, basename, posix, win32 } from "node:path";
 import { createHash, createHmac, timingSafeEqual, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -10,6 +10,36 @@ export const nativeUuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f
 const fail = code => Object.assign(new Error(code), { code });
 export const retryableNativeRegistration = error => ['source_pending', 'scoped_transport_unavailable', 'scoped_transport_timeout'].includes(error?.code);
 const publicDiscussionErrors=new Set(['discussion_source_unavailable','discussion_participant_required','discussion_retrieval_denied','discussion_sharing_denied','discussion_self_registration_disabled','discussion_member_limit','discussion_page_invalid','discussion_cursor_invalid','discussion_cursor_stale','discussion_page_record_too_large','discussion_message_unavailable','discussion_message_changed']);
+// Only expose a bounded remediation for the operation that produced it.
+// This module travels with the native helpers and is also used by fixed MCP.
+const previewHints = {
+  room_route_invalid:'Supply a room id or an exact title. Use limit 1–20 and a nonnegative offset.',
+  room_route_unavailable:'Choose a currently joined room with discover_group_discussions.',
+  room_route_recipient_invalid:'Select one current peer in the room by recipientSessionId.',
+};
+const participantActionHints = {
+  '/api/discussions/preview-route':previewHints,
+  '/api/discussions/post-confirmed':{
+    ...previewHints,
+    room_route_invalid:'Supply the previewed id, audienceKey, recipientSessionId, message identifiers and explicit destination.',
+    room_route_audience_changed:'Use preview_room_route again and review the current audience before posting.',
+    room_route_initiation_disabled:'The room does not allow this opening post. Check its current policy.',
+    room_route_mentions_not_allowed:'Remove typed mentions and selectors. Use only recipientSessionId.',
+    room_route_reply_unavailable:'Check the replyTo message id in this specific room.',
+    room_route_delivery_conflict:'This deliveryId belongs to a different request. Check the original post before sending anything else.',
+    room_route_full:'This room is full. Choose another room and review its audience.',
+  },
+  '/api/agent/delivery':{
+    delivery_lookup_invalid:'Supply discussionId with messageId. Cancellation needs both identifiers with no offset.',
+    delivery_unavailable:'Check the exact discussionId and messageId of a message you sent.',
+    delivery_not_cancellable:'Only waiting automatic notifications can be cancelled. Check the current receipt without cancel.',
+  },
+};
+export function isParticipantAction(path) { return Object.hasOwn(participantActionHints,path); }
+export function participantActionHint(path,code) {
+  const hints=participantActionHints[path];
+  return hints && typeof code==='string' && Object.hasOwn(hints,code) ? hints[code] : undefined;
+}
 const publicInteractionErrors={
   '/api/agent/scheduled':new Set(['peer_schedule_invalid','peer_schedule_unavailable']),
   '/api/agent/wake-budget':new Set(['wake_budget_invalid','wake_budget_unavailable']),
@@ -17,7 +47,7 @@ const publicInteractionErrors={
   '/api/agent/broadcast':new Set(['peer_schedule_direct_only']),
   '/api/discussions/contribute':new Set(['peer_schedule_direct_only']),
   '/api/native/channel/reply':new Set(['peer_schedule_direct_only']),
-  '/api/machines/change':new Set(['machine_configuration_required','machine_unavailable','machine_host_mismatch','machine_request_conflict','machine_request_unavailable','machine_waiting','machine_busy','machine_reconciliation_required']), '/api/work-board/change':new Set(['work_board_busy', 'work_item_unavailable', 'work_item_completed', 'work_item_expired', 'work_paths_conflict', 'work_claim_expired', 'work_claim_not_holder', 'work_claim_conflict']), '/api/agent/message':new Set(['peer_native_identity_ambiguous','peer_target_unavailable','peer_target_identity_mismatch','peer_delivery_id_conflict','eligible_native_peer_required','peer_discussion_no_longer_eligible','bounded_peer_message_required','peer_schedule_time_invalid','peer_schedule_main_required','peer_schedule_binding_required','peer_schedule_capacity']), '/api/lanes/list':new Set(['lane_cursor_invalid','lane_query_invalid']) };
+  '/api/machines/change':new Set(['machine_configuration_required','machine_unavailable','machine_host_mismatch','machine_request_conflict','machine_request_unavailable','machine_waiting','machine_busy','machine_reconciliation_required']), '/api/work-board/change':new Set(['work_board_busy', 'work_item_unavailable', 'work_item_completed', 'work_item_expired', 'work_paths_conflict', 'work_claim_expired', 'work_claim_not_holder', 'work_claim_conflict']), '/api/agent/message':new Set(['peer_native_identity_ambiguous','peer_target_unavailable','peer_target_identity_mismatch','peer_delivery_id_conflict','eligible_native_peer_required','peer_discussion_no_longer_eligible','peer_discussion_ambiguous','peer_discussion_requires_contribution','bounded_peer_message_required','peer_schedule_time_invalid','peer_schedule_main_required','peer_schedule_binding_required','peer_schedule_capacity']), '/api/lanes/list':new Set(['lane_cursor_invalid','lane_query_invalid']) };
 const publicRegistrationErrors = new Set(["source_pending", "antigravity_native_session_required", "grok_native_session_required", "native_registration_scope_unavailable", "native_registration_device_revoked", "native_registration_device_identity_mismatch", "native_registration_account_mismatch", "native_registration_source_scope_denied", "native_registration_source_excluded", "native_registration_source_cwd_mismatch", "native_registration_working_cwd_invalid", "native_registration_source_revoked", "source_connector_revoked", "native_registration_private_config_unavailable", "native_registration_private_config_changed", "native_registration_binding_failed"]);
 export async function privateFile(path) {
   const absolute = resolve(path);
@@ -54,7 +84,8 @@ export async function scopedRequest(config, path, body) {
         const value = Buffer.concat(chunks).toString("utf8");
         if (res.statusCode !== 200) {
           let code; try { const reply=JSON.parse(value);code=reply.code;if(path==='/api/native/register'&&res.statusCode===503&&reply.error==='companion_update_draining'&&reply.undispatched===true&&reply.retryAllowed===true)code='scoped_transport_unavailable'; } catch {}
-          return no(fail((path === "/api/native/register" && (publicRegistrationErrors.has(code)||retryableNativeRegistration({code}))) || publicDiscussionErrors.has(code) || publicInteractionErrors[path]?.has(code)&&(!['/api/work-board/change','/api/machines/change'].includes(path)||[400,409].includes(res.statusCode)) ? code : "scoped_registration_or_tool_denied"));
+          if ([400,409].includes(res.statusCode) && participantActionHint(path,code)) return no(fail(code));
+          return no(fail((path === "/api/native/register" && (publicRegistrationErrors.has(code)||retryableNativeRegistration({code}))) || publicDiscussionErrors.has(code) || publicInteractionErrors[path]?.has(code)&&(!['/api/work-board/change','/api/machines/change','/api/agent/message'].includes(path)||[400,409].includes(res.statusCode)) ? code : "scoped_registration_or_tool_denied"));
         }
         try { yes(JSON.parse(value)); } catch { no(fail("scoped_response_invalid")); }
       });
@@ -218,6 +249,29 @@ export async function observeLocalClaudeDesktopSession(configPath, {host, native
 export const nativeEvidenceJson = value => JSON.stringify(value)
   .replace(/[\u0085\u2028\u2029\u202a-\u202e\u2066-\u2069<>]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
 
+// Overlapping native hooks run in separate processes. On Windows an active
+// reader can briefly deny replacement. Retry only the local rename, never
+// registration, context retrieval or notification delivery.
+export async function saveHookJson(path, value, { platform = process.platform, renameImpl = rename } = {}) {
+  const temp = path + "." + randomUUID() + ".tmp";
+  const file = await open(temp, "wx", 0o600);
+  try {
+    try { await file.writeFile(JSON.stringify(value)); }
+    finally { await file.close(); }
+    for (let attempt = 0; ; attempt++) {
+      try { await renameImpl(temp, path); return; }
+      catch (error) {
+        if (platform !== "win32" || attempt >= 4 || !["EPERM", "EACCES", "EBUSY"].includes(error.code)) throw error;
+        await new Promise(resolve => setTimeout(resolve, 8 << attempt));
+        if ((await lstat(dirname(path))).isSymbolicLink() || !(await lstat(temp)).isFile()) throw fail("private_path_symlink_refused");
+      }
+    }
+  } catch (error) {
+    await unlink(temp).catch(() => {});
+    throw error;
+  }
+}
+
 // SessionStart and UserPromptSubmit run in separate processes. Keep a bounded
 // fingerprint of the sampled windows, including records outside the excerpt
 // budget. This is a change detector, never a read receipt or a source of text.
@@ -260,10 +314,8 @@ async function changedDiscussionWindows(configPath, device, participant, windows
       if (updates.length) changed.push({ room, title, messages: updates });
     }
     if (!changed.length) return [];
-    const temp = path + "." + randomUUID() + ".tmp";
     const entries = [...observed].slice(-maxDiscussionFingerprints);
-    await writeFile(temp, JSON.stringify({ schema: 1, entries }), { mode: 0o600, flag: "wx" });
-    try { await rename(temp, path); } catch (error) { await unlink(temp); throw error; }
+    await saveHookJson(path, { schema: 1, entries });
     return changed;
   } finally { await unlink(lock); }
 }
@@ -333,8 +385,7 @@ export async function runNativeSessionHook(input, { configPath = process.env.AGE
   if (event.hook_event_name === "SessionEnd") {
     let previous; try { previous = await privateFile(join(root, key + ".json")); } catch { return { nativeThreadId: null, recorded: false, activeSessionReloaded: false }; }
     if (previous.process?.pid !== native.pid || previous.process.startedAt !== native.startedAt || previous.process.exe !== native.exe) throw fail("native_lifecycle_binding_stale_or_missing");
-    const temp = join(root, key + "." + randomUUID() + ".tmp");
-    await writeFile(temp, JSON.stringify({ ...previous, hookEvent: "SessionEnd" }), { mode: 0o600 }); await rename(temp, join(root, key + ".json"));
+    await saveHookJson(join(root, key + ".json"), { ...previous, hookEvent: "SessionEnd" });
     return { nativeThreadId: previous.nativeThreadId, recorded: true, activeSessionReloaded: false };
   }
   const validCwd = cwd => typeof cwd === 'string' && cwd.length > 0 && cwd.length <= 2000 && !cwd.includes('\0') && (posix.isAbsolute(cwd) || win32.isAbsolute(cwd));
@@ -345,8 +396,7 @@ export async function runNativeSessionHook(input, { configPath = process.env.AGE
   const saveRecord = async (record) => {
     await mkdir(root, { recursive: true, mode: 0o700 });
     if ((await lstat(root)).isSymbolicLink()) throw fail("private_path_symlink_refused");
-    const temp = join(root, key + "." + randomUUID() + ".tmp");
-    await writeFile(temp, JSON.stringify(record), { mode: 0o600 }); await rename(temp, join(root, key + ".json"));
+    await saveHookJson(join(root, key + ".json"), record);
   };
   // SessionStart can precede native metadata persistence. This records only a
   // local identity observation; every MCP call still requires server admission.

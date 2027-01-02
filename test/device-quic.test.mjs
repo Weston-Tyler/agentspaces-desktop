@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,randomInt} from 'node:crypto';
 import {channel} from 'node:diagnostics_channel';
 import {createSocket} from 'node:dgram';
 import {once} from 'node:events';
@@ -12,6 +12,7 @@ import {tmpdir} from 'node:os';
 import {basename,join} from 'node:path';
 import {setTimeout as wait} from 'node:timers/promises';
 import {hostQuic,viewerQuic,quicRetryDelay} from '../app/device-quic.mjs';
+import {deviceStore} from '../app/device-identity.mjs';
 import {createPairingClient,createPairingHost} from '../app/device-pairing.mjs';
 
 const loop='127.0.0.1';
@@ -51,6 +52,14 @@ async function computers(t) {
       rmSync(root,{recursive:true,force:true,maxRetries:5});
     }
   });
+  if(process.platform==='win32'){
+    // Seed only the fresh fixture. Restarts must reuse the original port,
+    // even when a test deliberately occupies its UDP socket.
+    const probe=net.createServer();
+    const port=await listenForQuic(probe);
+    try{deviceStore(join(root,'host'),'host').write({port});}
+    finally{await new Promise(resolve=>probe.close(resolve));}
+  }
   async function host(options={}) {
     const h=await createPairingHost({
       root:join(root,'host'),allowLoopbackForTests:true,
@@ -119,6 +128,24 @@ async function udpSlot(port,onMessage) {
   socket.bind({address:loop,port,exclusive:true});
   try{await listening;}catch(error){socket.close();throw error;}
   return ()=>new Promise(resolve=>socket.close(resolve));
+}
+
+async function listenForQuic(server) {
+  // Windows may allocate consecutive TCP ports inside a long UDP exclusion.
+  // Sample below its default dynamic range and verify UDP while TCP is held.
+  for(let attempt=1;;attempt++){
+    const port=process.platform==='win32'?randomInt(16384,49152):0;
+    try{
+      server.listen({host:loop,port,exclusive:true});
+      await once(server,'listening');
+      const release=await udpSlot(server.address().port);
+      await release();
+      return server.address().port;
+    }catch(error){
+      if(server.listening)await new Promise(resolve=>server.close(resolve));
+      if(attempt>=32||!['EADDRINUSE','EACCES'].includes(error.code))throw error;
+    }
+  }
 }
 
 test('a TLS-only host serves an upgraded viewer through the original restricted route',async t=>{
@@ -291,8 +318,7 @@ test('a silent UDP peer costs one bounded dial for concurrent requests and none 
   // Start with a real offer, then replace only our own UDP listener with
   // one which discards all datagrams. No application bytes are submitted.
   const target=http.createServer((_,res)=>res.writeHead(403).end());
-  target.listen(0,loop);
-  await once(target,'listening');
+  await listenForQuic(target);
   t.after(()=>new Promise(resolve=>target.close(resolve)));
   const endpoint={address:loop,port:target.address().port};
   const host=await hostQuic({...endpoint,target:endpoint.port,signal:new AbortController().signal});
@@ -367,7 +393,7 @@ test('a failed pre-submit stream drains its viewer without interrupting a health
   const observed=trackHelpers(t);
   const target=net.createServer(socket=>socket.on('error',()=>{}).pipe(socket));
   const listen=async port=>{target.listen(port,loop);await once(target,'listening');};
-  await listen(0);
+  await listenForQuic(target);
   const endpoint={address:loop,port:target.address().port};
   const host=await hostQuic({...endpoint,target:endpoint.port,signal:new AbortController().signal});
   assert.ok(host?.available);

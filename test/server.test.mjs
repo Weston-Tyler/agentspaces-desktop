@@ -148,7 +148,12 @@ test("real MCP SDK transport retrieves a fixture finding without invoking a mode
     }),
   );
   const tools = await client.listTools();
-  assert.equal(tools.tools.length, 49);
+  assert.equal(tools.tools.length, 52);
+  for(const [name,readOnly] of [['preview_room_route',true],['post_to_confirmed_room',false],['manage_message_delivery',false]]){
+    const matches=tools.tools.filter(t=>t.name===name);
+    assert.equal(matches.length,1,name);
+    assert.equal(matches[0].annotations.readOnlyHint,readOnly,name);
+  }
   assert.equal(tools.tools.find(t=>t.name==='read_wake_budget').annotations.readOnlyHint,true);
   assert.equal(tools.tools.find(t=>t.name==='manage_scheduled_message').annotations.readOnlyHint,false);
   assert.equal(tools.tools.find(t=>t.name==='change_lane_profile').annotations.readOnlyHint,false);

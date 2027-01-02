@@ -157,6 +157,8 @@ function isBroad(message,target) {
 
 export function wakeHoldReason(message,target) {
   if (isBroad(message,target)) return;
+  if (target.status === 'waiting-for-quiet-interval' && target.reasonCode === 'quiet_cooldown' &&
+      target.deliveryMode === 'deferred' && !target.nativeQueue) return 'quiet_cooldown';
   const code = target.status === 'held-for-digest' && target.deliveryMode === 'digest' && !target.nativeQueue
     ? target.reasonCode
     : target.status === 'available-in-native-inbox' && target.nativeQueue?.state === 'held'
@@ -175,7 +177,7 @@ export function wakeReservation(message,target,reservations,now) {
 
 // Called once, synchronously, after room/grant checks and before a new native
 // effect. No wake is inferred from a receipt. Recovery owns the same reservation.
-export function admitPeerWake(engine,message,target,{requireBudget=false,ownerOnce=false}={}) {
+export function admitPeerWake(engine,message,target,{requireBudget=false,ownerOnce=false,deferCooldown=false}={}) {
   const peerPolicy = !ownerOnce && !requireBudget;
   if (peerPolicy && (!message.source?.sessionId || message.nativeOwnerDecision || message.continuation)) return true;
   const now = engine.clock();
@@ -187,7 +189,21 @@ export function admitPeerWake(engine,message,target,{requireBudget=false,ownerOn
   let reason;
   if (broad && settings.digestBroadcasts) reason = 'quiet_broadcast';
   else if (duplicate) reason = 'quiet_duplicate';
-  else reason = allowance(state,recipient,now).reason;
+  else {
+    const budget = allowance(state,recipient,now);
+    reason = budget.reason;
+    // Only the original dispatch can create a waiting item. The caller saves
+    // it together with the room reference or the sidecar's pending state.
+    if (deferCooldown && !ownerOnce && reason==='quiet_cooldown' && !broad &&
+        message.source?.sessionId && target.destination==='main' && message.targets?.length===1 &&
+        !message.wire?.metadata?.agentSelection && !message.nativeOwnerDecision && !message.continuation &&
+        !message.businessNotice && !message.synthetic && !message.nativeSideReply &&
+        budget.cooldownUntil < Date.parse(message.at)+day) {
+      Object.assign(target,{status:'waiting-for-quiet-interval',deliveryMode:'deferred',
+        reasonCode:reason,retryAt:budget.cooldownUntil,undispatched:true});
+      return false;
+    }
+  }
 
   if (ownerOnce) {
     // Attach the audit receipt and consume the exception before touching the
@@ -196,6 +212,10 @@ export function admitPeerWake(engine,message,target,{requireBudget=false,ownerOn
     if (!reasonCode || target.wakeException || reason === 'quiet_duplicate')
       throw Error('This notification is ineligible or already reserved.');
     const prior = {...target};
+    const waiting = engine.store.data.pendingQuietWakes?.[target.requestId];
+    if (waiting) delete engine.store.data.pendingQuietWakes[target.requestId];
+    delete target.retryAt;
+    delete target.waitingForHook;
     target.wakeException = {reasonCode,at:now};
     if (target.nativeQueue) {
       target.nativeQueue = {...target.nativeQueue,state:'pending',at:now};
@@ -211,6 +231,7 @@ export function admitPeerWake(engine,message,target,{requireBudget=false,ownerOn
     reservations.push({at:now,recipient,fingerprint,requestId:target.requestId});
     try { persist(engine.store,state); }
     catch (error) {
+      if (waiting) engine.store.data.pendingQuietWakes[target.requestId]=waiting;
       delete target.wakeException;
       delete target.quietQueueOnly;
       Object.assign(target,prior);

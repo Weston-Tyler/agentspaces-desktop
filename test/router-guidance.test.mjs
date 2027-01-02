@@ -66,3 +66,9 @@ test("the guide explains how to check a wake, interpret lane evidence and manage
   assert.match(guide, /report ID, mention the reporting lane by its exact @alias/);
   assert.match(guide, /unchanged excerpts/i);
 });
+
+test('the guide distinguishes temporary cooldowns and directs groups to their actual room',()=>{
+  const guide=routerText();
+  for(const term of ['waiting-for-quiet-interval','retryAt','peer_discussion_requires_contribution',
+    'discussionId','contribute_to_discussion','exact title','Do not resend'])assert.ok(guide.includes(term),term);
+});
