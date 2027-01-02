@@ -8,7 +8,7 @@ const fail = (code, details) => Object.assign(new Error(code), { code, ...(detai
 const publicMachineErrors=new Set(['machine_configuration_required','machine_unavailable','machine_host_mismatch','machine_request_conflict','machine_request_unavailable','machine_waiting','machine_busy','machine_reconciliation_required']);
 const publicWorkErrors=new Set(['work_board_busy', 'work_item_unavailable', 'work_item_completed', 'work_item_expired', 'work_paths_conflict', 'work_claim_expired', 'work_claim_not_holder', 'work_claim_conflict']);
 const directRoomHints = {
-  peer_discussion_ambiguous: 'Several direct rooms match. Use discover, then message --discussion UUID.',
+  peer_discussion_ambiguous: 'Several rooms match. Use discover, then message --discussion UUID.',
   peer_discussion_requires_contribution: 'Check the shared group audience, then use contribute --discussion UUID.',
   peer_discussion_no_longer_eligible: 'Use discover to check the room id, exact title, peer and access.',
 };
@@ -88,7 +88,7 @@ function helpFor(command) {
   if (command === "post-room") notes.push("Everyone in this room can read the message. Use id and audienceKey from preview-room after reviewing the audience. Set destination explicitly and choose one recipientSessionId. Omit typed mentions and selectors. Preview again if membership changes.");
   if (command === "delivery") notes.push("Send {} on stdin to list your own waiting notifications. Use discussionId and messageId for one sent message. With both IDs and no offset, cancel=true cancels only a pending cooldown or unclaimed Antigravity notification. The room message stays. No resend or interruption.");
   if (command === "message") notes.push(
-    "Pin a direct room with --discussion UUID or discussionId in stdin JSON. If both are supplied they must match. An exact title selects a matching direct room or names a new one. With a room id, the title must match that room. Use contribute for shared groups.",
+    "Pin a direct room with --discussion UUID or discussionId in stdin JSON. If both are supplied they must match. An exact title selects a matching direct room or names a new one. Direct rooms allow other eligible agents to join. With a room id, the title must match that room. Use contribute for shared groups.",
     "For an explicit main message, optional notBefore is a UTC timestamp ending in Z, with seconds or milliseconds, up to seven days ahead. The companion rechecks permissions and limits when due. Use scheduled-message to check or cancel.");
   if (command === "scheduled-message") notes.push("Supply the deliveryId of your own scheduled message. Set cancel to true to cancel a pending draft. A posted message stays in its room.");
   if (command === "wake-budget") notes.push("Read your receiving chat’s allowance or supply --source-id with one permitted sessionId. Shared and per-chat counts reset at midnight UTC. Antigravity native queue limits still apply when peer limits are off. This read reserves nothing and cannot confirm transport readiness, delivery or billing.");

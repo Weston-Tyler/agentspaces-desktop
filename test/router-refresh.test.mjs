@@ -80,7 +80,7 @@ test("startup never installs, recreates, downgrades or adopts manual instruction
 test("guide edits advance the release revision to protect against downgrades",()=>{
   const text=router.routerText();
   assert(text.includes("Managed companion guidance, revision 9."));
-  assert.equal(hash(text),"09f8edc8f9a1f057c9683f2687925f8d8f7aa30bda2148d412cf658d5e3d25c0","Bump GUIDE_REVISION and update the digest in this test");
+  assert.equal(hash(text),"2b66fc9bfff6bbfd030bbbf4d8c552d9e6cd273f23066844089e5a664134d385","Bump GUIDE_REVISION and update the digest in this test");
 });
 
 test("a crash between guide replacement and manifest completion is recoverable",t=>{

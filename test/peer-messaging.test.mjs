@@ -693,3 +693,20 @@ test('confirmed sends cannot retarget across rooms or bypass a changed sharing r
   assert.throws(()=>postToConfirmedRoom(engine,bindings[0],input),{code:'room_route_unavailable'});
   assert.throws(()=>preview(a.id),{code:'room_route_unavailable'});
 });
+
+test('a shared room and a direct room with the same title require an exact ID in either order',async t=>{
+  for(const groupFirst of [true,false]){
+    const f=fixture(t);
+    const title='Design review';
+    if(groupFirst)peerRoom(f,title,f.sources);
+    const pair=peerRoom(f,title);
+    if(!groupFirst)peerRoom(f,title,f.sources);
+    const request={...f.input,title};
+    await assert.rejects(f.service.send(request,f.bindings[0]),{code:'peer_discussion_ambiguous'});
+    assert.equal(Object.keys(f.engine.store.data.peerMessageReceipts).length,0);
+    assert(f.engine.store.data.discussions.every(g=>g.messages.length===0));
+    const sent=await f.service.send({...request,discussionId:pair.id},f.bindings[0]);
+    assert.equal(sent.discussionId,pair.id);
+    assert.equal(pair.messages.length,1);
+  }
+});

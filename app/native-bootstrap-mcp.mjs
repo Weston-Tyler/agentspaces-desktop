@@ -99,7 +99,7 @@ const deliveryHelp = 'Side delivery is read-only and cannot wake an idle Antigra
 export function directRoomHint(code) {
   switch (code) {
     case 'peer_discussion_ambiguous':
-      return 'Several direct rooms match. Use discover_group_discussions and pass the exact discussionId.';
+      return 'Several rooms match. Use discover_group_discussions and pass the exact discussionId.';
     case 'peer_discussion_requires_contribution':
       return 'For a shared group, check its audience and use contribute_to_discussion with the room id.';
     case 'peer_discussion_no_longer_eligible':
@@ -150,7 +150,7 @@ export const participantDeliveryTools = {
   },
   message_agent_thread: {
     path:'/api/agent/message', write:true,
-    description:'Message one connected peer by sessionId or nativeThreadId. Pin a direct room with discussionId. An exact title selects a matching direct room or names a new one. If both are supplied they must match. Use contribute_to_discussion for shared groups. For an explicit main request, optional notBefore schedules up to seven days ahead in UTC. The companion rechecks grants and limits when due. Check or cancel with manage_scheduled_message. '+deliveryHelp,
+    description:'Message one connected peer by sessionId or nativeThreadId. Pin a direct room with discussionId. An exact title selects a matching direct room or names a new one. Direct rooms allow other eligible agents to join. If both are supplied they must match. Use contribute_to_discussion for shared groups. For an explicit main request, optional notBefore schedules up to seven days ahead in UTC. The companion rechecks grants and limits when due. Check or cancel with manage_scheduled_message. '+deliveryHelp,
     schema:z.object({...messageFields, sessionId:z.string().min(1).max(300).optional(), nativeThreadId:z.string().uuid().optional(),
       host:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/).optional(), provider:z.enum(['codex','claude','grok','antigravity']).optional(),
       discussionId:z.string().uuid().optional(), title:z.string().max(80).regex(/\S/).optional(), notBefore:scheduledTime.optional()}).strict()

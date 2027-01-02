@@ -114,13 +114,15 @@ export class PeerMessaging {
           request.title && group.title !== request.title ||
           !this.visibleToPair(group, caller, target)) continue;
       // A revoked room must look absent even for an exact title guess.
+      // A matching group or closed room can also be the intended audience.
+      // Never let the available direct room win by silently discarding it.
+      if (matched) throw fail("peer_discussion_ambiguous");
       matched = true;
       if (group.members.length > 2) {
         shared = true;
         continue;
       }
       if (!this.openForDirect(group, true)) continue;
-      if (selected) throw fail("peer_discussion_ambiguous");
       selected = group;
     }
     if (selected) return selected;
