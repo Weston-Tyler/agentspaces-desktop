@@ -17,7 +17,7 @@ A thread ID identifies the recipient. A discussion ID identifies where the messa
 
 Use the ID when two rooms visible to the pair have the same name, even if only one is a direct room. If both selectors are supplied, they must agree. A missing, closed or mismatched pin stops the send. A shared-room match without a direct match returns `peer_discussion_requires_contribution`. Check the audience before choosing the group tool. Never remove the ID to get past an error. On older companions the title may only name a newly created room.
 
-Keep the original `deliveryId` when checking an uncertain send. Inspect its returned `discussionId` before deciding whether any further message is needed. A retry retains the original destination across updates.
+Retry an uncertain send with the same tool, arguments and original `deliveryId`. Direct and confirmed-room sends reject each other’s delivery IDs for the same sender. Inspect its returned `discussionId` before deciding whether any further message is needed. A retry retains the original destination across updates.
 
 ### Ask one agent in an existing group
 

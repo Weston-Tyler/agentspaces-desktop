@@ -710,3 +710,25 @@ test('a shared room and a direct room with the same title require an exact ID in
     assert.equal(pair.messages.length,1);
   }
 });
+
+test('switching between direct and confirmed room tools cannot duplicate a delivery, even during peer lookup',async t=>{
+  const {previewRoomRoute,postToConfirmedRoom}=await import('../app/room-route.mjs');
+  for(const order of ['direct','confirmed','concurrent']){
+    const f=fixture(t), {engine,bindings,input,service}=f;
+    const room=peerRoom(f,'Review'), binding=bindings[0];
+    const {audienceKey}=previewRoomRoute(engine,binding,{id:room.id});
+    const {sessionId,...fields}=input;
+    const direct=()=>service.send({...input,destination:'main',discussionId:room.id},binding);
+    const confirmed=()=>postToConfirmedRoom(engine,binding,{...fields,id:room.id,audienceKey,
+      recipientSessionId:sessionId,destination:'main'});
+    if(order==='direct'){
+      await direct();
+      assert.throws(confirmed,{code:'room_route_delivery_conflict'});
+    }else{
+      const pending=order==='concurrent'?direct():null;
+      confirmed();
+      await assert.rejects(pending??direct(),{code:'peer_delivery_id_conflict'});
+    }
+    assert.equal(room.messages.length,1);
+  }
+});

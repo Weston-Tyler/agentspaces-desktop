@@ -1,6 +1,6 @@
 import { MAX_DISCUSSION_MESSAGES } from './discussions.mjs';
 import {wakeBudget} from './delivery-policy.mjs';
-import {validDestination} from './agent-message.mjs';
+import {confirmedDeliveryExists,peerDeliveryKey,validDestination} from './agent-message.mjs';
 import { canonicalParticipant, INBOX_PROVIDERS, PARTICIPANT_PROVIDERS } from './agent-selection.mjs';
 import { REMOTE_HOST } from "./remote-host.mjs";
 import { createHash } from "node:crypto";
@@ -132,7 +132,7 @@ export class PeerMessaging {
   }
   async send(input, binding) {
     const request = this.validate(input), caller = this.engine.discussions.participant(binding);
-    const key = hash([caller.id, request.deliveryId]);
+    const key = peerDeliveryKey(caller.id,request.deliveryId);
     const existing = this.engine.store.data.peerMessageReceipts[key];
     // Older receipts hashed an omitted title as the literal default. Their
     // original room stays authoritative even if it mismatches today's selector.
@@ -187,7 +187,7 @@ export class PeerMessaging {
     if(!input||typeof input.deliveryId!=='string'||!/^[a-zA-Z0-9-]{8,100}$/.test(input.deliveryId)||
         Object.keys(input).some(k=>!['deliveryId','cancel'].includes(k))||
         input.cancel!==undefined&&typeof input.cancel!=='boolean')throw fail('peer_schedule_invalid');
-    const key=hash([source.id,input.deliveryId]),r=this.engine.store.data.peerMessageReceipts[key];
+    const key=peerDeliveryKey(source.id,input.deliveryId),r=this.engine.store.data.peerMessageReceipts[key];
     if(!r?.notBefore||r.sourceId!==source.id)throw fail('peer_schedule_unavailable');
     if(input.cancel && r.state==='scheduled')this.closeDraft(key,'cancelled');
     if(r.state!=='posted')return this.scheduledView(r);
@@ -217,7 +217,7 @@ export class PeerMessaging {
       const elapsed=this.engine.clock()-Date.parse(receipt.notBefore);
       if(receipt.state!=='posted'||!Number.isFinite(elapsed)||elapsed<0||elapsed>=86400000||
         identity!==identityHash(caller,target)||receipt.sourceId!==caller.id||
-        key!==hash([caller.id,receipt.deliveryId])||message?.deliveryId!==receipt.messageDeliveryId||
+        key!==peerDeliveryKey(caller.id,receipt.deliveryId)||message?.deliveryId!==receipt.messageDeliveryId||
         message.source?.sessionId!==caller.id||message.destination!=='main'||group.members.length!==2||
         !this.engine.discussions.policy(group).agentInitiation || !this.engine.discussions.policy(group).selfRegistration ||
         message.targets?.length!==1||message.targets[0].sessionId!==target.id||
@@ -256,7 +256,7 @@ export class PeerMessaging {
       }
       if(identityHash(caller,target)!==identity || receipt.sourceId!==caller.id ||
           receipt.fingerprint!==hash({sourceId:caller.id,request}) ||
-          key!==hash([caller.id,request.deliveryId]) || request.destination!=='main' ||
+          key!==peerDeliveryKey(caller.id,request.deliveryId) || request.destination!=='main' ||
           receipt.notBefore!==request.notBefore)throw fail('peer_schedule_invalid');
     }catch{this.closeDraft(key,'blocked');return null;}
     // The receipt already pins the resolved identity. perform() takes the
@@ -280,6 +280,9 @@ export class PeerMessaging {
     const exactRoom = receipt?.exactRoom ?? (request.discussionId !== undefined ||
       request.title !== undefined && (!receipt || request.title !== DEFAULT_TITLE));
     if (!receipt) {
+      // A confirmed post can arrive while the peer identity is resolving.
+      if (confirmedDeliveryExists(this.engine.store.data.discussions,caller.id,request.deliveryId))
+        throw fail('peer_delivery_id_conflict');
       if (Object.keys(receipts).length >= 2000) throw fail("peer_message_receipt_limit_reached");
       // Pin the exact pair before persisting a draft. At the deadline the
       // same room must still be eligible, even if a namesake appeared.

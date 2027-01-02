@@ -1,6 +1,7 @@
 // A room post is shared with the entire audience. Only the selected member
 // receives the native notification. A preview never joins a room or posts.
 import { createHash } from 'node:crypto';
+import { confirmedDeliveryExists, peerDeliveryKey } from './agent-message.mjs';
 import { canonicalParticipant } from './agent-selection.mjs';
 import { MAX_DISCUSSION_MESSAGES } from './discussions.mjs';
 
@@ -104,7 +105,8 @@ export function postToConfirmedRoom(engine,binding,input) {
     if (!prior.confirmedRoom || prior.inputHash!==inputHash) fail('room_route_delivery_conflict');
     return {group,message:prior,duplicate:true};
   }
-  if (rooms.some(g=>g!==group && g.messages.some(m=>m.confirmedRoom && m.deliveryId===deliveryId && m.source?.sessionId===caller.id)))
+  if (engine.store.data.peerMessageReceipts?.[peerDeliveryKey(caller.id,deliveryId)] ||
+      confirmedDeliveryExists(rooms,caller.id,deliveryId))
     fail('room_route_delivery_conflict');
   if (replyTo && !group.messages.some(m=>m.id===replyTo && !m.synthetic)) fail('room_route_reply_unavailable');
   if (group.messages.length>=MAX_DISCUSSION_MESSAGES) fail('room_route_full');

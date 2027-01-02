@@ -7,6 +7,15 @@ export function broadcastClass(request){
  const exact=request.sessionIds?.length||request.nativeThreadIds?.length||p.nativeThreadIds?.length||/(?:^|\s)@[a-zA-Z0-9_-]+/.test(request.text??'');
  return broad||!exact?'broadcast':'addressed';
 }
+// Both direct and confirmed-room posts use one caller-scoped delivery ID.
+// Keep the existing direct receipt format and the original room ledger.
+export function peerDeliveryKey(sessionId,deliveryId) {
+ return createHash('sha256').update(JSON.stringify([sessionId,deliveryId])).digest('hex');
+}
+export function confirmedDeliveryExists(rooms,sessionId,deliveryId) {
+ return rooms.some(room=>room.members.some(m=>m.sessionId===sessionId) &&
+   room.messages.some(m=>m.confirmedRoom && m.deliveryId===deliveryId && m.source?.sessionId===sessionId));
+}
 export const validDestination = value => value === undefined || value === 'side' || value === 'main';
 export function conversationDestination(group,message) {
  // Existing owner decision and run-to-gate notifications intentionally
