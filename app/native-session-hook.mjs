@@ -1,4 +1,4 @@
-import { readFile, lstat, readlink, mkdir, writeFile, rename, readdir, realpath, unlink } from "node:fs/promises";
+import { open, readFile, lstat, readlink, mkdir, writeFile, rename, readdir, realpath, unlink } from "node:fs/promises";
 import { resolve, dirname, join, basename, posix, win32 } from "node:path";
 import { createHash, createHmac, timingSafeEqual, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -249,6 +249,29 @@ export async function observeLocalClaudeDesktopSession(configPath, {host, native
 export const nativeEvidenceJson = value => JSON.stringify(value)
   .replace(/[\u0085\u2028\u2029\u202a-\u202e\u2066-\u2069<>]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));
 
+// Overlapping native hooks run in separate processes. On Windows an active
+// reader can briefly deny replacement. Retry only the local rename, never
+// registration, context retrieval or notification delivery.
+export async function saveHookJson(path, value, { platform = process.platform, renameImpl = rename } = {}) {
+  const temp = path + "." + randomUUID() + ".tmp";
+  const file = await open(temp, "wx", 0o600);
+  try {
+    try { await file.writeFile(JSON.stringify(value)); }
+    finally { await file.close(); }
+    for (let attempt = 0; ; attempt++) {
+      try { await renameImpl(temp, path); return; }
+      catch (error) {
+        if (platform !== "win32" || attempt >= 4 || !["EPERM", "EACCES", "EBUSY"].includes(error.code)) throw error;
+        await new Promise(resolve => setTimeout(resolve, 8 << attempt));
+        if ((await lstat(dirname(path))).isSymbolicLink() || !(await lstat(temp)).isFile()) throw fail("private_path_symlink_refused");
+      }
+    }
+  } catch (error) {
+    await unlink(temp).catch(() => {});
+    throw error;
+  }
+}
+
 // SessionStart and UserPromptSubmit run in separate processes. Keep a bounded
 // fingerprint of the sampled windows, including records outside the excerpt
 // budget. This is a change detector, never a read receipt or a source of text.
@@ -291,10 +314,8 @@ async function changedDiscussionWindows(configPath, device, participant, windows
       if (updates.length) changed.push({ room, title, messages: updates });
     }
     if (!changed.length) return [];
-    const temp = path + "." + randomUUID() + ".tmp";
     const entries = [...observed].slice(-maxDiscussionFingerprints);
-    await writeFile(temp, JSON.stringify({ schema: 1, entries }), { mode: 0o600, flag: "wx" });
-    try { await rename(temp, path); } catch (error) { await unlink(temp); throw error; }
+    await saveHookJson(path, { schema: 1, entries });
     return changed;
   } finally { await unlink(lock); }
 }
@@ -364,8 +385,7 @@ export async function runNativeSessionHook(input, { configPath = process.env.AGE
   if (event.hook_event_name === "SessionEnd") {
     let previous; try { previous = await privateFile(join(root, key + ".json")); } catch { return { nativeThreadId: null, recorded: false, activeSessionReloaded: false }; }
     if (previous.process?.pid !== native.pid || previous.process.startedAt !== native.startedAt || previous.process.exe !== native.exe) throw fail("native_lifecycle_binding_stale_or_missing");
-    const temp = join(root, key + "." + randomUUID() + ".tmp");
-    await writeFile(temp, JSON.stringify({ ...previous, hookEvent: "SessionEnd" }), { mode: 0o600 }); await rename(temp, join(root, key + ".json"));
+    await saveHookJson(join(root, key + ".json"), { ...previous, hookEvent: "SessionEnd" });
     return { nativeThreadId: previous.nativeThreadId, recorded: true, activeSessionReloaded: false };
   }
   const validCwd = cwd => typeof cwd === 'string' && cwd.length > 0 && cwd.length <= 2000 && !cwd.includes('\0') && (posix.isAbsolute(cwd) || win32.isAbsolute(cwd));
@@ -376,8 +396,7 @@ export async function runNativeSessionHook(input, { configPath = process.env.AGE
   const saveRecord = async (record) => {
     await mkdir(root, { recursive: true, mode: 0o700 });
     if ((await lstat(root)).isSymbolicLink()) throw fail("private_path_symlink_refused");
-    const temp = join(root, key + "." + randomUUID() + ".tmp");
-    await writeFile(temp, JSON.stringify(record), { mode: 0o600 }); await rename(temp, join(root, key + ".json"));
+    await saveHookJson(join(root, key + ".json"), record);
   };
   // SessionStart can precede native metadata persistence. This records only a
   // local identity observation; every MCP call still requires server admission.

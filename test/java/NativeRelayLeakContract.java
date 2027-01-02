@@ -79,6 +79,48 @@ public final class NativeRelayLeakContract {
             + " open channels, found " + client.openUdpChannels());
     }
 
+    enum IdleState { WAIT, SETTLED, EXPIRED }
+    static IdleState idleState(Sample warm, Sample previous, Sample now, long elapsedNanos) {
+        if (elapsedNanos > TimeUnit.SECONDS.toNanos(2)) return IdleState.EXPIRED;
+        int limit = warm.fds + 4;
+        return previous != null && previous.udp == warm.udp && now.udp == warm.udp
+            && previous.fds <= limit && now.fds <= limit
+            ? IdleState.SETTLED : IdleState.WAIT;
+    }
+
+    static void checkIdleState() {
+        var warm = new Sample(1, 47);
+        var high = new Sample(1, 52);
+        var open = new Sample(2, 48);
+        require(idleState(warm, open, warm, 0) == IdleState.WAIT, "Accepted unsettled UDP endpoints");
+        require(idleState(warm, warm, open, 0) == IdleState.WAIT, "Accepted an extra UDP endpoint");
+        require(idleState(warm, open, open, TimeUnit.SECONDS.toNanos(3)) == IdleState.EXPIRED,
+            "A persistent UDP socket escaped the deadline");
+        require(idleState(warm, high, high, 0) == IdleState.WAIT, "Accepted sustained descriptor drift");
+        require(idleState(warm, high, high, TimeUnit.SECONDS.toNanos(3)) == IdleState.EXPIRED,
+            "Sustained descriptor drift escaped the deadline");
+        require(idleState(warm, warm, high, 0) == IdleState.WAIT, "Accepted a descriptor rebound");
+        require(idleState(warm, high, warm, 0) == IdleState.WAIT, "Accepted a single idle sample");
+        require(idleState(warm, warm, warm, 0) == IdleState.SETTLED, "Rejected stable idle samples");
+    }
+
+    static Sample awaitIdle(QuicTransport client, Sample warm) throws Exception {
+        // Netty can signal close before selector deregistration finishes.
+        // /proc/self/fd and the UDP tables are also read at different times.
+        long start = System.nanoTime();
+        Sample previous = null;
+        while (true) {
+            var now = sample();
+            require(client.openUdpChannels() == 0, "A UDP channel reopened while idle");
+            var state = idleState(warm, previous, now, System.nanoTime() - start);
+            require(state != IdleState.EXPIRED, "Idle UDP sockets or descriptors failed to settle: warm=" + warm
+                + " previous=" + previous + " current=" + now);
+            if (state == IdleState.SETTLED) return now;
+            previous = now;
+            Thread.sleep(20);
+        }
+    }
+
     static boolean causedBy(Throwable failure, Class<?> type) {
         for (Throwable e = failure; e != null; e = e.getCause()) if (type.isInstance(e)) return true;
         return false;
@@ -206,6 +248,7 @@ public final class NativeRelayLeakContract {
         // The Windows sampler reads the endpoint table and handle count
         // separately. Do not let the next group of workers race those reads.
         boolean sampled = args.length == 1 && args[0].equals("--windows-sampler");
+        if (LINUX) checkIdleState();
         successfulHandoff();
         try (var sink = new DatagramSocket(0, InetAddress.getByName("127.0.0.1"));
              var client = new QuicTransport(PeerIdentity.generate())) {
@@ -239,12 +282,8 @@ public final class NativeRelayLeakContract {
                 else Thread.sleep(2000);
             }
             interruptsAndLimit(client, endpoint, sink);
-            var idle = sample();
+            var idle = LINUX ? awaitIdle(client, warm) : sample();
             report("idle", client, ATTEMPTS, idle);
-            if (LINUX) {
-                require(idle.udp == warm.udp, "A failed attempt left a UDP socket");
-                require(idle.fds <= warm.fds + 4, "A failed attempt left excess descriptors");
-            }
             // External Windows Get-NetUDPEndpoint/HandleCount sampling must
             // happen before the transport is closed or the process exits.
             Thread.sleep(2500);

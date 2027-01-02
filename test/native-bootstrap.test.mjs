@@ -316,6 +316,42 @@ test("Claude hook emits only current room changes for each native session across
     assert(!state.includes(deviceToken) && !state.includes(scopedToken));
   }
 });
+test("Windows hook file contention retries only the private replacement and preserves the previous record on failure", async t => {
+  const { root } = await setup();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { saveHookJson, privateFile } = await import("../app/native-session-hook.mjs");
+  const { rename } = await import("node:fs/promises");
+  const path = join(root, "binding.json");
+  const previous = { nativeThreadId: UUID, provisional: true };
+  const next = { ...previous, provisional: false };
+  await writeFile(path, JSON.stringify(previous), { mode: 0o600 });
+  const blocked = code => Object.assign(new Error("sharing conflict"), { code });
+  const temps = new Set();
+  let calls = 0;
+  await saveHookJson(path, next, {
+    platform: "win32",
+    renameImpl: async (temp, dest) => {
+      temps.add(temp);
+      assert.equal(dest, path);
+      assert.deepEqual(await privateFile(path), previous);
+      assert.deepEqual(await privateFile(temp), next);
+      const code = ["EPERM", "EACCES", "EBUSY"][calls++];
+      if (code) throw blocked(code);
+      await rename(temp, dest);
+    },
+  });
+  assert.equal(calls, 4);
+  assert.equal(temps.size, 1);
+  for (const [platform, code, attempts] of [["win32", "EPERM", 5], ["win32", "ENOSPC", 1], ["linux", "EACCES", 1]]) {
+    calls = 0;
+    await assert.rejects(saveHookJson(path, previous, {
+      platform, renameImpl: async () => { calls++; throw blocked(code); },
+    }), { code });
+    assert.equal(calls, attempts);
+    assert.deepEqual(await privateFile(path), next);
+    assert.deepEqual((await readdir(root)).filter(name => name.endsWith(".tmp")), []);
+  }
+});
 test("Overlapping Claude hooks share a private checkpoint and cannot replay a damaged one", async t => {
   const { root, configPath, participantConfig } = await setup();
   t.after(() => rmSync(root, { recursive: true, force: true }));
